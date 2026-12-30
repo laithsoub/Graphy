@@ -59,7 +59,7 @@ impl Block {
                     })
                     .collect(),
             ),
-            Field::Label => Values::Text(
+            Field::Label | Field::Category => Values::Text(
                 cells
                     .iter()
                     .map(|c| match &c.value {

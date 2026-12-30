@@ -66,6 +66,9 @@ pub struct DataTable {
     rename_all_fields = "camelCase"
 )]
 pub enum TableSchema {
+    MultipleVariables {
+        columns: Vec<Variable>,
+    },
     Xy {
         x: XColumn,
         y: Vec<Series>,
@@ -89,6 +92,19 @@ pub enum TableSchema {
         row_factor: NamedColumn,
         groups: Vec<Series>,
     },
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Variable {
+    pub id: String,
+    pub title: String,
+    pub role: VariableRole,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum VariableRole {
+    Continuous,
+    Categorical,
+    Label,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct NamedColumn {
@@ -134,6 +150,7 @@ pub enum Field {
     Count,
     Nonnegative,
     Status,
+    Category,
     Date,
     Label,
 }
@@ -141,6 +158,7 @@ impl TableSchema {
     pub fn width(&self) -> usize {
         match self {
             Self::Column { columns } => columns.len(),
+            Self::MultipleVariables { columns } => columns.len(),
             Self::Xy { y, .. }
             | Self::Survival { y, .. }
             | Self::Contingency { groups: y, .. }
@@ -150,6 +168,11 @@ impl TableSchema {
     }
     pub fn field(&self, c: usize) -> Field {
         match (self, c) {
+            (Self::MultipleVariables { columns }, _) => match columns[c].role {
+                VariableRole::Continuous => Field::Number,
+                VariableRole::Categorical => Field::Category,
+                VariableRole::Label => Field::Label,
+            },
             (Self::Grouped { .. } | Self::Contingency { .. } | Self::PartsOfWhole { .. }, 0) => {
                 Field::Label
             }
@@ -203,6 +226,16 @@ impl TableSchema {
             _ => {}
         }
         let count = match self {
+            Self::MultipleVariables { columns } => {
+                let mut titles = BTreeSet::new();
+                for column in columns {
+                    check(&column.id, &column.title, 1)?;
+                    if column.id.len() > 128 || !titles.insert(column.title.trim()) {
+                        return Err("Use distinct variable names and IDs up to 128 bytes.".into());
+                    }
+                }
+                columns.len()
+            }
             Self::Column { columns } => {
                 for c in columns {
                     check(&c.id, &c.title, 1)?
@@ -233,6 +266,12 @@ impl TableSchema {
     }
     pub fn rename(&mut self, id: &str, name: String) -> Fallible<()> {
         match self {
+            Self::MultipleVariables { columns } => {
+                if let Some(column) = columns.iter_mut().find(|c| c.id == id) {
+                    column.title = name;
+                    return Ok(());
+                }
+            }
             Self::Column { columns } => {
                 for c in columns {
                     if c.id == id {

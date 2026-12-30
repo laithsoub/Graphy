@@ -8,7 +8,11 @@ import {
 
 type Props = {
   source: DataNode;
-  editing?: { analysisId: string; title: string; definition: AnalysisDefinition };
+  editing?: {
+    analysisId: string;
+    title: string;
+    definition: AnalysisDefinition;
+  };
   onClose: () => void;
   onSubmit: (cmd: Record<string, unknown>) => Promise<boolean>;
 };
@@ -16,13 +20,14 @@ type Props = {
 export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
   const schema = source.payload.table.schema;
   const available = ANALYSIS_CATALOG.filter((a) => a.schema === schema.kind);
-  const initialOp = editing?.definition.operation ?? available[0]?.operation ?? "";
+  const initialOp =
+    editing?.definition.operation ?? available[0]?.operation ?? "";
   const [operation, setOperation] = useState(initialOp);
   const spec = available.find((a) => a.operation === operation) ?? available[0];
   const initOpts =
     editing && editing.definition.operation === operation
       ? editing.definition.options
-      : spec?.defaultOptions ?? {};
+      : (spec?.defaultOptions ?? {});
 
   const [title, setTitle] = useState(
     editing?.title ?? `${spec?.title ?? "Analysis"} of ${source.title}`,
@@ -32,12 +37,41 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
   );
   const [alpha, setAlpha] = useState(String(initOpts.alpha ?? 0.05));
 
+  const variables = schema.kind === "multipleVariables" ? schema.columns : [];
+  const numeric = variables.filter((v) => v.role === "continuous");
+  const [response, setResponse] = useState(
+    String(initOpts.response ?? numeric[0]?.id ?? ""),
+  );
+  const [method, setMethod] = useState(String(initOpts.method ?? "pearson"));
+  const [standardize, setStandardize] = useState(
+    initOpts.standardize !== false,
+  );
+  const [selection, setSelection] = useState<string[]>(() =>
+    Array.isArray(initOpts.columns)
+      ? initOpts.columns.map(String)
+      : numeric.map((v) => v.id),
+  );
+  const isLinear = operation === "variables.linear";
+  const choices = isLinear
+    ? variables.filter((v) => v.role !== "label" && v.id !== response)
+    : numeric;
+  const chosen = choices
+    .filter((v) => selection.includes(v.id))
+    .map((v) => v.id);
+  const invalidVariables =
+    schema.kind === "multipleVariables" &&
+    (isLinear
+      ? !response || chosen.length < 1 || chosen.length > 127
+      : chosen.length < 2 || chosen.length > 128);
+
   // Column t-test options
   const colList = schema.kind === "column" ? schema.columns : [];
   const initCols = Array.isArray(initOpts.columns)
     ? (initOpts.columns as string[])
     : [];
-  const [testType, setTestType] = useState(String(initOpts.testType ?? "unpaired"));
+  const [testType, setTestType] = useState(
+    String(initOpts.testType ?? "unpaired"),
+  );
   const [tail, setTail] = useState(String(initOpts.tail ?? "twoSided"));
   const [colA, setColA] = useState(initCols[0] ?? colList[0]?.id ?? "");
   const [colB, setColB] = useState(
@@ -66,7 +100,9 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
   const [testLognormal, setTestLognormal] = useState(
     Boolean(initOpts.testLognormal ?? true),
   );
-  const [routMethod, setRoutMethod] = useState(String(initOpts.method ?? "rout"));
+  const [routMethod, setRoutMethod] = useState(
+    String(initOpts.method ?? "rout"),
+  );
   const [qPercent, setQPercent] = useState(String(initOpts.qPercent ?? 1.0));
 
   // XY linear / nonlinear / compare options
@@ -78,14 +114,16 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
   );
   const [nlModel, setNlModel] = useState(String(initOpts.model ?? "fourPL"));
   const [xScale, setXScale] = useState(String(initOpts.xScale ?? "linear"));
-  const [weighting, setWeighting] = useState(String(initOpts.weighting ?? "none"));
+  const [weighting, setWeighting] = useState(
+    String(initOpts.weighting ?? "none"),
+  );
   const [customEq, setCustomEq] = useState(
     String(initOpts.equation ?? "b1 * (1 - exp(-b2 * X))"),
   );
   const [customParams, setCustomParams] = useState(
     Array.isArray(initOpts.parameters)
       ? (initOpts.parameters as { name?: string }[])
-          .map((p) => (typeof p === "string" ? p : p.name ?? ""))
+          .map((p) => (typeof p === "string" ? p : (p.name ?? "")))
           .filter(Boolean)
           .join(", ")
       : "b1, b2",
@@ -116,6 +154,12 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
     const conf = Number(confidence) || 0.95;
     const alp = Number(alpha) || 0.05;
     switch (operation) {
+      case "variables.correlation":
+        return { columns: chosen, method };
+      case "variables.pca":
+        return { columns: chosen, standardize };
+      case "variables.linear":
+        return { columns: chosen, response };
       case "column.describe":
         return { confidenceLevel: conf, quartileMethod: "weibull" };
       case "column.ttest":
@@ -284,6 +328,88 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
             onChange={(e) => setTitle(e.target.value)}
           />
         </label>
+
+        {schema.kind === "multipleVariables" && (
+          <>
+            {operation === "variables.correlation" && (
+              <label>
+                Correlation method
+                <select
+                  value={method}
+                  onChange={(e) => setMethod(e.target.value)}
+                >
+                  <option value="pearson">Pearson</option>
+                  <option value="spearman">Spearman rank</option>
+                </select>
+              </label>
+            )}
+            {operation === "variables.pca" && (
+              <label className="checkRow">
+                <input
+                  type="checkbox"
+                  checked={standardize}
+                  onChange={(e) => setStandardize(e.target.checked)}
+                />
+                Standardize variables to unit variance
+              </label>
+            )}
+            {isLinear && (
+              <label>
+                Response variable
+                <select
+                  value={response}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSelection((old) =>
+                      Array.from(new Set([...old, response])).filter(
+                        (x) => x !== next,
+                      ),
+                    );
+                    setResponse(next);
+                  }}
+                >
+                  {numeric.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <fieldset>
+              <legend>
+                {isLinear ? "Predictors" : "Continuous variables"} ·{" "}
+                {chosen.length} selected
+              </legend>
+              <div className="variableChoice">
+                {choices.map((v) => (
+                  <label key={v.id} className="checkRow">
+                    <input
+                      type="checkbox"
+                      checked={selection.includes(v.id)}
+                      onChange={(e) =>
+                        setSelection(
+                          e.target.checked
+                            ? [...selection, v.id]
+                            : selection.filter((id) => id !== v.id),
+                        )
+                      }
+                    />
+                    {v.title}
+                    {v.role === "categorical" && " (category)"}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <p>
+              {invalidVariables
+                ? isLinear
+                  ? "Choose a numeric response and 1–127 predictors."
+                  : "Choose 2–128 continuous variables."
+                : "Only rows with complete, included values for the selected variables will be analyzed."}
+            </p>
+          </>
+        )}
 
         {operation === "column.describe" && (
           <label>
@@ -715,7 +841,7 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="primary">
+          <button type="submit" disabled={invalidVariables} className="primary">
             {editing ? "Save & recompute" : "Run analysis"}
           </button>
         </div>

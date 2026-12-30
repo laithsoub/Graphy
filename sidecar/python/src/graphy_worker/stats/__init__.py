@@ -7,6 +7,7 @@ from typing import Any, Callable
 import pyarrow as pa
 
 from .common import AnalysisContext
+from .variables import correlation, pca, linear
 from .frequencies import run_contingency, run_shares
 from .survival import run_survival
 from .compare_models import run_xy_compare_models
@@ -28,6 +29,9 @@ OPERATIONS: dict[str, tuple[int, OperationFn]] = {
     "contingency.independence": (1, run_contingency),
     "partsOfWhole.shares": (1, run_shares),
     "survival.kaplan_meier": (1, run_survival),
+    "variables.correlation": (1, correlation),
+    "variables.pca": (1, pca),
+    "variables.linear": (1, linear),
     "column.describe": (1, run_column_describe),
     "column.ttest": (1, run_column_ttest),
     "column.one_way_anova": (1, run_column_one_way_anova),

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SchemaKind {
+    MultipleVariables,
     Xy,
     Column,
     Grouped,
@@ -16,6 +17,7 @@ pub enum SchemaKind {
 impl TableSchema {
     pub fn kind(&self) -> SchemaKind {
         match self {
+            TableSchema::MultipleVariables { .. } => SchemaKind::MultipleVariables,
             TableSchema::Contingency { .. } => SchemaKind::Contingency,
             TableSchema::Survival { .. } => SchemaKind::Survival,
             TableSchema::PartsOfWhole { .. } => SchemaKind::PartsOfWhole,
@@ -46,6 +48,41 @@ pub struct OperationSpec {
 }
 
 pub const OPERATIONS: &[OperationSpec] = &[
+    OperationSpec {
+        id: "variables.correlation",
+        version: 1,
+        title: "Correlation matrix",
+        schema: SchemaKind::MultipleVariables,
+        input_slot: "sample",
+        attachment_role: "variables.v1",
+        tabs: &[("matrix", "Correlations"), ("pValues", "P values")],
+    },
+    OperationSpec {
+        id: "variables.pca",
+        version: 1,
+        title: "Principal component analysis",
+        schema: SchemaKind::MultipleVariables,
+        input_slot: "sample",
+        attachment_role: "variables.v1",
+        tabs: &[
+            ("variance", "Explained variance"),
+            ("loadings", "Loadings"),
+            ("scores", "Scores"),
+        ],
+    },
+    OperationSpec {
+        id: "variables.linear",
+        version: 1,
+        title: "Multiple linear regression",
+        schema: SchemaKind::MultipleVariables,
+        input_slot: "sample",
+        attachment_role: "variables.v1",
+        tabs: &[
+            ("model", "Model fit"),
+            ("coefficients", "Coefficients"),
+            ("residuals", "Residuals"),
+        ],
+    },
     OperationSpec {
         id: "contingency.independence",
         version: 1,

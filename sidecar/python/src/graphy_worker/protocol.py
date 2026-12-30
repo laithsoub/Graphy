@@ -178,7 +178,29 @@ def validate_attachment_table(descriptor: dict[str, Any], table: pa.Table) -> No
     if table.column("rowId").null_count != 0:
         raise InvalidInputError("'rowId' column must not contain nulls.")
 
-    if role == "column.v1":
+    if role == "variables.v1":
+        variables = descriptor.get("variables")
+        if not isinstance(variables, list) or not 1 <= len(variables) <= 2048:
+            raise InvalidInputError("Expected 1–2048 variables.")
+        names = ["rowId"]
+        ids = set()
+        for i, v in enumerate(variables):
+            if (not isinstance(v, dict) or not isinstance(v.get("id"),str)
+                    or not v["id"] or v["id"] in ids
+                    or not isinstance(v.get("title"),str) or not v["title"].strip()
+                    or v.get("role") not in ("continuous","categorical","label")):
+                raise InvalidInputError("Invalid variable definition or duplicate ID.")
+            ids.add(v["id"])
+            names.extend([f"v{i}",f"excluded{i}"])
+        if table.column_names != names:
+            raise InvalidInputError("Variable field order does not match the descriptor.")
+        for i, v in enumerate(variables):
+            kind = pa.float64() if v["role"] == "continuous" else pa.string()
+            mask = table[f"excluded{i}"]
+            if table[f"v{i}"].type != kind or mask.type != pa.bool_() or mask.null_count:
+                raise InvalidInputError(f"Incorrect type or exclusion mask for variable {i+1}.")
+
+    elif role == "column.v1":
         cols = descriptor.get("columns")
         if not isinstance(cols, list) or len(cols) == 0:
             raise InvalidInputError("column.v1 attachment requires non-empty 'columns'.")

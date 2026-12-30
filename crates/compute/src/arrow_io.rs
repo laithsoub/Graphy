@@ -22,7 +22,7 @@ pub struct EncodedAttachment {
 }
 
 /// Encodes all active (non-completely-blank) rows of a `DataTable` snapshot as one complete
-/// Arrow IPC stream matching `column.v1`, `xy.v1`, or `grouped.v1`.
+/// Arrow IPC stream matching the table schema and attachment role.
 pub fn encode_table_attachment(
     attachment_id: &str,
     table: &DataTable,
@@ -94,6 +94,36 @@ fn build_schema_and_descriptor(
 ) -> Fallible<(AttachmentDescriptor, Arc<ArrowSchema>)> {
     let mut fields = vec![ArrowField::new("rowId", DataType::Utf8, false)];
     let descriptor = match &table.schema {
+        TableSchema::MultipleVariables { columns } => {
+            for (i, column) in columns.iter().enumerate() {
+                let kind = if column.role == document::VariableRole::Continuous {
+                    DataType::Float64
+                } else {
+                    DataType::Utf8
+                };
+                fields.push(ArrowField::new(format!("v{i}"), kind, true));
+                fields.push(ArrowField::new(
+                    format!("excluded{i}"),
+                    DataType::Boolean,
+                    false,
+                ));
+            }
+            AttachmentDescriptor {
+                id: attachment_id.to_owned(),
+                role: "variables.v1".into(),
+                rows: n_rows,
+                variables: Some(columns.clone()),
+                columns: None,
+                titles: None,
+                x: None,
+                row_factor: None,
+                series: None,
+                groups: None,
+                table_id: None,
+                table_title: None,
+                tab_id: None,
+            }
+        }
         TableSchema::Column { columns } => {
             for (i, _) in columns.iter().enumerate() {
                 fields.push(ArrowField::new(format!("v{i}"), DataType::Float64, true));
@@ -106,6 +136,7 @@ fn build_schema_and_descriptor(
             AttachmentDescriptor {
                 id: attachment_id.to_owned(),
                 role: "column.v1".into(),
+                variables: None,
                 rows: n_rows,
                 columns: Some(columns.iter().map(|c| c.id.clone()).collect()),
                 titles: Some(columns.iter().map(|c| c.title.clone()).collect()),
@@ -159,6 +190,7 @@ fn build_schema_and_descriptor(
                     "xy.v1"
                 }
                 .into(),
+                variables: None,
                 rows: n_rows,
                 columns: None,
                 titles: None,
@@ -208,6 +240,7 @@ fn build_schema_and_descriptor(
                     _ => "grouped.v1",
                 }
                 .into(),
+                variables: None,
                 rows: n_rows,
                 columns: None,
                 titles: None,
@@ -248,6 +281,26 @@ fn build_batch(
     arrays.push(Arc::new(StringArray::from(row_ids)));
 
     match &table.schema {
+        TableSchema::MultipleVariables { columns } => {
+            for (i, column) in columns.iter().enumerate() {
+                if column.role == document::VariableRole::Continuous {
+                    push_numeric_pair(&mut arrays, store, rows, i);
+                } else {
+                    let values: StringArray = rows
+                        .iter()
+                        .map(|&r| match store.get(r, i).value {
+                            Some(Value::Text(s)) => Some(s),
+                            _ => None,
+                        })
+                        .collect();
+                    let excluded = BooleanArray::from_iter(
+                        rows.iter().map(|&r| Some(store.get(r, i).excluded)),
+                    );
+                    arrays.push(Arc::new(values));
+                    arrays.push(Arc::new(excluded));
+                }
+            }
+        }
         TableSchema::Column { columns } => {
             for c in 0..columns.len() {
                 push_numeric_pair(&mut arrays, store, rows, c);
@@ -706,6 +759,7 @@ mod tests {
         }
         let desc = AttachmentDescriptor {
             id: "r1".into(),
+            variables: None,
             role: "result_table.v1".into(),
             rows: 2,
             columns: None,

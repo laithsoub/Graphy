@@ -60,6 +60,7 @@ struct DataTable {
 
 // Tag key "kind"
 enum TableSchema {
+    MultipleVariables { columns: Vec<Variable> },
     Xy { x: XColumn, y: Vec<Series> },
     Column { columns: Vec<NamedColumn> },
     Grouped { row_factor: NamedColumn, groups: Vec<Series> },
@@ -68,6 +69,8 @@ enum TableSchema {
     PartsOfWhole { row_factor: NamedColumn, groups: Vec<Series> },
 }
 
+struct Variable { id: Id, title: String, role: VariableRole }
+enum VariableRole { Continuous, Categorical, Label }
 struct NamedColumn { id: Id, title: String }
 struct XColumn { id: Id, title: String, scale: XScale }
 enum XScale { Number, Date, Elapsed }
@@ -124,12 +127,14 @@ interface DataTable {
 }
 
 type TableSchema =
+  | { kind: "multipleVariables"; columns: readonly Variable[] }
   | { kind: "xy"; x: XColumn; y: readonly Series[] }
   | { kind: "column"; columns: readonly NamedColumn[] }
   | { kind: "grouped"; rowFactor: NamedColumn; groups: readonly Series[] }
   | { kind: "contingency" | "partsOfWhole"; rowFactor: NamedColumn; groups: readonly Series[] }
   | { kind: "survival"; x: XColumn & { scale: "elapsed" }; y: readonly Series[] }
 
+interface Variable extends NamedColumn { role: "continuous" | "categorical" | "label" }
 interface NamedColumn { id: Id; title: string }
 interface XColumn extends NamedColumn { scale: XScale }
 type XScale = "number" | "date" | "elapsed"
@@ -159,11 +164,12 @@ type ValueLayout =
 | XY | Exactly one X, then one or more Y series | X uses finite Float64, Date32 calendar days or elapsed seconds as Float64. Y supports single, replicates and the three summary modes. |
 | Column | One or more independent numeric groups | One nullable Float64 per group. Unequal lengths use missing cells. No replicate subcolumns. |
 | Grouped | One UTF-8 row factor and one or more numeric groups | Single, replicates or mean/SD/N. The row label is separate from row identity. |
+| Multiple Variables | One row per case. Columns have stable IDs, distinct titles and explicit roles. | Continuous values use finite Float64. Labels and categories use UTF-8. Categories support exclusion. Labels identify cases and cannot be excluded. |
 | Contingency | One UTF-8 row factor and two or more outcome columns | Single whole counts from 0 to 2,147,483,647. Every active row must be complete and included for testing. |
 | Survival | One elapsed X and at least one group | Finite nonnegative time and a single status per group. 1 means event, 0 means right censoring. Use the same time unit throughout the table and specify it in the X header. |
 | Parts of whole | One UTF-8 row factor and one value column | Single nonnegative amounts in consistent units. Zero contributes a part with zero share. |
 
-**Phase 1 editing scope** covers raw values, single and replicate layouts. Reserve summary layouts for later support. Reject unsupported modes at creation and load with a clear version or capability error. Never reinterpret summaries as observations. Version 0.4.0 adds three validated variants. Multiple Variables and Nested remain open for Phase 4.
+**Phase 1 editing scope** covers raw values, single and replicate layouts. Reserve summary layouts for later support. Reject unsupported modes at creation and load with a clear version or capability error. Never reinterpret summaries as observations. Version 0.4.0 adds three validated variants. Version 0.4.1 adds Multiple Variables with selectable scatter axes stored by ID in `variableAxes`. Nested remains open for Phase 4.
 
 - Proposed capacity is 2,048 logical data columns per table with a separate X or row factor, and 1–512 replicates per series. Treat the two limits and the 16M+ populated-cell workload as separate benchmark dimensions. Validate integers and range-check dimensions before allocation. The row count fits a Rust `u32`.
 - A cell address is the table node ID, stable row ID, logical column ID and subcolumn key. Use `value` for single fields, `r0` through `r511` for replicate slots and named summary fields in the declared order. Reordering headers preserves the mapping. Changing replicate counts requires explicit handling of any populated slots that would be lost.

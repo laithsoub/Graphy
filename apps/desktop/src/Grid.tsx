@@ -210,12 +210,15 @@ export function Grid({
           rh,
           picked(r, c)
             ? "#e0f3ee"
-            : c === 0 && table.schema.kind !== "column"
+            : c === 0 && !("columns" in table.schema)
               ? "#f8fafc"
               : "#fff",
         );
         if (v) {
-          const label = c === 0 && "rowFactor" in table.schema;
+          const label =
+            (c === 0 && "rowFactor" in table.schema) ||
+            (table.schema.kind === "multipleVariables" &&
+              table.schema.columns[c].role !== "continuous");
           const tx = label ? a + 11 : a + cw - 14;
           text(
             v,
@@ -230,7 +233,7 @@ export function Grid({
           if (ex) {
             const width = Math.min(cw - 16, ctx.measureText(v).width + 5);
             ctx.fillStyle = "#b05855";
-            ctx.fillRect(tx - width + 2, b + rh / 2, width, 1.5);
+            ctx.fillRect(label ? tx : tx - width + 2, b + rh / 2, width, 1.5);
           }
         }
       }
@@ -292,13 +295,15 @@ export function Grid({
         const on = i >= rect.c && i < rect.c + rect.w;
         box(left(i), split, cw, head - split, on ? "#dcf3ed" : "#f8f9fb");
         const label =
-          g.index < 0
-            ? "x" in table.schema
-              ? "X"
-              : "Row"
-            : g.count === 1
-              ? letters(g.index)
-              : letters(g.index) + ":" + (i - g.start + 1);
+          table.schema.kind === "multipleVariables"
+            ? letters(g.index) + " · " + table.schema.columns[i].role
+            : g.index < 0
+              ? "x" in table.schema
+                ? "X"
+                : "Row"
+              : g.count === 1
+                ? letters(g.index)
+                : letters(g.index) + ":" + (i - g.start + 1);
         text(
           label,
           left(i) + cw / 2,

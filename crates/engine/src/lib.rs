@@ -264,10 +264,12 @@ fn read_value(s: &str, field: Field) -> Fallible<Option<Value>> {
         return Ok(None);
     }
     Ok(Some(match field {
-        Field::Label if s.len() <= 4096 && !s.chars().any(char::is_control) => {
+        Field::Label | Field::Category if s.len() <= 4096 && !s.chars().any(char::is_control) => {
             Value::Text(s.to_owned())
         }
-        Field::Label => return Err("Use a single-line row title of up to 4096 bytes".into()),
+        Field::Label | Field::Category => {
+            return Err("Use a single-line text value of up to 4096 bytes".into())
+        }
         Field::Date => {
             let d = NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| "Expected YYYY-MM-DD")?;
             if d.to_string() != s {
@@ -558,13 +560,17 @@ impl Snapshot {
                         return Err("Mismatched graph definition ID.".into());
                     }
                     def.validate()?;
-                    let pts_input = n
-                        .inputs
-                        .iter()
-                        .find(|i| i.slot == "points")
-                        .ok_or_else(|| {
-                            format!("Graph '{}' missing required 'points' input slot.", n.id)
-                        })?;
+                    let pts_input =
+                        n.inputs
+                            .iter()
+                            .find(|i| i.slot == "points")
+                            .ok_or_else(|| {
+                                format!("Graph '{}' missing required 'points' input slot.", n.id)
+                            })?;
+                    if let Some(source) = doc.nodes.iter().find(|cand| cand.id == pts_input.source)
+                    {
+                        def.validate_axes_for(&source.table()?.schema)?;
+                    }
                     let src_is_data = data_schemas.contains_key(&pts_input.source)
                         || doc.nodes.iter().any(|cand| {
                             cand.id == pts_input.source
@@ -1163,6 +1169,7 @@ impl Session {
                             plot_type,
                         );
                         def.validate()?;
+                        def.validate_axes_for(&src_schema)?;
                         next.graph_definitions.insert(def_id.clone(), def);
                         next.doc.nodes.push(DagNode {
                             id: graph_id.clone(),
@@ -1234,6 +1241,14 @@ impl Session {
                             new_def.config_version = prev_ver.saturating_add(1);
                             next.graph_definitions.insert(def_id.clone(), new_def);
                         }
+                        let source = &next.doc.nodes[node_idx]
+                            .inputs
+                            .iter()
+                            .find(|i| i.slot == "points")
+                            .ok_or("Missing graph source.")?
+                            .source;
+                        next.graph_definitions[&def_id]
+                            .validate_axes_for(&next.table(source)?.schema)?;
                         changed = Some(vec![id]);
                     }
                     Command::Rename { id, title, column } => {
@@ -1245,7 +1260,42 @@ impl Session {
                             .ok_or("Unknown sheet")?;
                         if let Some(key) = column {
                             if let Payload::Data { table } = &mut n.payload {
-                                table.schema.rename(&key, name(title)?)?
+                                let title = name(title)?;
+                                let old = match &table.schema {
+                                    TableSchema::MultipleVariables { columns } => columns
+                                        .iter()
+                                        .find(|v| v.id == key)
+                                        .map(|v| v.title.clone()),
+                                    _ => None,
+                                };
+                                table.schema.rename(&key, title.clone())?;
+                                table.schema.validate()?;
+                                if let Some(old) = old {
+                                    for graph in &next.doc.nodes {
+                                        if !graph
+                                            .inputs
+                                            .iter()
+                                            .any(|i| i.slot == "points" && i.source == id)
+                                        {
+                                            continue;
+                                        }
+                                        let Payload::Graph { definition } = &graph.payload else {
+                                            continue;
+                                        };
+                                        let Some(def) = next.graph_definitions.get_mut(definition)
+                                        else {
+                                            continue;
+                                        };
+                                        if let Some(axes) = &def.variable_axes {
+                                            if axes[0] == key && def.x_axis.title == old {
+                                                def.x_axis.title = title.clone();
+                                            }
+                                            if axes[1] == key && def.y_axis.title == old {
+                                                def.y_axis.title = title.clone();
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         } else {
                             n.title = name(title)?

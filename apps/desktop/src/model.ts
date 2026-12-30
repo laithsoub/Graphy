@@ -215,6 +215,7 @@ export type GraphDataPayload = {
   sourceId: string;
   sourceTitle: string;
   schemaKind: Kind;
+  variables?: NamedColumn[];
   xScaleKind?: XScale | null;
   categories: string[];
   series: GraphSeriesData[];
@@ -240,7 +241,11 @@ export type ResultQuery = {
 export type Point = { r: number; c: number };
 export type Rect = Point & { h: number; w: number };
 export type Cell = [string, boolean];
-export type Band = NamedColumn & { start: number; count: number; index: number };
+export type Band = NamedColumn & {
+  start: number;
+  count: number;
+  index: number;
+};
 export type Kind = TableSchema["kind"];
 export const kinds = {
   xy: "XY",
@@ -249,6 +254,7 @@ export const kinds = {
   contingency: "Contingency",
   survival: "Survival",
   partsOfWhole: "Parts of whole",
+  multipleVariables: "Multiple Variables",
 };
 
 export type AnalysisCatalogItem = {
@@ -261,6 +267,33 @@ export type AnalysisCatalogItem = {
 };
 
 export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
+  {
+    operation: "variables.correlation",
+    version: 1,
+    schema: "multipleVariables",
+    title: "Correlation matrix",
+    summary:
+      "Compare continuous variables using Pearson or Spearman correlation and two-sided P values.",
+    defaultOptions: {},
+  },
+  {
+    operation: "variables.pca",
+    version: 1,
+    schema: "multipleVariables",
+    title: "Principal component analysis",
+    summary:
+      "Explore variation with a scree plot, component weights and case scores.",
+    defaultOptions: {},
+  },
+  {
+    operation: "variables.linear",
+    version: 1,
+    schema: "multipleVariables",
+    title: "Multiple linear regression",
+    summary:
+      "Fit a continuous response using numeric and categorical predictors. Includes 95% confidence intervals and residuals.",
+    defaultOptions: {},
+  },
   {
     operation: "contingency.independence",
     version: 1,
@@ -293,7 +326,8 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
     version: 1,
     schema: "column",
     title: "Descriptive statistics",
-    summary: "N, exclusions, mean, SD, SEM, CI, quartiles, CV and geometric mean.",
+    summary:
+      "N, exclusions, mean, SD, SEM, CI, quartiles, CV and geometric mean.",
     defaultOptions: { confidenceLevel: 0.95, quartileMethod: "weibull" },
   },
   {
@@ -301,23 +335,34 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
     version: 1,
     schema: "column",
     title: "t tests & nonparametric",
-    summary: "Unpaired, Welch, paired, one-sample t test, Mann–Whitney and Wilcoxon.",
-    defaultOptions: { testType: "unpaired", tail: "twoSided", confidenceLevel: 0.95 },
+    summary:
+      "Unpaired, Welch, paired, one-sample t test, Mann–Whitney and Wilcoxon.",
+    defaultOptions: {
+      testType: "unpaired",
+      tail: "twoSided",
+      confidenceLevel: 0.95,
+    },
   },
   {
     operation: "column.one_way_anova",
     version: 1,
     schema: "column",
     title: "One-way ANOVA",
-    summary: "Ordinary, Welch, Brown–Forsythe, repeated-measures or Kruskal–Wallis with multiple comparisons.",
-    defaultOptions: { model: "ordinary", multipleComparisons: "tukey", confidenceLevel: 0.95 },
+    summary:
+      "Ordinary, Welch, Brown–Forsythe, repeated-measures or Kruskal–Wallis with multiple comparisons.",
+    defaultOptions: {
+      model: "ordinary",
+      multipleComparisons: "tukey",
+      confidenceLevel: 0.95,
+    },
   },
   {
     operation: "column.normality",
     version: 1,
     schema: "column",
     title: "Normality & lognormality",
-    summary: "Shapiro–Wilk, D'Agostino–Pearson, Anderson–Darling, Lilliefors and normal vs lognormal AICc.",
+    summary:
+      "Shapiro–Wilk, D'Agostino–Pearson, Anderson–Darling, Lilliefors and normal vs lognormal AICc.",
     defaultOptions: { alpha: 0.05, testLognormal: true },
   },
   {
@@ -325,7 +370,8 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
     version: 1,
     schema: "column",
     title: "Identify outliers (ROUT)",
-    summary: "Motulsky & Brown robust FDR outlier detection or Grubbs' test with cleaned output.",
+    summary:
+      "Motulsky & Brown robust FDR outlier detection or Grubbs' test with cleaned output.",
     defaultOptions: { method: "rout", qPercent: 1.0, alpha: 0.05 },
   },
   {
@@ -333,7 +379,8 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
     version: 1,
     schema: "grouped",
     title: "Two-way ANOVA / REML",
-    summary: "Type III two-way ANOVA or REML mixed-effects model with simultaneous multiple comparisons.",
+    summary:
+      "Type III two-way ANOVA or REML mixed-effects model with simultaneous multiple comparisons.",
     defaultOptions: {
       model: "ordinary",
       repeatedFactor: "rows",
@@ -347,27 +394,43 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
     version: 1,
     schema: "xy",
     title: "Simple linear regression",
-    summary: "OLS or forced-origin line fit, 95% bands, runs test, lack-of-fit and slope comparison.",
-    defaultOptions: { replicatesMode: "individual", forceOrigin: false, confidenceLevel: 0.95 },
+    summary:
+      "OLS or forced-origin line fit, 95% bands, runs test, lack-of-fit and slope comparison.",
+    defaultOptions: {
+      replicatesMode: "individual",
+      forceOrigin: false,
+      confidenceLevel: 0.95,
+    },
   },
   {
     operation: "xy.nonlinear_regression",
     version: 1,
     schema: "xy",
     title: "Nonlinear regression",
-    summary: "4PL, 5PL asymmetric, Michaelis–Menten or restricted custom equation with AICc and bands.",
-    defaultOptions: { model: "fourPL", xScale: "linear", weighting: "none", confidenceLevel: 0.95 },
+    summary:
+      "4PL, 5PL asymmetric, Michaelis–Menten or restricted custom equation with AICc and bands.",
+    defaultOptions: {
+      model: "fourPL",
+      xScale: "linear",
+      weighting: "none",
+      confidenceLevel: 0.95,
+    },
   },
   {
     operation: "xy.compare_models",
     version: 1,
     schema: "xy",
     title: "Compare models (F test & AICc)",
-    summary: "Extra sum-of-squares F test and AICc comparing two equations or shared vs individual curves.",
+    summary:
+      "Extra sum-of-squares F test and AICc comparing two equations or shared vs individual curves.",
     defaultOptions: {
       mode: "twoModels",
       alpha: 0.05,
-      modelA: { model: "fourPL", xScale: "linear", constraints: { HillSlope: { fixed: 1.0 } } },
+      modelA: {
+        model: "fourPL",
+        xScale: "linear",
+        constraints: { HillSlope: { fixed: 1.0 } },
+      },
       modelB: { model: "fourPL", xScale: "linear" },
     },
   },
@@ -375,7 +438,7 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
 
 export function bands(s: TableSchema): Band[] {
   const series =
-    s.kind === "column"
+    "columns" in s
       ? s.columns
       : "x" in s
         ? [s.x, ...s.y]
@@ -389,7 +452,7 @@ export function bands(s: TableSchema): Band[] {
       title: item.title,
       start: offset,
       count,
-      index: i - (s.kind === "column" ? 0 : 1),
+      index: i - ("columns" in s ? 0 : 1),
     };
     offset += count;
     return b;
@@ -423,6 +486,15 @@ export function schema(
           ? "Outcome " + letters(i)
           : "Group " + letters(i)),
   }));
+  if (kind === "multipleVariables")
+    return {
+      kind,
+      columns: cols.map((c, i) => ({
+        ...c,
+        title: names?.[i] ?? "Variable " + letters(i),
+        role: "continuous" as const,
+      })),
+    };
   if (kind === "column") return { kind, columns: cols };
   const groups: Series[] = cols.map((s) => ({
     ...s,

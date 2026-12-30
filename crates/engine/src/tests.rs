@@ -542,3 +542,31 @@ fn pzfx_import_oneway_xy_twoway_and_exclusions() {
     s.dispatch(json!({"op": "open", "text": saved})).unwrap();
     assert_eq!(s.active.doc.nodes.len(), 3);
 }
+
+#[test]
+fn variable_rename_keeps_graph_bindings_and_rejects_ambiguous_names() {
+    let mut s = setup(json!({"kind":"multipleVariables","columns":[
+        {"id":"a","title":"A","role":"continuous"},
+        {"id":"b","title":"B","role":"continuous"}
+    ]}));
+    let st = s
+        .dispatch(json!({"op":"createGraph","source":"t1"}))
+        .unwrap();
+    let gid = &st["document"]["nodes"][1]["id"];
+    let mut def = s.dispatch(json!({"op":"getGraphData","id":gid})).unwrap()["definition"].clone();
+    def["yAxis"]["title"] = json!("Custom");
+    s.dispatch(json!({"op":"updateGraph","id":gid,"definition":def}))
+        .unwrap();
+    assert!(s
+        .dispatch(json!({"op":"rename","id":"t1","column":"a","title":"B"}))
+        .is_err());
+    for (column, title) in [("a", "New A"), ("b", "New B")] {
+        s.dispatch(json!({"op":"rename","id":"t1","column":column,"title":title}))
+            .unwrap();
+    }
+    let g = s.dispatch(json!({"op":"getGraphData","id":gid})).unwrap();
+    assert_eq!(g["definition"]["variableAxes"], json!(["a", "b"]));
+    assert_eq!(g["definition"]["xAxis"]["title"], "New A");
+    assert_eq!(g["definition"]["yAxis"]["title"], "Custom");
+    assert_eq!(g["series"][0]["title"], "New B");
+}

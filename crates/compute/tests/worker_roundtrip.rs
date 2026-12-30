@@ -684,3 +684,94 @@ fn phase_four_tables_validate_paste_recompute_and_restore_results() {
     }
     worker.shutdown();
 }
+#[test]
+fn live_case_table_workflow() {
+    use compute::{prepare_job_request, DEFAULT_MEMORY_BUDGET};
+    use engine::Session;
+    let mut s = Session::default();
+    s.dispatch(json!({"op":"new","title":"Synthetic study · Battery endurance"}))
+        .unwrap();
+    let schema = json!({"kind":"multipleVariables","columns":[
+        {"id":"id","title":"Unit","role":"label"},
+        {"id":"pack","title":"Design","role":"categorical"},
+        {"id":"temp","title":"Temperature (°C)","role":"continuous"},
+        {"id":"life","title":"Runtime (min)","role":"continuous"},
+        {"id":"load","title":"Load (W)","role":"continuous"}
+    ]});
+    s.dispatch(json!({"op":"create","schema":schema,"title":"Endurance tests","rows":12}))
+        .unwrap();
+    let tsv="U01\tA\t18\t220\t4\nU02\tB\t22\t254\t3\nU03\tA\t26\t176\t6\nU04\tB\t31\t199\t5\nU05\tA\t34\t188\t4\nU06\tB\t36\t172\t7\nU07\tA\t17\t186\t7\nU08\tB\t20\t242\t4\nU09\tA\t23\t193\t5\nU10\tB\t27\t222\t5\nU11\tA\t30\t174\t6\nU12\tB\t33\t242\t3";
+    s.dispatch(json!({"op":"paste","id":"t1","text":tsv,"r":0,"c":0}))
+        .unwrap();
+    let saved = s.dispatch(json!({"op":"save"})).unwrap();
+    assert!(s
+        .dispatch(json!({"op":"paste","id":"t1","text":"A\tB\tbad","r":0,"c":0}))
+        .is_err());
+    assert_eq!(s.dispatch(json!({"op":"save"})).unwrap(), saved);
+
+    let st = s
+        .dispatch(json!({"op":"createGraph","source":"t1","title":"Runtime by temperature"}))
+        .unwrap();
+    let gid = &st["document"]["nodes"][1]["id"];
+    let graph = s.dispatch(json!({"op":"getGraphData","id":gid})).unwrap();
+    assert_eq!(graph["definition"]["variableAxes"], json!(["temp", "life"]));
+    assert_eq!(graph["series"][0]["points"][0]["label"], "U01");
+    let mut invalid = graph["definition"].clone();
+    invalid["variableAxes"] = json!(["pack", "life"]);
+    assert!(s
+        .dispatch(json!({"op":"updateGraph","id":gid,"definition":invalid}))
+        .is_err());
+
+    for (name, op, options) in [
+        (
+            "Relationships",
+            "variables.correlation",
+            json!({"columns":["temp","life","load"],"method":"pearson"}),
+        ),
+        (
+            "Components",
+            "variables.pca",
+            json!({"columns":["temp","life","load"],"standardize":true}),
+        ),
+        (
+            "Runtime model",
+            "variables.linear",
+            json!({"response":"life","columns":["temp","load","pack"]}),
+        ),
+    ] {
+        s.dispatch(json!({"op":"createAnalysis","source":"t1","title":name,"operation":op,"options":options})).unwrap();
+    }
+    let mut worker = WorkerSupervisor::new(discover_worker());
+    for iteration in 0..2 {
+        let jobs = s.claim_analysis_jobs(4);
+        assert_eq!(jobs.len(), 3);
+        for job in jobs {
+            let req = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
+            let out = worker
+                .execute_job(&req, &CancelToken::new(), |_| {})
+                .unwrap();
+            let tab = &out.tabs[0];
+            let expected = if iteration == 1 && tab.id == "model" {
+                11
+            } else {
+                12
+            };
+            assert_eq!(tab.scalars["n"], expected);
+            if tab.id == "variance" {
+                assert_eq!(out.tabs[2].tables[0].rows[0][1], "U01");
+            }
+            if tab.id == "model" {
+                assert_eq!(out.tabs[1].tables[0].rows.len(), 4);
+            }
+            assert!(s.publish_job_success(&job.receipt, out.tabs, out.warnings, out.provenance));
+        }
+        let saved = s.dispatch(json!({"op":"save"})).unwrap();
+        s.dispatch(json!({"op":"open","text":saved})).unwrap();
+        assert_eq!(s.claim_analysis_jobs(4).len(), 0);
+        if iteration == 0 {
+            s.dispatch(json!({"op":"exclude","id":"t1","rect":{"r":0,"c":1,"w":1,"h":1}}))
+                .unwrap();
+        }
+    }
+    worker.shutdown();
+}

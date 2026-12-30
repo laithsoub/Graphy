@@ -250,3 +250,14 @@ test("Kaplan–Meier graph matches SciPy ecdf fanbelt example and handles tied c
   assert.deepEqual(survivalSteps([censor, {x:1,y:1}, {x:0,y:1,excluded:true}]),
     [{time:1,probability:0.5,censored:[censor]}]);
 });
+
+test("Multiple Variables headers use physical order and stable roles", () => {
+  const cases = schema("multipleVariables", 3, 5, "number", ["Case", "Arm", "Y"]);
+  cases.columns[0].role = "label";
+  cases.columns[1].role = "categorical";
+  assert.deepEqual(bands(cases).map(b => [b.start, b.index, b.count]), [
+    [0, 0, 1], [1, 1, 1], [2, 2, 1],
+  ]);
+  assert.deepEqual(ANALYSIS_CATALOG.filter(op => op.schema === cases.kind).map(op => op.operation),
+    ["variables.correlation", "variables.pca", "variables.linear"]);
+});

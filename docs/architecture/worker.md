@@ -120,6 +120,20 @@ Survival uses `x` (Float64 elapsed time), `xExcluded` and the pairs `y{i}_r0`, `
 
 The [reference tests](../../sidecar/python/tests/test_phase4.py) cover published examples, blank and excluded cells, zero denominators, ties, singular comparisons and long result attachments. The [live transport test](../../crates/compute/tests/worker_roundtrip.rs) verifies all three roles, atomic paste failure, cache restoration and invalidation on edit.
 
+## Multiple Variables in 0.4.1
+
+The `variables.v1` attachment uses a `variables` descriptor array in physical order. Each item has `id`, `title` and `role`. After `rowId`, each variable contributes a nullable `v{i}` field and a required Boolean `excluded{i}` mask. Values are Float64 for continuous variables and UTF-8 for labels and categories. Options identify variables by stable ID.
+
+The three version 1 operations share a complete-case mask across selected variables. Rows with an excluded selected cell count as excluded before the remaining incomplete rows count as missing. Labels and unselected variables do not affect inclusion. The first label appears alongside the stable row ID in scores and residuals. Require at least three included cases and reject constant inputs. The worker limits selection to 128 variables and three million selected input cells. Expanded regression designs are limited to 128 terms and two million cells.
+
+| Operation | Options | Outputs |
+| --- | --- | --- |
+| `variables.correlation` | `columns` and `method` of `pearson` or `spearman` | `matrix` and `pValues`. Both expose lower triangle values at `scalars.pairs.<later ID>.<earlier ID>`. Tests are two-sided and unadjusted. Spearman P values are asymptotic. |
+| `variables.pca` | `columns` and Boolean `standardize` (default true) | `variance`, `loadings` and `scores`. Centered singular value decomposition with optional division by sample SD. Loadings are unit eigenvectors. The largest absolute weight per component is oriented positive. Biplot arrows use a common displayed multiplier. |
+| `variables.linear` | Continuous `response` and distinct predictor IDs in `columns` | `model`, `coefficients` and `residuals`. Ordinary least squares includes the intercept. The first sorted level of each category is the reference. Singular designs and models without residual degrees of freedom are rejected. |
+
+[Reference tests](../../sidecar/python/tests/test_variables.py) cover NIST Longley, SciPy correlation examples, Smith PCA, missingness and categorical encoding. The [live case workflow](../../crates/compute/tests/worker_roundtrip.rs) exercises Arrow, cache restore, graph bindings and selective exclusion.
+
 ## Scientific acceptance
 
 Each operation must declare compatible schemas, parameter types, missing-data policy, output paths and a deterministic version. Resolve constants in Rust before dispatch. Custom equations require a restricted expression grammar with bounded complexity and an allowlist of functions. Never execute arbitrary project text as Python.

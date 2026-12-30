@@ -66,6 +66,8 @@ pub struct AttachmentDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variables: Option<Vec<document::Variable>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub titles: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<AxisDescriptor>,

@@ -172,6 +172,8 @@ pub struct GraphDefinition {
     #[serde(default = "default_config_ver")]
     pub config_version: u64,
     pub plot_type: PlotType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variable_axes: Option<[String; 2]>,
     #[serde(default = "default_error_bars")]
     pub error_bars: ErrorBarMode,
     #[serde(default = "default_true")]
@@ -238,7 +240,9 @@ impl GraphDefinition {
         schema: &TableSchema,
         plot_type: Option<PlotType>,
     ) -> Self {
+        let mut variable_axes = None;
         let chosen_type = plot_type.unwrap_or(match schema {
+            TableSchema::MultipleVariables { .. } => PlotType::Scatter,
             TableSchema::Xy { .. } | TableSchema::Survival { .. } => PlotType::Scatter,
             TableSchema::Column { .. }
             | TableSchema::Grouped { .. }
@@ -255,6 +259,18 @@ impl GraphDefinition {
                 },
                 y.iter().map(|s| s.id.clone()).collect(),
             ),
+            TableSchema::MultipleVariables { columns } => {
+                let mut numeric = columns
+                    .iter()
+                    .filter(|v| v.role == crate::VariableRole::Continuous);
+                match (numeric.next(), numeric.next()) {
+                    (Some(x), Some(y)) => {
+                        variable_axes = Some([x.id.clone(), y.id.clone()]);
+                        (x.title.clone(), y.title.clone(), vec![y.id.clone()])
+                    }
+                    _ => (String::new(), String::new(), vec![]),
+                }
+            }
             TableSchema::Column { columns } => (
                 "Group".into(),
                 "Value".into(),
@@ -290,9 +306,11 @@ impl GraphDefinition {
             id,
             config_version: 1,
             plot_type: chosen_type,
+            variable_axes,
             error_bars: if matches!(
                 schema,
                 TableSchema::Contingency { .. }
+                    | TableSchema::MultipleVariables { .. }
                     | TableSchema::Survival { .. }
                     | TableSchema::PartsOfWhole { .. }
             ) {
@@ -330,6 +348,27 @@ impl GraphDefinition {
             series_styles: styles,
             scalar_hooks: vec![],
             brackets: vec![],
+        }
+    }
+
+    pub fn validate_axes_for(&self, schema: &TableSchema) -> Fallible<()> {
+        match (schema, &self.variable_axes) {
+            (TableSchema::MultipleVariables { columns }, Some(ids))
+                if self.plot_type == PlotType::Scatter
+                    && ids[0] != ids[1]
+                    && ids.iter().all(|id| {
+                        columns
+                            .iter()
+                            .any(|v| &v.id == id && v.role == crate::VariableRole::Continuous)
+                    }) =>
+            {
+                Ok(())
+            }
+            (TableSchema::MultipleVariables { .. }, _) => {
+                Err("Choose two distinct continuous variables for a scatter plot.".into())
+            }
+            (_, Some(_)) => Err("Variable axes require a Multiple Variables table.".into()),
+            _ => Ok(()),
         }
     }
 

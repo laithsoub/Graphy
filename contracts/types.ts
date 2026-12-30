@@ -6,12 +6,16 @@ export type NamedColumn = { id: Id; title: string };
 export type XScale = "number" | "date" | "elapsed";
 export type XColumn = NamedColumn & { scale: XScale };
 export type ValueLayout =
-  | { mode: "single" }
-  | { mode: "replicates"; count: number };
+  { mode: "single" } | { mode: "replicates"; count: number };
 
 export type Series = NamedColumn & { values: ValueLayout };
 
+export type Variable = NamedColumn & {
+  role: "continuous" | "categorical" | "label";
+};
+
 export type TableSchema =
+  | { kind: "multipleVariables"; columns: Variable[] }
   | { kind: "survival"; x: XColumn & { scale: "elapsed" }; y: Series[] }
   | {
       kind: "contingency" | "partsOfWhole";
@@ -188,6 +192,7 @@ export type GraphDefinition = {
   id: Id;
   configVersion: number;
   plotType: PlotType;
+  variableAxes?: [string, string];
   errorBars: ErrorBarMode;
   showPoints: boolean;
   showCurve: boolean;

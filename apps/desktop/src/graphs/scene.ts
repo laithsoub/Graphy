@@ -624,7 +624,7 @@ export function buildVectorScene(
       yAxis: { ...def.yAxis, scale: "linear", min: 0, max: 1, breaks: [] },
     };
   }
-  const isXyNumeric = data.schemaKind === "xy" || survival;
+  const isXyNumeric = data.schemaKind === "xy" || data.schemaKind === "multipleVariables" || survival;
   const isDateX = isXyNumeric && data.xScaleKind === "date";
   const hasLegend = def.showLegend && data.series.length > 1;
   const hasBrackets = (data.resolvedBrackets?.length ?? 0) > 0;
@@ -1257,7 +1257,7 @@ export function buildVectorScene(
           objects.push({
             id: ptId,
             kind: "point",
-            label: `${s.title} · Row ${pt.row + 1} (${rowRef.xLabel}, ${pt.y})${pt.excluded ? " [Excluded]" : ""}`,
+            label: `${data.schemaKind === "multipleVariables" ? pt.label : s.title} · Row ${pt.row + 1} (${rowRef.xLabel}, ${pt.y})${pt.excluded ? " [Excluded]" : ""}`,
             bbox: {
               x: cx - style.sizePt - 2,
               y: cy - style.sizePt - 2,

@@ -314,7 +314,50 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
       <div className="inspBody">
         {tab === "plot" && (
           <div className="inspSection">
-            {data.schemaKind === "survival" ? (
+            {data.schemaKind === "multipleVariables" && def.variableAxes ? (
+              <>
+                <div className="inspDivider">Scatter plot</div>
+                {(["X", "Y"] as const).map((axis, i) => (
+                  <label key={axis}>
+                    {axis} variable
+                    <select
+                      value={def.variableAxes![i]}
+                      onChange={(e) => {
+                        const axes: [string, string] = [...def.variableAxes!];
+                        const id = e.target.value;
+                        if (axes[1 - i] === id) axes[1 - i] = axes[i];
+                        axes[i] = id;
+                        const axisSpec = (idx: number) => ({
+                          title:
+                            data.variables?.find((v) => v.id === axes[idx])
+                              ?.title ?? "",
+                          scale: "linear" as const,
+                          min: null,
+                          max: null,
+                          breaks: [],
+                          showGrid: true,
+                        });
+                        commitDef({
+                          variableAxes: axes,
+                          xAxis: axisSpec(0),
+                          yAxis: axisSpec(1),
+                        });
+                      }}
+                    >
+                      {data.variables?.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+                <p>
+                  Each point represents one case with both measurements.
+                  Double-click to open the Y cell.
+                </p>
+              </>
+            ) : data.schemaKind === "survival" ? (
               <p>
                 Kaplan–Meier curve. Each vertical tick marks a censored
                 observation.
@@ -365,16 +408,18 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
               />
             </label>
 
-            <label className="checkRow">
-              <input
-                type="checkbox"
-                checked={def.showPoints}
-                onChange={(e) => commitDef({ showPoints: e.target.checked })}
-              />
-              {data.schemaKind === "survival"
-                ? "Show censor ticks"
-                : "Overlay individual data points"}
-            </label>
+            {data.schemaKind !== "multipleVariables" && (
+              <label className="checkRow">
+                <input
+                  type="checkbox"
+                  checked={def.showPoints}
+                  onChange={(e) => commitDef({ showPoints: e.target.checked })}
+                />
+                {data.schemaKind === "survival"
+                  ? "Show censor ticks"
+                  : "Overlay individual data points"}
+              </label>
+            )}
 
             {data.schemaKind === "xy" && (
               <label className="checkRow">
@@ -565,7 +610,8 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                 onChange={(e) => updateAxis("xAxis", { title: e.target.value })}
               />
             </label>
-            {data.schemaKind === "xy" && (
+            {(data.schemaKind === "xy" ||
+              data.schemaKind === "multipleVariables") && (
               <>
                 <label>
                   X Scale

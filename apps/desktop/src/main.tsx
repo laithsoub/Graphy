@@ -21,6 +21,7 @@ import {
   ChartScatter,
   ChartColumn,
   ChartPie,
+  Columns3Cog,
   ChartNoAxesGantt,
   Columns3,
   Folder,
@@ -48,6 +49,7 @@ import {
 } from "./model";
 import { native, rpc, download, recovery, subscribeSession } from "./bridge";
 import { Grid } from "./Grid";
+import { VariableEditor, initialVariables } from "./VariableEditor";
 import { AnalyzeModal } from "./AnalyzeModal";
 import { ResultView } from "./ResultView";
 import { GraphView } from "./graphs/GraphView";
@@ -86,6 +88,7 @@ const icons = {
   contingency: Table2,
   survival: ChartNoAxesGantt,
   partsOfWhole: ChartPie,
+  multipleVariables: Columns3Cog,
 };
 const emptyFamilies = [
   ["Info sheets", FileText],
@@ -131,6 +134,7 @@ function App() {
     col: number;
     nonce: number;
   } | null>(null);
+  const [variables, setVariables] = useState(initialVariables);
   const [kind, setKind] = useState<Kind>("xy");
   const [label, setLabel] = useState("");
   const [column, setColumn] = useState("");
@@ -154,8 +158,7 @@ function App() {
   const selectedNode =
     doc?.nodes.find(
       (n) =>
-        n.id === active &&
-        (isDataNode(n) || isResultNode(n) || isGraphNode(n)),
+        n.id === active && (isDataNode(n) || isResultNode(n) || isGraphNode(n)),
     ) ??
     dataNodes[0] ??
     graphNodes[0] ??
@@ -177,9 +180,9 @@ function App() {
 
   const hasLinkedDependents = Boolean(
     activeDataNode &&
-      doc?.nodes.some((n) =>
-        n.inputs.some((i) => i.source === activeDataNode.id),
-      ),
+    doc?.nodes.some((n) =>
+      n.inputs.some((i) => i.source === activeDataNode.id),
+    ),
   );
 
   function notify(t: string) {
@@ -265,7 +268,8 @@ function App() {
           const firstTab = newestAnalysis
             ? results.find((r) =>
                 r.inputs.some(
-                  (i) => i.slot === "analysis" && i.source === newestAnalysis.id,
+                  (i) =>
+                    i.slot === "analysis" && i.source === newestAnalysis.id,
                 ),
               )
             : newestResult;
@@ -320,6 +324,7 @@ function App() {
   }
 
   function dialog(m: Modal, value = "") {
+    if (m === "create") setVariables(initialVariables());
     setMenu(false);
     setLabel(value);
     setModal(m);
@@ -393,12 +398,22 @@ function App() {
         op: "create",
         title: label,
         rows: Number(fields.get("rows")),
-        schema: schema(
-          kind,
-          Number(fields.get("groups")),
-          Number(fields.get("reps") || 1),
-          String(fields.get("scale") || "number") as Scale,
-        ),
+        schema:
+          kind === "multipleVariables"
+            ? {
+                kind,
+                columns: variables.map((v, i) => ({
+                  ...v,
+                  id: "v" + i,
+                  title: v.title.trim(),
+                })),
+              }
+            : schema(
+                kind,
+                Number(fields.get("groups")),
+                Number(fields.get("reps") || 1),
+                String(fields.get("scale") || "number") as Scale,
+              ),
       };
     if (modal === "header")
       cmd = { op: "rename", title: label, id: activeDataNode?.id, column };
@@ -499,7 +514,10 @@ function App() {
                       >
                         <FlaskConical />
                         <span className="truncate">{n.title}</span>
-                        <em className={dotClass} aria-label={st?.status ?? "clean"} />
+                        <em
+                          className={dotClass}
+                          aria-label={st?.status ?? "clean"}
+                        />
                       </button>
                     );
                   })}
@@ -551,7 +569,10 @@ function App() {
                       >
                         <ChartNoAxesCombined />
                         <span className="truncate">{n.title}</span>
-                        <em className={dotClass} aria-label={st?.status ?? "clean"} />
+                        <em
+                          className={dotClass}
+                          aria-label={st?.status ?? "clean"}
+                        />
                       </button>
                     );
                   })}
@@ -584,10 +605,7 @@ function App() {
           ))}
         </nav>
         <div className="sideFooter">
-          <button
-            className="shortcuts"
-            onClick={() => setShowSettings(true)}
-          >
+          <button className="shortcuts" onClick={() => setShowSettings(true)}>
             <Settings />
             Settings &amp; updates
           </button>
@@ -656,7 +674,11 @@ function App() {
                 e.currentTarget.value = "";
                 if (f) {
                   const stem = f.name.replace(/\.(graphy|pzfx|json)$/i, "");
-                  await change({ op: "open", text: await f.text(), title: stem });
+                  await change({
+                    op: "open",
+                    text: await f.text(),
+                    title: stem,
+                  });
                 }
               }}
             />
@@ -814,10 +836,7 @@ function App() {
         )}
       </section>
       {showSettings && (
-        <SettingsModal
-          onClose={() => setShowSettings(false)}
-          notify={notify}
-        />
+        <SettingsModal onClose={() => setShowSettings(false)} notify={notify} />
       )}
       {analyzeState && (
         <AnalyzeModal
@@ -837,6 +856,7 @@ function App() {
           <form
             role="dialog"
             aria-modal="true"
+            className={modal === "create" ? "createTableForm" : undefined}
             aria-label={titles[modal]}
             onSubmit={submit}
           >
@@ -915,6 +935,8 @@ function App() {
                     {
                       xy: "One X column with one or more Y data sets.",
                       column: "One numeric column for each independent group.",
+                      multipleVariables:
+                        "One row per case. Arrange the columns in the same order as your pasted data.",
                       contingency:
                         "One row per group. Enter whole counts by outcome. Use 0 for an observed zero and leave no gaps.",
                       survival:
@@ -938,7 +960,7 @@ function App() {
                       max="16777216"
                     />
                   </label>
-                  {kind !== "partsOfWhole" && (
+                  {kind !== "partsOfWhole" && kind !== "multipleVariables" && (
                     <label>
                       {kind === "xy"
                         ? "Y data sets"
@@ -972,6 +994,9 @@ function App() {
                     </label>
                   )}
                 </div>
+                {kind === "multipleVariables" && (
+                  <VariableEditor columns={variables} onChange={setVariables} />
+                )}
                 {kind === "xy" && (
                   <label>
                     X values

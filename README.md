@@ -1,6 +1,6 @@
 # Graphy
 
-Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.4.0 starts Phase 4 of the [architecture plan](docs/architecture/workspace.md).
+Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.4.1 continues Phase 4 of the [architecture plan](docs/architecture/workspace.md).
 
 ## Try it
 
@@ -12,12 +12,14 @@ The first launch opens a synthetic inhibition study. Switch between **Dose respo
 - Choose **Contingency** to compare independent groups. Enter a row label and one count per outcome. For 2 × 2 tables, put the exposed or test-positive group first and the positive outcome in the first numeric column. **Analyze** reports Pearson χ², expected counts, two-sided Fisher, relative risk, sample odds ratio and four diagnostic proportions with Wilson intervals. Enter explicit zeros. Missing or excluded cells stop the test.
 - Choose **Survival** for right-censored observations. Enter a nonnegative elapsed time followed by 1 for an event or 0 for censoring in the applicable group. Leave other groups blank. **Analyze** produces medians, a life table and log-rank and Gehan–Breslow comparisons when estimable. **New graph** draws Kaplan–Meier steps. Double-click a censor tick to jump to the original status cell.
 - Choose **Parts of whole** for named nonnegative amounts. **Analyze** normalizes included values into fractions and percentages. At least one included amount must be positive.
+- Choose **Multiple Variables** for one case per row. Paste column names into the first name field and set each type before creating the table. Use **Label** for IDs, **Categorical** for groups and **Continuous** for measurements. Paste the data rows into the grid. **Analyze** offers Pearson and Spearman matrices, principal component analysis (PCA) and multiple linear regression. Only complete, included rows for the selected variables enter the calculation. The results show case counts and flag omitted rows.
+- On Multiple Variables tables, choose **New graph** and pick the X and Y variables in the inspector. Double-click a point to return to the Y cell. PCA plots appear directly on the variance, loadings and scores result tabs. Each has an SVG export button.
 - Click **New graph** on any Data Table or Result sheet to open the custom vector graph scene (no off-the-shelf chart libraries). Switch between **Bar**, **Box & whisker**, **Violin (KDE)**, **Scatter / XY** and **Bubble** plots; configure Linear, Log10 or Log2 scales, multi-segment axis breaks, SD/SEM/95% CI/Range error bars, series styling, live DAG scalar hooks and significance brackets; double-click any data point (or click **Jump to cell**) to jump straight to its exact row and column in the source Data Table; and export standalone vector `.svg`.
 - Open **Settings & updates** to configure the GitHub repository/channel (GitHub Actions Windows CI builds or Releases) and store your fine-grained PAT encrypted locally with Windows DPAPI (never written into `.graphy` files) to check, download, SHA-256 verify, and launch the latest Windows installer.
 - Double-click a column header to rename it. Edit a cell by typing, double-clicking or pressing F2. Use **Ctrl+Z** and **Ctrl+Y** for undo and redo.
 - **Save project** writes a versioned Graphy JSON file (`fileVersion: 2`, backward-compatible with v1) with the extension `.graphy`. **Open** restores `.graphy` files (table schemas, data, exclusions, row IDs, analysis definitions, graph definitions and validated result caches) and imports **GraphPad Prism `.pzfx` XML** projects (OneWay, XY and TwoWay tables with titles and exclusion flags).
 
-This build supports raw observations, replicate subcolumns, `.pzfx` table import, offline statistical Result sheets and interactive vector Graphs. Info sheets, Multiple Variables, Nested, additional analyses and transformations, multi-graph Layouts and Prism/Office exports are planned for Phases 4–5.
+This build supports raw observations, replicate subcolumns, `.pzfx` table import, offline statistical Result sheets and interactive vector Graphs. Info sheets, calculated variables, Nested tables, additional analyses and transformations, multi-graph Layouts and Prism/Office exports are planned for Phases 4–5.
 
 ## Run the desktop app
 
@@ -53,6 +55,7 @@ python tests/desktop/smoke.py
 python tests/desktop/analysis_ui.py
 python tests/desktop/graph_ui.py
 python tests/desktop/phase4_ui.py
+python tests/desktop/variables_ui.py
 python tests/desktop/capacity.py
 ```
 

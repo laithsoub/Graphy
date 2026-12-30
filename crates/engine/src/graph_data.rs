@@ -253,7 +253,39 @@ pub fn resolve_graph_payload(
     let mut categories: Vec<String> = Vec::new();
     let mut series_json: Vec<Json> = Vec::new();
 
+    let mut variables = Vec::new();
     match &table.schema {
+        TableSchema::MultipleVariables { columns } => {
+            def.validate_axes_for(&table.schema)?;
+            let axes = def.variable_axes.as_ref().ok_or("Missing variable axes.")?;
+            let [x, y] = axes
+                .each_ref()
+                .map(|id| columns.iter().position(|v| &v.id == id).unwrap());
+            variables.extend(
+                columns
+                    .iter()
+                    .filter(|v| v.role == VariableRole::Continuous),
+            );
+            let label = columns.iter().position(|v| v.role == VariableRole::Label);
+            let mut points = Vec::new();
+            for &r in &active_rows {
+                let (xc, yc) = (store.get(r, x), store.get(r, y));
+                if let (Some(Value::Number(a)), Some(Value::Number(b))) = (xc.value, yc.value) {
+                    let rid = row_index.row_id(r).ok_or("Missing case ID")?;
+                    let name = label
+                        .and_then(|c| match store.get(r, c).value {
+                            Some(Value::Text(text)) => Some(text),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| rid.clone());
+                    points.push(json!({"row":r,"col":y,"rowId":rid,"x":a,"y":b,
+                        "excluded":xc.excluded||yc.excluded,"categoryIndex":0,"replicateIndex":0,"label":name}));
+                }
+            }
+            series_json.push(
+                json!({"id":columns[y].id,"title":columns[y].title,"points":points,"groups":[]}),
+            );
+        }
         TableSchema::Column { columns } => {
             for (c_idx, col) in columns.iter().enumerate() {
                 categories.push(col.title.clone());
@@ -670,6 +702,7 @@ pub fn resolve_graph_payload(
         "sourceId": src_node.id,
         "sourceTitle": src_node.title,
         "schemaKind": table.schema.kind(),
+        "variables": variables,
         "xScaleKind": x_scale_kind,
         "categories": categories,
         "series": series_json,

@@ -13,6 +13,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
+import { PcaPlot } from "./PcaPlot";
 import { native, rpc } from "./bridge";
 import {
   isResultNode,
@@ -33,7 +34,10 @@ type Props = {
   notify: (msg: string) => void;
 };
 
-function formatCell(val: string | number | boolean | null, type: string): string {
+function formatCell(
+  val: string | number | boolean | null,
+  type: string,
+): string {
   if (val === null || val === undefined) return "—";
   if (type === "boolean") return val ? "Yes" : "No";
   if (type === "int64") return Number(val).toLocaleString();
@@ -52,11 +56,7 @@ function tableToTsv(tbl: ResultTable): string {
   const head = tbl.columns.map((c) => c.title).join("\t");
   const body = tbl.rows
     .map((r) =>
-      r
-        .map((v) =>
-          v === null || v === undefined ? "" : String(v),
-        )
-        .join("\t"),
+      r.map((v) => (v === null || v === undefined ? "" : String(v))).join("\t"),
     )
     .join("\r\n");
   return head + "\r\n" + body;
@@ -151,9 +151,7 @@ export function ResultView({
                       ? "Failed"
                       : "Blocked"}
             </span>
-            {query?.stale && (
-              <span className="badge stale">Stale preview</span>
-            )}
+            {query?.stale && <span className="badge stale">Stale preview</span>}
           </div>
         </div>
         <div className="ml-auto flex items-center gap-2">
@@ -246,9 +244,7 @@ export function ResultView({
             <div className="callout error">
               <XCircle />
               <div>
-                <strong>
-                  Analysis failed (code {query.error.code})
-                </strong>
+                <strong>Analysis failed (code {query.error.code})</strong>
                 <p>{query.error.message}</p>
               </div>
             </div>
@@ -268,6 +264,15 @@ export function ResultView({
             </div>
           )}
 
+          {query?.definition.operation === "variables.pca" &&
+            query.cache &&
+            activeTab && (
+              <PcaPlot
+                key={node.id + ":" + query.cache.provenance.inputFingerprint}
+                cache={query.cache}
+                tab={activeTab.id}
+              />
+            )}
           {activeTab ? (
             activeTab.tables.length > 0 ? (
               activeTab.tables.map((tbl) => (
@@ -306,7 +311,10 @@ export function ResultView({
                       <tbody>
                         {tbl.rows.length === 0 ? (
                           <tr>
-                            <td colSpan={tbl.columns.length} className="emptyRow">
+                            <td
+                              colSpan={tbl.columns.length}
+                              className="emptyRow"
+                            >
                               No rows in this result table.
                             </td>
                           </tr>
@@ -325,6 +333,23 @@ export function ResultView({
                                   cell.startsWith("*");
                                 return (
                                   <td
+                                    style={
+                                      tbl.id === "matrix" &&
+                                      typeof cell === "number"
+                                        ? {
+                                            backgroundColor:
+                                              cell >= 0
+                                                ? "rgba(13,148,136," +
+                                                  Math.abs(cell) * 0.35 +
+                                                  ")"
+                                                : "rgba(235,114,64," +
+                                                  Math.abs(cell) * 0.4 +
+                                                  ")",
+                                            fontWeight:
+                                              rIdx === cIdx - 1 ? 650 : 450,
+                                          }
+                                        : undefined
+                                    }
                                     key={col.key}
                                     className={isNum ? "num" : ""}
                                   >

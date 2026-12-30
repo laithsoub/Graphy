@@ -68,7 +68,10 @@ def verify_windows_handshake(python_exe: Path) -> None:
         assert res["protocolVersion"] == 1
         assert "column.describe" in res["operations"]
         assert "xy.nonlinear_regression" in res["operations"]
-        for operation in ("contingency.independence", "survival.kaplan_meier", "partsOfWhole.shares"):
+        for operation in (
+            "contingency.independence", "survival.kaplan_meier", "partsOfWhole.shares",
+            "variables.correlation", "variables.pca", "variables.linear",
+        ):
             assert res["operations"].get(operation) == 1
         print(
             f"Verified offline worker bundle: Python {res['pythonVersion']}, "
