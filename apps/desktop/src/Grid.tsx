@@ -513,8 +513,14 @@ export function Grid({ node, session, change, notify, rename }: Props) {
           placeholder="Enter a value"
           onFocus={(e) => e.target.select()}
           onBlur={(e) => {
-            if (e.target.value !== value)
-              void change({ op: "edit", id, ...start, text: e.target.value });
+            const field = e.target;
+            if (field.value !== value) {
+              void change({ op: "edit", id, ...start, text: field.value }).then(
+                (ok) => {
+                  if (!ok) field.value = value;
+                },
+              );
+            }
           }}
           onKeyDown={(e) => {
             if (e.key === "Escape") {

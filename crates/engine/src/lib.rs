@@ -1,6 +1,8 @@
 //! Commands stage on cheap snapshots. Only a fully validated edit becomes visible.
+pub mod scheduler;
 use chrono::NaiveDate;
 use document::*;
+use scheduler::Scheduler;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -111,7 +113,7 @@ pub struct Session {
     redo: Vec<Snapshot>,
     revision: u64,
     sequence: u64,
-    generations: BTreeMap<String, u64>,
+    scheduler: Scheduler,
     affected: Vec<String>,
 }
 fn name(s: String) -> Fallible<String> {
@@ -314,7 +316,7 @@ impl Default for Session {
             redo: vec![],
             revision: 0,
             sequence: 0,
-            generations: BTreeMap::new(),
+            scheduler: Scheduler::default(),
             affected: vec![],
         }
     }
@@ -489,15 +491,13 @@ impl Session {
             None => next.doc.nodes.iter().map(|n| n.id.clone()).collect(),
         };
         self.revision += 1;
-        for id in &self.affected {
-            self.generations.insert(id.clone(), self.revision);
-        }
+        self.scheduler
+            .invalidate(&next.doc.nodes, &self.affected, self.revision);
         next.doc.revision = self.revision.to_string();
         self.active = next;
         Ok(self.state())
     }
     pub fn current(&self, id: &str, version: u64) -> bool {
-        self.generations.get(id) == Some(&version)
-            && self.active.doc.nodes.iter().any(|n| n.id == id)
+        self.scheduler.current(id, version)
     }
 }

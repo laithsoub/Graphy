@@ -135,3 +135,51 @@ fn invalid_file_does_not_replace_project() {
     assert_eq!(s.active.doc.nodes.len(), 1);
     assert_eq!(s.revision, 1)
 }
+
+#[test]
+fn staggered_jobs_wait_for_both_parents_and_supersede_old_completions() {
+    use scheduler::Status;
+    let mut s = setup(columns());
+    let downstream = |id: &str, from: &[&str]| DagNode {
+        id: id.into(),
+        title: id.into(),
+        payload: Payload::Graph {
+            definition: id.into(),
+        },
+        inputs: from
+            .iter()
+            .map(|x| Input {
+                slot: x.to_string(),
+                source: x.to_string(),
+                output: vec![],
+            })
+            .collect(),
+    };
+    s.active.doc.nodes.extend([
+        downstream("left", &["t1"]),
+        downstream("right", &["t1"]),
+        downstream("join", &["left", "right"]),
+        downstream("layout", &["join"]),
+    ]);
+    paste(&mut s, "2").unwrap();
+    let old = s.scheduler.claim(&s.active.doc.nodes, 1).remove(0);
+    paste(&mut s, "3").unwrap();
+    assert!(!s.scheduler.finish(&old, true));
+    let batch = s.scheduler.claim(&s.active.doc.nodes, 2);
+    assert_eq!(batch.len(), 2);
+    assert!(s.scheduler.finish(&batch[0], true));
+    assert!(!s.scheduler.finish(&batch[0], true));
+    assert!(s.scheduler.claim(&s.active.doc.nodes, 2).is_empty());
+    assert!(s.scheduler.finish(&batch[1], false));
+    assert!(s.scheduler.claim(&s.active.doc.nodes, 2).is_empty());
+    assert_eq!(s.scheduler.status("layout"), Some(Status::Blocked));
+    s.dispatch(json!({"op":"undo"})).unwrap();
+    for job in s.scheduler.claim(&s.active.doc.nodes, 2) {
+        assert!(s.scheduler.finish(&job, true))
+    }
+    let join = s.scheduler.claim(&s.active.doc.nodes, 2);
+    assert_eq!(join.len(), 1);
+    assert_eq!(join[0].id, "join");
+    assert!(s.scheduler.finish(&join[0], true));
+    assert_eq!(s.scheduler.claim(&s.active.doc.nodes, 2)[0].id, "layout");
+}

@@ -196,6 +196,7 @@ function App() {
       const k = e.key.toLowerCase();
       if (k === "s") {
         e.preventDefault();
+        if (e.target instanceof HTMLInputElement) e.target.blur();
         void save();
       }
       if (k === "o") {

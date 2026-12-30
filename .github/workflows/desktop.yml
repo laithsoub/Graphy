@@ -23,6 +23,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -35,8 +38,21 @@ jobs:
       - run: cargo test --locked
       - run: npm ci
         working-directory: apps/desktop
+      - run: npm test
+        working-directory: apps/desktop
       - run: npm run tauri -- build --target ${{ matrix.target }} --bundles ${{ matrix.format }}
         working-directory: apps/desktop
+      - name: Launch native app and verify a populated grid
+        env:
+          GRAPHY_VERIFY_STARTUP: "1"
+        shell: bash
+        run: |
+          python - <<'PYTHON'
+          import pathlib, subprocess, sys
+          target = pathlib.Path("target/${{ matrix.target }}/release")
+          executable = "graphy.exe" if sys.platform == "win32" else "graphy"
+          subprocess.run([str((target / executable).resolve())], check=True, timeout=90)
+          PYTHON
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
