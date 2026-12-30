@@ -122,13 +122,23 @@ async fn request(
             }
             Some("openFile") => {
                 let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Graphy & Prism projects", &["graphy", "pzfx"])
                     .add_filter("Graphy project", &["graphy"])
+                    .add_filter("GraphPad Prism XML", &["pzfx"])
                     .pick_file()
                 else {
                     return Ok(Value::Null);
                 };
-                let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-                session.dispatch(json!({"op":"open","text":text}))
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_owned);
+                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                let text = match String::from_utf8(bytes) {
+                    Ok(s) => s,
+                    Err(err) => err.into_bytes().into_iter().map(|b| b as char).collect(),
+                };
+                session.dispatch(json!({"op":"open","text":text,"title":stem}))
             }
             _ => session.dispatch(input),
         };

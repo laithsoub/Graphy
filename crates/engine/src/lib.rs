@@ -1,5 +1,6 @@
 //! Commands stage on cheap snapshots. Only a fully validated edit becomes visible.
 mod graph_data;
+mod pzfx;
 pub mod scheduler;
 use chrono::NaiveDate;
 use document::*;
@@ -191,6 +192,8 @@ enum Command {
     Save,
     Open {
         text: String,
+        #[serde(default)]
+        title: Option<String>,
     },
 }
 
@@ -891,8 +894,12 @@ impl Session {
                         next = empty(name(title)?);
                         reset_session = true;
                     }
-                    Command::Open { text } => {
-                        next = Snapshot::open(&text)?;
+                    Command::Open { text, title } => {
+                        next = if pzfx::looks_like_pzfx(&text) {
+                            pzfx::import_pzfx(&text, title.as_deref())?
+                        } else {
+                            Snapshot::open(&text)?
+                        };
                         reset_session = true;
                         opened_project = true;
                     }

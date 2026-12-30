@@ -12,9 +12,9 @@ The first launch opens a synthetic inhibition study. Switch between **Dose respo
 - Click **New graph** on any Data Table or Result sheet to open the custom vector graph scene (no off-the-shelf chart libraries). Switch between **Bar**, **Box & whisker**, **Violin (KDE)**, **Scatter / XY** and **Bubble** plots; configure Linear, Log10 or Log2 scales, multi-segment axis breaks, SD/SEM/95% CI/Range error bars, series styling, live DAG scalar hooks and significance brackets; double-click any data point (or click **Jump to cell**) to jump straight to its exact row and column in the source Data Table; and export standalone vector `.svg`.
 - Open **Settings & updates** to configure the GitHub repository/channel (GitHub Actions Windows CI builds or Releases) and store your fine-grained PAT encrypted locally with Windows DPAPI (never written into `.graphy` files) to check, download, SHA-256 verify, and launch the latest Windows installer.
 - Double-click a column header to rename it. Edit a cell by typing, double-clicking or pressing F2. Use **Ctrl+Z** and **Ctrl+Y** for undo and redo.
-- **Save project** writes a versioned Graphy JSON file (`fileVersion: 2`, backward-compatible with v1) with the extension `.graphy`. **Open** restores table schemas, data, exclusions, row IDs, analysis definitions, graph definitions and validated result caches.
+- **Save project** writes a versioned Graphy JSON file (`fileVersion: 2`, backward-compatible with v1) with the extension `.graphy`. **Open** restores `.graphy` files (table schemas, data, exclusions, row IDs, analysis definitions, graph definitions and validated result caches) and imports **GraphPad Prism `.pzfx` XML** projects (OneWay, XY and TwoWay tables with titles and exclusion flags).
 
-This build supports raw observations, replicate subcolumns, offline statistical Result sheets and interactive vector Graphs. Info sheets, Phase 4 schemas/tests, multi-graph Layouts and Prism/Office exports are planned for Phases 4–5.
+This build supports raw observations, replicate subcolumns, `.pzfx` table import, offline statistical Result sheets and interactive vector Graphs. Info sheets, Phase 4 schemas/tests, multi-graph Layouts and Prism/Office exports are planned for Phases 4–5.
 
 ## Run the desktop app
 

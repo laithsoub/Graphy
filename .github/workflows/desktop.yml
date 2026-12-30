@@ -39,6 +39,7 @@ jobs:
         run: |
           $env:GRAPHY_PYTHON = (Get-Command python).Source
           cargo test --locked
+          cargo test -p graphy --locked
       - run: npm ci
         working-directory: apps/desktop
       - run: npm test

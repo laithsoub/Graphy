@@ -333,12 +333,24 @@ pub fn save_settings(config_dir: &Path, input: SaveSettingsInput) -> Result<Valu
     Ok(public_settings_json(&stored))
 }
 
-fn http_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+fn http_agent() -> Result<ureq::Agent, String> {
+    let tls = native_tls::TlsConnector::new()
+        .map_err(|e| format!("Could not initialize system TLS (Schannel/native-tls): {e}"))?;
+    Ok(ureq::AgentBuilder::new()
+        .tls_connector(std::sync::Arc::new(tls))
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(120))
         .redirects(0)
-        .build()
+        .build())
+}
+
+fn github_error_detail(resp: ureq::Response) -> String {
+    resp.into_json::<Value>()
+        .ok()
+        .and_then(|v| v["message"].as_str().map(str::to_owned))
+        .filter(|s| !s.is_empty())
+        .map(|m| format!(" ({m})"))
+        .unwrap_or_default()
 }
 
 fn github_get_json(agent: &ureq::Agent, url: &str, token: Option<&str>) -> Result<Value, String> {
@@ -354,19 +366,20 @@ fn github_get_json(agent: &ureq::Agent, url: &str, token: Option<&str>) -> Resul
         Ok(resp) => resp
             .into_json::<Value>()
             .map_err(|e| format!("Invalid GitHub JSON response: {e}")),
-        Err(ureq::Error::Status(401, _)) => Err(
-            "GitHub rejected the token (HTTP 401). Check your fine-grained PAT in Settings.".into(),
-        ),
-        Err(ureq::Error::Status(403, _)) => Err(
-            "GitHub denied access or rate-limited the request (HTTP 403). Ensure your fine-grained PAT has read access to Actions and Contents."
-                .into(),
-        ),
-        Err(ureq::Error::Status(404, _)) => Err(
-            "Repository, workflow, or release not found on GitHub (HTTP 404). Verify repository name and token access."
-                .into(),
-        ),
-        Err(ureq::Error::Status(code, _)) => {
-            Err(format!("GitHub API returned HTTP {code}."))
+        Err(ureq::Error::Status(401, resp)) => Err(format!(
+            "GitHub rejected the token (HTTP 401){}. Check that your fine-grained PAT is valid and not expired.",
+            github_error_detail(resp)
+        )),
+        Err(ureq::Error::Status(403, resp)) => Err(format!(
+            "GitHub denied access (HTTP 403){}. Grant Repository permissions: Actions (Read-only), Contents (Read-only), and Metadata (Read-only) on this repository.",
+            github_error_detail(resp)
+        )),
+        Err(ureq::Error::Status(404, resp)) => Err(format!(
+            "Repository, workflow, or release not found on GitHub (HTTP 404){}. Verify the repository name and that your token includes this repository.",
+            github_error_detail(resp)
+        )),
+        Err(ureq::Error::Status(code, resp)) => {
+            Err(format!("GitHub API returned HTTP {code}{}.", github_error_detail(resp)))
         }
         Err(ureq::Error::Transport(e)) => {
             Err(format!("Could not reach GitHub (offline or network error): {e}"))
@@ -380,7 +393,7 @@ pub fn check_update(config_dir: &Path) -> Result<Value, String> {
         Some(enc) => Some(unprotect_secret(enc)?),
         None => None,
     };
-    let agent = http_agent();
+    let agent = http_agent()?;
 
     match stored.source {
         UpdateSource::Actions => {
@@ -584,7 +597,7 @@ pub fn install_update(
         );
     }
 
-    let agent = http_agent();
+    let agent = http_agent()?;
     let mut req = agent
         .get(&input.download_url)
         .set("User-Agent", &format!("Graphy/{BUILD_VERSION}"))
@@ -595,9 +608,10 @@ pub fn install_update(
     }
 
     let first_resp = req.call().map_err(|e| match e {
-        ureq::Error::Status(401 | 403, _) => {
-            "GitHub denied the artifact download. Confirm your fine-grained PAT includes Actions: Read and Contents: Read.".to_owned()
-        }
+        ureq::Error::Status(401 | 403, resp) => format!(
+            "GitHub denied the artifact download{}. Confirm your fine-grained PAT grants Repository permissions: Actions (Read-only), Contents (Read-only), and Metadata (Read-only).",
+            github_error_detail(resp)
+        ),
         other => format!("Update download failed: {other}"),
     })?;
 
@@ -762,4 +776,33 @@ fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_agent_initializes_native_tls() {
+        let agent = http_agent().expect("native-tls connector must initialize");
+        // Verify non-HTTPS scheme fails normally without panicking, and HTTPS has a real TLS backend
+        let err = agent.get("https://127.0.0.1:1/nonexistent").call().unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("no TLS backend is configured"),
+            "ureq must have native-tls configured, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn secret_round_trip_and_allowlist() {
+        let protected = protect_secret("github_pat_example_1234").expect("protect");
+        assert!(!protected.contains("github_pat_example_1234"));
+        assert_eq!(unprotect_secret(&protected).expect("unprotect"), "github_pat_example_1234");
+        assert!(is_allowed_cdn_url("https://pipelinesghubeus1.actions.githubusercontent.com/foo"));
+        assert!(is_allowed_cdn_url("https://objects.githubusercontent.com/foo"));
+        assert!(is_allowed_cdn_url("https://example.blob.core.windows.net/foo"));
+        assert!(!is_allowed_cdn_url("http://api.github.com/foo"));
+        assert!(!is_allowed_cdn_url("https://evil.example.com/foo"));
+    }
 }

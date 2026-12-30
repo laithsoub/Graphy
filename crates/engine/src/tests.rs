@@ -462,3 +462,83 @@ fn graph_lifecycle_hooks_brackets_and_v2_round_trip() {
     s.dispatch(json!({"op": "undo"})).unwrap();
     assert_eq!(s.active.graph_definitions.len(), 1);
 }
+
+#[test]
+fn pzfx_import_oneway_xy_twoway_and_exclusions() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<GraphPadPrismFile xmlns="http://graphpad.com/prism/Prism.htm" PrismXMLVersion="5.00">
+<TableSequence>
+  <Ref ID="TableB"/>
+  <Ref ID="TableA"/>
+  <Ref ID="TableC"/>
+</TableSequence>
+<Table ID="TableA" XFormat="numbers" YFormat="replicates" Replicates="2" TableType="XY" EVFormat="AsteriskAfterNumber">
+  <Title>Dose &amp; Response</Title>
+  <XColumn><Title>Dose</Title><Subcolumn><d>0</d><d>1</d><d>10</d></Subcolumn></XColumn>
+  <YColumn><Title>Drug A</Title>
+    <Subcolumn><d>3.5</d><d>12.0*</d><d>45.2</d></Subcolumn>
+    <Subcolumn><d>3.8</d><d>11.5</d><d/></Subcolumn>
+  </YColumn>
+</Table>
+<Table ID="TableB" XFormat="none" TableType="OneWay" EVFormat="AsteriskAfterNumber">
+  <Title>Column Study</Title>
+  <YColumn><Title>Control</Title><Subcolumn><d>10</d><d Excluded="1">99</d><d>12</d></Subcolumn></YColumn>
+  <YColumn><Title><TextAlign Align="Right">Treated D14</TextAlign></Title><Subcolumn><d>21.5</d><d>23.0</d></Subcolumn></YColumn>
+</Table>
+<Table ID="TableC" XFormat="none" YFormat="replicates" Replicates="2" TableType="TwoWay">
+  <Title>Time Course</Title>
+  <RowTitlesColumn><Subcolumn><d>Day 0</d><d>Day 7</d></Subcolumn></RowTitlesColumn>
+  <YColumn><Title>WT</Title>
+    <Subcolumn><d>5.1</d><d>6.2</d></Subcolumn>
+    <Subcolumn><d>5.3</d><d>6.4</d></Subcolumn>
+  </YColumn>
+</Table>
+<Template xmlns:dt="urn:schemas-microsoft-com:datatypes" dt:dt="bin.base64">AAAA====</Template>
+</GraphPadPrismFile>"#;
+
+    let mut s = Session::default();
+    let st = s
+        .dispatch(json!({"op": "open", "text": xml, "title": "Synthetic Prism"}))
+        .unwrap();
+    assert_eq!(st["document"]["title"], "Synthetic Prism");
+    let nodes = st["document"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 3);
+    // TableSequence order: TableB -> TableA -> TableC
+    assert_eq!(nodes[0]["title"], "Column Study");
+    assert_eq!(nodes[0]["payload"]["table"]["schema"]["kind"], "column");
+    assert_eq!(
+        nodes[0]["payload"]["table"]["schema"]["columns"][1]["title"],
+        "Treated D14"
+    );
+    assert_eq!(nodes[1]["title"], "Dose & Response");
+    assert_eq!(nodes[1]["payload"]["table"]["schema"]["kind"], "xy");
+    assert_eq!(nodes[2]["title"], "Time Course");
+    assert_eq!(nodes[2]["payload"]["table"]["schema"]["kind"], "grouped");
+
+    // Verify excluded cell via Excluded="1" on TableB (t1) row 1, col 0
+    let tile_b = s
+        .dispatch(json!({"op":"tile","id":"t1","rect":{"r":0,"c":0,"h":3,"w":2}}))
+        .unwrap();
+    assert_eq!(tile_b[1][0], json!(["99", true]));
+    assert_eq!(tile_b[0][1], json!(["21.5", false]));
+
+    // Verify asterisk exclusion on TableA (t2) row 1, col 1
+    let tile_a = s
+        .dispatch(json!({"op":"tile","id":"t2","rect":{"r":0,"c":0,"h":3,"w":3}}))
+        .unwrap();
+    assert_eq!(tile_a[1][1], json!(["12", true]));
+    assert_eq!(tile_a[2][2], json!(["", false]));
+
+    // Verify row titles on TableC (t3)
+    let tile_c = s
+        .dispatch(json!({"op":"tile","id":"t3","rect":{"r":0,"c":0,"h":2,"w":3}}))
+        .unwrap();
+    assert_eq!(tile_c[0][0], json!(["Day 0", false]));
+    assert_eq!(tile_c[1][0], json!(["Day 7", false]));
+    assert_eq!(tile_c[1][2], json!(["6.4", false]));
+
+    // Verify the imported project saves and reopens cleanly as .graphy v2
+    let saved = s.active.file().unwrap();
+    s.dispatch(json!({"op": "open", "text": saved})).unwrap();
+    assert_eq!(s.active.doc.nodes.len(), 3);
+}

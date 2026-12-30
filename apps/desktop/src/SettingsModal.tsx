@@ -137,10 +137,8 @@ export function SettingsModal({ onClose, notify }: Props) {
   async function checkUpdates() {
     setError("");
     setInstallInfo(null);
-    if (tokenInput.trim()) {
-      const ok = await save();
-      if (!ok) return;
-    }
+    const ok = await save();
+    if (!ok) return;
     setChecking(true);
     try {
       const info = await rpc<UpdateCheckResult>({ op: "checkUpdate" });
@@ -209,7 +207,7 @@ export function SettingsModal({ onClose, notify }: Props) {
 
         <div className="versionBanner">
           <div>
-            <strong>Graphy {settings?.currentVersion ?? "0.3.0"}</strong>
+            <strong>Graphy {settings?.currentVersion ?? "0.3.1"}</strong>
             <span>
               Build commit:{" "}
               <code>{settings?.currentShortCommit ?? "…"}</code>
@@ -296,15 +294,17 @@ export function SettingsModal({ onClose, notify }: Props) {
               placeholder={
                 settings?.hasToken
                   ? `Saved locally (${settings.tokenHint ?? "encrypted"}) — paste to replace`
-                  : "github_pat_… (Actions: Read, Contents: Read)"
+                  : "github_pat_…"
               }
             />
           </label>
           <p>
-            Encrypted locally with Windows DPAPI in your user app config folder
-            (never stored in `.graphy` files and never forwarded to third-party
-            download redirects). Required to download GitHub Actions build
-            artifacts.
+            <strong>Required repository permissions:</strong> Repository access
+            to <code>{repo}</code> with <strong>Actions: Read-only</strong>,{" "}
+            <strong>Contents: Read-only</strong>, and{" "}
+            <strong>Metadata: Read-only</strong>. Encrypted locally with Windows
+            DPAPI in your user app config folder (never stored in `.graphy`
+            files and never forwarded to download CDN redirects).
           </p>
           <div className="flex items-center gap-2">
             <button type="submit" disabled={saving || !native}>

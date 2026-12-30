@@ -641,11 +641,14 @@ function App() {
               hidden
               ref={file}
               type="file"
-              accept=".graphy,application/json"
+              accept=".graphy,.pzfx,application/json,application/xml,text/xml"
               onChange={async (e) => {
                 const f = e.currentTarget.files?.[0];
                 e.currentTarget.value = "";
-                if (f) await change({ op: "open", text: await f.text() });
+                if (f) {
+                  const stem = f.name.replace(/\.(graphy|pzfx|json)$/i, "");
+                  await change({ op: "open", text: await f.text(), title: stem });
+                }
               }}
             />
           </div>

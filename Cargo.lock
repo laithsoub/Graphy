@@ -1536,11 +1536,12 @@ dependencies = [
 
 [[package]]
 name = "graphy"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "compute",
  "engine",
+ "native-tls",
  "rfd",
  "serde",
  "serde_json",
