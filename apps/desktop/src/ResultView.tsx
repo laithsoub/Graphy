@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  ChartNoAxesCombined,
   CheckCircle2,
   Clock,
   Copy,
@@ -26,6 +27,7 @@ type Props = {
   session: Session;
   onSelectNode: (id: string) => void;
   onConfigure: (query: ResultQuery) => void;
+  onCreateGraph?: (sourceId: string, resultId: string) => void;
   onDelete: (analysisId: string, title: string) => void;
   onRerun: (analysisId: string) => void;
   notify: (msg: string) => void;
@@ -65,6 +67,7 @@ export function ResultView({
   session,
   onSelectNode,
   onConfigure,
+  onCreateGraph,
   onDelete,
   onRerun,
   notify,
@@ -154,6 +157,15 @@ export function ResultView({
           </div>
         </div>
         <div className="ml-auto flex items-center gap-2">
+          {query?.sourceId && onCreateGraph && (
+            <button
+              className="graphBtn"
+              onClick={() => onCreateGraph(query.sourceId!, node.id)}
+            >
+              <ChartNoAxesCombined />
+              New graph
+            </button>
+          )}
           {query && (
             <button onClick={() => onConfigure(query)}>
               <Settings2 />

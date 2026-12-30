@@ -860,3 +860,385 @@ em.dot.failed {
   }
 }
 
+.sideFooter {
+  display: grid;
+  gap: 2px;
+  padding: 10px 0 12px;
+  border-top: 1px solid #26394c;
+}
+.sideFooter .shortcuts {
+  margin: 0;
+  height: 32px;
+}
+
+.graphBtn {
+  background: #edf3fe;
+  color: #2151b8;
+  border: 1px solid #c9dbfc;
+  height: 33px;
+  padding: 0 12px;
+  font-weight: 600;
+}
+.graphBtn:hover {
+  background: #dde9fd;
+  color: #163d94;
+}
+
+/* Phase 3 Vector Graph Workspace & Inspector */
+.graphSheet {
+  overflow: hidden;
+}
+.graphSplit {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.graphMain {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.graphStage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background-color: #f3f6fa;
+  background-image: radial-gradient(#d5dde8 1px, transparent 1px);
+  background-size: 16px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+}
+.graphPaper {
+  background: #ffffff;
+  border: 1px solid #d7dfe9;
+  border-radius: 8px;
+  box-shadow: 0 8px 28px #0f253f14;
+  padding: 6px;
+  line-height: 0;
+}
+svg.graphSvg {
+  width: auto;
+  height: auto;
+  display: block;
+  stroke-width: initial;
+  user-select: none;
+}
+.zoomGroup {
+  display: inline-flex;
+  align-items: center;
+  background: #f2f5f9;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 2px;
+  margin-right: 4px;
+}
+.zoomGroup button {
+  height: 27px;
+  padding: 0 7px;
+}
+.zoomGroup span {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #36475c;
+  min-width: 42px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.graphStatusBar {
+  height: 40px;
+  flex-shrink: 0;
+  border-top: 1px solid var(--line);
+  background: #fafbfd;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: #4b5d73;
+}
+.jumpBtn {
+  height: 26px;
+  padding: 0 10px;
+  background: #087968;
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 6px;
+}
+.jumpBtn:hover {
+  background: #066658;
+  color: #ffffff;
+}
+.jumpBtn svg {
+  width: 14px;
+  height: 14px;
+}
+.warnNote {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #9e6208;
+  font-weight: 550;
+}
+.warnNote svg {
+  width: 14px;
+  height: 14px;
+}
+
+aside.graphInspector {
+  width: 318px;
+  flex-shrink: 0;
+  background: #fcfdfe;
+  color: #202e40;
+  border-left: 1px solid var(--line);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  user-select: auto;
+}
+aside.graphInspector button {
+  color: #39495e;
+  justify-content: center;
+}
+aside.graphInspector button:hover {
+  background: #edf1f5;
+  color: #17233a;
+}
+aside.graphInspector button.primary {
+  background: var(--green);
+  color: #ffffff;
+}
+aside.graphInspector button.primary:hover {
+  background: #06695c;
+  color: #ffffff;
+}
+.inspTabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+  background: #f5f7fb;
+}
+.inspTabs button {
+  height: 32px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  gap: 5px;
+  border-radius: 6px;
+}
+.inspTabs button svg {
+  width: 14px;
+  height: 14px;
+}
+.inspTabs button.active {
+  background: #ffffff;
+  color: #087968;
+  border: 1px solid #cbd7e3;
+  font-weight: 630;
+}
+.inspBody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+}
+.inspSection {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.inspSection label {
+  font-size: 12px;
+  gap: 5px;
+  color: #3b4c62;
+}
+.inspSection input:not([type="checkbox"]):not([type="range"]):not([type="color"]),
+.inspSection select {
+  height: 32px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  border: 1px solid #d0d6df;
+  border-radius: 6px;
+  background: #ffffff;
+  width: 100%;
+}
+.inspRow2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.inspDivider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 680;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  color: #6b7b90;
+  padding-top: 8px;
+  border-top: 1px solid #e7ecf2;
+}
+.inspDivider:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+.inspDivider svg {
+  width: 13px;
+  height: 13px;
+}
+.breakBox {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  background: #f6f8fb;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+.subLabel {
+  font-size: 11.5px;
+  font-weight: 620;
+  color: #42546a;
+}
+.breakChip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #ffffff;
+  border: 1px solid #d7e0ea;
+  border-radius: 6px;
+  padding: 2px 4px 2px 9px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.breakChip button {
+  height: 24px;
+  padding: 0 5px;
+  color: #a63d3d;
+}
+.breakAdd {
+  display: flex;
+  gap: 6px;
+}
+.breakAdd input {
+  flex: 1;
+  min-width: 0;
+}
+.breakAdd button {
+  height: 32px;
+  width: 32px;
+  padding: 0;
+  background: #e5f5f1;
+  color: #077463;
+  border: 1px solid #bce3d9;
+}
+.seriesCard {
+  display: grid;
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid #e0e6ee;
+  border-radius: 8px;
+  background: #ffffff;
+}
+.seriesCard.selected {
+  border-color: #087968;
+  box-shadow: 0 0 0 2px #08796822;
+}
+.seriesCardHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.seriesCardHead input[type="color"] {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  background: none;
+  cursor: pointer;
+}
+.quickCompareBtn {
+  height: auto;
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  background: #ffffff;
+  border: 1px solid #d6e0ea;
+  justify-content: flex-start;
+  width: 100%;
+}
+.mutedHint {
+  margin: 0;
+  font-size: 11.5px;
+  color: #6a7a90;
+}
+
+/* Settings & GitHub Updater Modal */
+form.settingsForm {
+  width: 580px;
+  max-width: 95vw;
+}
+.versionBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 14px;
+  border-radius: 9px;
+  background: #f5f8fb;
+  border: 1px solid var(--line);
+}
+.versionBanner > div {
+  display: grid;
+  gap: 2px;
+}
+.versionBanner span {
+  font-size: 12px;
+  color: #5b6d83;
+}
+.versionBanner code,
+.callout code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11.5px;
+  background: #e9eff6;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.tokenBox {
+  display: grid;
+  gap: 10px;
+  padding: 13px;
+  border-radius: 9px;
+  background: #f8fafc;
+  border: 1px solid #dfe5ee;
+}
+.tokenBox p {
+  margin: 0;
+  font-size: 11.5px;
+}
+.updateCard {
+  display: grid;
+  gap: 8px;
+  padding: 13px;
+  border-radius: 9px;
+  border: 1px solid #c3e4dc;
+  background: #f2fbf8;
+}
+.updateCard p {
+  margin: 0;
+  color: #2f4359;
+}
+.updateMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.5px;
+  color: #51647a;
+}
+
+

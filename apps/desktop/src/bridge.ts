@@ -22,6 +22,29 @@ export function rpc<T>(input: Record<string, unknown>): Promise<T> {
       mode: "wasm",
     } as unknown as T);
   }
+  if (input.op === "getSettings") {
+    return Promise.resolve({
+      repo: "laithsoub/Graphy",
+      source: "actions",
+      workflow: "desktop.yml",
+      branch: "main",
+      artifactName: "Graphy-Windows-x64",
+      hasToken: false,
+      tokenHint: null,
+      currentVersion: "0.3.0",
+      currentCommit: "web",
+      currentShortCommit: "web",
+    } as unknown as T);
+  }
+  if (
+    input.op === "saveSettings" ||
+    input.op === "checkUpdate" ||
+    input.op === "installUpdate"
+  ) {
+    return Promise.reject(
+      "GitHub updates and local token storage are available in the native Windows desktop app.",
+    );
+  }
   if (!worker) {
     worker = new Compute();
     worker.onmessage = ({ data }) => {
@@ -54,9 +77,10 @@ export async function subscribeSession(
 }
 
 export function download(text: string, name: string) {
-  const url = URL.createObjectURL(
-    new Blob([text], { type: "application/json" }),
-  );
+  const mime = name.toLowerCase().endsWith(".svg")
+    ? "image/svg+xml;charset=utf-8"
+    : "application/json";
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
   const a = document.createElement("a");
   a.href = url;
   a.download = name;

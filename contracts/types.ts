@@ -129,3 +129,71 @@ export type NodeRuntimeState = {
   progress?: number;
   error?: AnalysisError;
 };
+
+export type PlotType = "scatter" | "bar" | "box" | "violin" | "bubble";
+export type ErrorBarMode = "none" | "sd" | "sem" | "ci95" | "range";
+export type AxisScale = "linear" | "log10" | "log2";
+export type MarkerShape = "circle" | "square" | "triangle" | "diamond";
+
+export type AxisBreak = {
+  start: number;
+  end: number;
+  gapPt: number;
+};
+
+export type AxisSpec = {
+  title: string;
+  scale: AxisScale;
+  min?: number | null;
+  max?: number | null;
+  breaks: AxisBreak[];
+  showGrid: boolean;
+};
+
+export type SeriesStyle = {
+  color: string;
+  shape: MarkerShape;
+  sizePt: number;
+  lineWidthPt: number;
+  fillOpacity: number;
+  showLine: boolean;
+};
+
+export type ScalarHookSpec = {
+  id: Id;
+  slot: string;
+  labelPrefix: string;
+  precision: number;
+  xFrac: number;
+  yFrac: number;
+};
+
+export type SignificanceBracketSpec = {
+  id: Id;
+  groupA: number;
+  groupB: number;
+  label: string;
+  yOffsetPt: number;
+  resultSlot?: string | null;
+  comparisonKey?: string | null;
+};
+
+export type GraphDefinition = {
+  id: Id;
+  configVersion: number;
+  plotType: PlotType;
+  errorBars: ErrorBarMode;
+  showPoints: boolean;
+  showCurve: boolean;
+  widthPt: number;
+  heightPt: number;
+  title: string;
+  showLegend: boolean;
+  fontFamily: string;
+  fontSizePt: number;
+  xAxis: AxisSpec;
+  yAxis: AxisSpec;
+  seriesStyles: Record<string, SeriesStyle>;
+  scalarHooks: ScalarHookSpec[];
+  brackets: SignificanceBracketSpec[];
+};

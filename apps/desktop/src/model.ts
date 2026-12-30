@@ -3,20 +3,30 @@ import type {
   AnalysisDefinition,
   AnalysisError,
   AnalysisWarning,
+  AxisBreak,
+  AxisScale,
+  AxisSpec,
   DAGNode,
   DataTable,
+  ErrorBarMode,
+  GraphDefinition,
   Input,
+  MarkerShape,
   NamedColumn,
   NodeRuntimeState,
   NodeStatus,
   Payload,
+  PlotType,
   ProjectDocument,
   Provenance,
   ResultTabData,
   ResultTabSpec,
   ResultTable,
   ResultTableColumn,
+  ScalarHookSpec,
   Series,
+  SeriesStyle,
+  SignificanceBracketSpec,
   TableSchema,
   XScale,
 } from "../../../contracts/types";
@@ -26,20 +36,30 @@ export type {
   AnalysisDefinition,
   AnalysisError,
   AnalysisWarning,
+  AxisBreak,
+  AxisScale,
+  AxisSpec,
   DAGNode,
   DataTable,
+  ErrorBarMode,
+  GraphDefinition,
   Input,
+  MarkerShape,
   NamedColumn as Named,
   NodeRuntimeState,
   NodeStatus,
   Payload,
+  PlotType,
   ProjectDocument,
   Provenance,
   ResultTabData,
   ResultTabSpec,
   ResultTable,
   ResultTableColumn,
+  ScalarHookSpec,
   Series,
+  SeriesStyle,
+  SignificanceBracketSpec,
   TableSchema as Schema,
   XScale as Scale,
 };
@@ -53,6 +73,9 @@ export type AnalysisNode = DAGNode & {
 export type ResultNode = DAGNode & {
   payload: { kind: "result"; tab: string };
 };
+export type GraphNode = DAGNode & {
+  payload: { kind: "graph"; definition: string };
+};
 
 export function isDataNode(n: DAGNode): n is DataNode {
   return n.payload.kind === "data";
@@ -63,15 +86,142 @@ export function isAnalysisNode(n: DAGNode): n is AnalysisNode {
 export function isResultNode(n: DAGNode): n is ResultNode {
   return n.payload.kind === "result";
 }
+export function isGraphNode(n: DAGNode): n is GraphNode {
+  return n.payload.kind === "graph";
+}
 
 export type Session = {
   session?: string;
   document: ProjectDocument;
   definitions?: Record<string, AnalysisDefinition>;
+  graphDefinitions?: Record<string, GraphDefinition>;
   nodeStates?: Record<string, NodeRuntimeState>;
   canUndo: boolean;
   canRedo: boolean;
   affected: string[];
+};
+
+export type GraphPoint = {
+  row: number;
+  col: number;
+  rowId: string;
+  x: number;
+  y: number;
+  excluded: boolean;
+  categoryIndex: number;
+  replicateIndex: number;
+  label: string;
+};
+
+export type GroupSummary = {
+  n: number;
+  mean: number;
+  sd: number;
+  sem: number;
+  ci95: number;
+  min: number;
+  q25: number;
+  median: number;
+  q75: number;
+  max: number;
+  whiskerLow: number;
+  whiskerHigh: number;
+  kde: [number, number][];
+};
+
+export type GraphGroupEntry = {
+  categoryIndex: number;
+  x: number;
+  label: string;
+  summary: GroupSummary | null;
+};
+
+export type GraphSeriesData = {
+  id: string;
+  title: string;
+  points: GraphPoint[];
+  groups: GraphGroupEntry[];
+};
+
+export type GraphCurvePoint = {
+  x: number;
+  y: number;
+  ciLower?: number | null;
+  ciUpper?: number | null;
+};
+
+export type GraphCurveData = {
+  resultNodeId: string;
+  seriesTitle: string;
+  status: NodeStatus;
+  stale: boolean;
+  points: GraphCurvePoint[];
+};
+
+export type ResolvedScalarHook = {
+  id: string;
+  slot: string;
+  labelPrefix: string;
+  xFrac: number;
+  yFrac: number;
+  status: string;
+  stale: boolean;
+  formattedValue: string;
+  rawValue: unknown;
+  sourceTitle: string;
+  sourceId?: string;
+  path: string[];
+};
+
+export type ResolvedSignificanceBracket = {
+  id: string;
+  groupA: number;
+  groupB: number;
+  label: string;
+  pValue?: number | null;
+  yOffsetPt: number;
+  resultSlot?: string | null;
+  comparisonKey?: string | null;
+  stale: boolean;
+  status: string;
+};
+
+export type AvailableResultComparison = {
+  key: string;
+  label: string;
+  stars: string;
+  pValue?: number | null;
+  groupA?: string | null;
+  groupB?: string | null;
+};
+
+export type AvailableResultEntry = {
+  id: string;
+  title: string;
+  tab: string;
+  operation: string;
+  status: NodeStatus;
+  stale: boolean;
+  scalarPaths: { path: string[]; preview: string }[];
+  comparisons: AvailableResultComparison[];
+};
+
+export type GraphDataPayload = {
+  graphId: string;
+  title: string;
+  status: NodeStatus;
+  definition: GraphDefinition;
+  inputs: Input[];
+  sourceId: string;
+  sourceTitle: string;
+  schemaKind: Kind;
+  xScaleKind?: XScale | null;
+  categories: string[];
+  series: GraphSeriesData[];
+  curves: GraphCurveData[];
+  resolvedHooks: ResolvedScalarHook[];
+  resolvedBrackets: ResolvedSignificanceBracket[];
+  availableResults: AvailableResultEntry[];
 };
 
 export type ResultQuery = {

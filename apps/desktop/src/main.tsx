@@ -26,15 +26,18 @@ import {
   HardDrive,
   Ellipsis,
   FlaskConical,
+  Settings,
 } from "lucide-react";
 import {
   sample,
   schema,
   kinds,
   isDataNode,
+  isGraphNode,
   isResultNode,
   type AnalysisDefinition,
   type DataNode,
+  type GraphNode,
   type Kind,
   type ResultNode,
   type ResultQuery,
@@ -45,33 +48,38 @@ import { native, rpc, download, recovery, subscribeSession } from "./bridge";
 import { Grid } from "./Grid";
 import { AnalyzeModal } from "./AnalyzeModal";
 import { ResultView } from "./ResultView";
+import { GraphView } from "./graphs/GraphView";
+import { SettingsModal } from "./SettingsModal";
 import logo from "../graphy.svg";
 import "./styles.css";
 
 type Modal =
   | "create"
   | "rename"
+  | "renameGraph"
   | "header"
   | "project"
   | "delete"
   | "deleteAnalysis"
+  | "deleteGraph"
   | "new"
   | "help";
 
 const titles: Record<Modal, string> = {
   create: "New data table",
   rename: "Rename table",
+  renameGraph: "Rename graph",
   header: "Rename column",
   project: "Rename project",
   delete: "Delete table?",
   deleteAnalysis: "Delete analysis?",
+  deleteGraph: "Delete graph?",
   new: "New project",
   help: "Keyboard shortcuts",
 };
 const icons = { xy: ChartScatter, column: ChartColumn, grouped: Columns3 };
 const emptyFamilies = [
   ["Info sheets", FileText],
-  ["Graphs", ChartNoAxesCombined],
   ["Layouts", PanelsTopLeft],
 ] as const;
 const help = [
@@ -91,6 +99,7 @@ function App() {
   const [session, setSession] = useState<Session>();
   const [active, setActive] = useState("");
   const [modal, setModal] = useState<Modal>();
+  const [showSettings, setShowSettings] = useState(false);
   const [analyzeState, setAnalyzeState] = useState<{
     source: DataNode;
     editing?: {
@@ -103,11 +112,22 @@ function App() {
     id: string;
     title: string;
   } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+  const [jumpTarget, setJumpTarget] = useState<{
+    tableId: string;
+    row: number;
+    col: number;
+    nonce: number;
+  } | null>(null);
   const [kind, setKind] = useState<Kind>("xy");
   const [label, setLabel] = useState("");
   const [column, setColumn] = useState("");
   const [collapsed, setCollapsed] = useState(false);
   const [resultsCollapsed, setResultsCollapsed] = useState(false);
+  const [graphsCollapsed, setGraphsCollapsed] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [notice, setNotice] = useState("");
   const [status, setStatus] = useState("Local workspace");
@@ -120,16 +140,24 @@ function App() {
   const doc = session?.document;
   const dataNodes: DataNode[] = doc ? doc.nodes.filter(isDataNode) : [];
   const resultNodes: ResultNode[] = doc ? doc.nodes.filter(isResultNode) : [];
+  const graphNodes: GraphNode[] = doc ? doc.nodes.filter(isGraphNode) : [];
 
   const selectedNode =
-    doc?.nodes.find((n) => n.id === active && (isDataNode(n) || isResultNode(n))) ??
+    doc?.nodes.find(
+      (n) =>
+        n.id === active &&
+        (isDataNode(n) || isResultNode(n) || isGraphNode(n)),
+    ) ??
     dataNodes[0] ??
+    graphNodes[0] ??
     resultNodes[0];
 
   const activeDataNode =
     selectedNode && isDataNode(selectedNode) ? selectedNode : undefined;
   const activeResultNode =
     selectedNode && isResultNode(selectedNode) ? selectedNode : undefined;
+  const activeGraphNode =
+    selectedNode && isGraphNode(selectedNode) ? selectedNode : undefined;
   const shape = activeDataNode?.payload.table.schema;
   const repeat =
     shape?.kind === "xy"
@@ -210,8 +238,15 @@ function App() {
         const nodes = result.document.nodes;
         const datas = nodes.filter(isDataNode);
         const results = nodes.filter(isResultNode);
+        const graphs = nodes.filter(isGraphNode);
         if (input.op === "create") {
           setActive(datas[datas.length - 1]?.id ?? "");
+        } else if (input.op === "createGraph") {
+          const newestGraph = graphs[graphs.length - 1];
+          if (newestGraph) {
+            setActive(newestGraph.id);
+            setGraphsCollapsed(false);
+          }
         } else if (input.op === "createAnalysis") {
           const newestResult = results[results.length - 1];
           // Prefer the first tab of the newly created analysis
@@ -230,13 +265,17 @@ function App() {
             setResultsCollapsed(false);
           }
         } else if (["new", "open", "openFile"].includes(String(input.op))) {
-          setActive(datas[0]?.id ?? results[0]?.id ?? "");
+          setActive(datas[0]?.id ?? graphs[0]?.id ?? results[0]?.id ?? "");
           setEpoch((v) => v + 1);
         } else {
           setActive((old) =>
-            nodes.some((n) => n.id === old && (isDataNode(n) || isResultNode(n)))
+            nodes.some(
+              (n) =>
+                n.id === old &&
+                (isDataNode(n) || isResultNode(n) || isGraphNode(n)),
+            )
               ? old
-              : (datas[0]?.id ?? results[0]?.id ?? ""),
+              : (datas[0]?.id ?? graphs[0]?.id ?? results[0]?.id ?? ""),
           );
         }
         return true;
@@ -300,10 +339,12 @@ function App() {
       if (e.key === "Escape") {
         setModal(undefined);
         setAnalyzeState(null);
+        setShowSettings(false);
         setMenu(false);
         return;
       }
-      if (modal || analyzeState || !(e.ctrlKey || e.metaKey)) return;
+      if (modal || analyzeState || showSettings || !(e.ctrlKey || e.metaKey))
+        return;
       const k = e.key.toLowerCase();
       if (k === "s") {
         e.preventDefault();
@@ -352,18 +393,21 @@ function App() {
       };
     if (modal === "header")
       cmd = { op: "rename", title: label, id: activeDataNode?.id, column };
+    if (modal === "renameGraph" && renameTarget)
+      cmd = { op: "rename", title: label, id: renameTarget.id };
     if (modal === "delete")
       cmd = {
         op: "delete",
         id: activeDataNode?.id,
         cascade: hasLinkedDependents,
       };
-    if (modal === "deleteAnalysis" && deleteTarget)
+    if ((modal === "deleteAnalysis" || modal === "deleteGraph") && deleteTarget)
       cmd = { op: "delete", id: deleteTarget.id, cascade: true };
 
     if (await change(cmd)) {
       setModal(undefined);
       setDeleteTarget(null);
+      setRenameTarget(null);
       if (modal === "create") setCollapsed(false);
     }
   }
@@ -465,6 +509,58 @@ function App() {
             </div>
           )}
 
+          {graphNodes.length > 0 ? (
+            <>
+              <button
+                className="family"
+                aria-expanded={!graphsCollapsed}
+                onClick={() => setGraphsCollapsed(!graphsCollapsed)}
+              >
+                {graphsCollapsed ? <ChevronRight /> : <ChevronDown />}
+                <ChartNoAxesCombined />
+                Graphs <span>{graphNodes.length}</span>
+              </button>
+              {!graphsCollapsed && (
+                <div className="sheets">
+                  {graphNodes.map((n) => {
+                    const st = session.nodeStates?.[n.id];
+                    const dotClass =
+                      st?.status === "failed" || st?.status === "blocked"
+                        ? "dot failed"
+                        : st?.status === "running" || st?.status === "dirty"
+                          ? "dot pending"
+                          : "dot clean";
+                    return (
+                      <button
+                        key={n.id}
+                        className={selectedNode?.id === n.id ? "active" : ""}
+                        onClick={() => setActive(n.id)}
+                        onDoubleClick={() => {
+                          setRenameTarget({ id: n.id, title: n.title });
+                          dialog("renameGraph", n.title);
+                        }}
+                      >
+                        <ChartNoAxesCombined />
+                        <span className="truncate">{n.title}</span>
+                        <em className={dotClass} aria-label={st?.status ?? "clean"} />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          ) : (
+            <div
+              className="family empty"
+              title="Click New graph on a data table or result sheet to build a vector graph"
+            >
+              <ChevronRight />
+              <ChartNoAxesCombined />
+              Graphs
+              <span>0</span>
+            </div>
+          )}
+
           {emptyFamilies.map(([famLabel, Icon]) => (
             <div
               key={famLabel}
@@ -478,10 +574,19 @@ function App() {
             </div>
           ))}
         </nav>
-        <button className="shortcuts" onClick={() => dialog("help")}>
-          <Keyboard />
-          Keyboard shortcuts
-        </button>
+        <div className="sideFooter">
+          <button
+            className="shortcuts"
+            onClick={() => setShowSettings(true)}
+          >
+            <Settings />
+            Settings &amp; updates
+          </button>
+          <button className="shortcuts" onClick={() => dialog("help")}>
+            <Keyboard />
+            Keyboard shortcuts
+          </button>
+        </div>
       </aside>
       <section className="workspace">
         <header className="flex items-center">
@@ -506,6 +611,13 @@ function App() {
               {status}
             </div>
             <i />
+            <button
+              title="Settings & updates"
+              aria-label="Settings"
+              onClick={() => setShowSettings(true)}
+            >
+              <Settings />
+            </button>
             <button
               title="New project"
               aria-label="New project"
@@ -572,8 +684,8 @@ function App() {
                   </div>
                 )}
               </div>
-              <div className="meta ml-auto flex items-center gap-3">
-                <div className="flex items-center gap-2">
+              <div className="meta ml-auto flex items-center gap-2">
+                <div className="flex items-center gap-2 mr-1">
                   <Table2 />
                   {kinds[shape.kind]} table
                   {repeat?.mode === "replicates" && (
@@ -586,6 +698,18 @@ function App() {
                     shape.x.scale === "date" &&
                     " · YYYY-MM-DD"}
                 </div>
+                <button
+                  className="graphBtn"
+                  onClick={() =>
+                    void change({
+                      op: "createGraph",
+                      source: activeDataNode.id,
+                    })
+                  }
+                >
+                  <ChartNoAxesCombined />
+                  New graph
+                </button>
                 <button
                   className="analyzeBtn"
                   onClick={() => setAnalyzeState({ source: activeDataNode })}
@@ -602,6 +726,11 @@ function App() {
                 session={session}
                 change={change}
                 notify={notify}
+                jumpTarget={
+                  jumpTarget && jumpTarget.tableId === activeDataNode.id
+                    ? jumpTarget
+                    : null
+                }
                 rename={(id, t) => {
                   setColumn(id);
                   dialog("header", t);
@@ -609,12 +738,41 @@ function App() {
               />
             </div>
           </article>
+        ) : activeGraphNode ? (
+          <GraphView
+            node={activeGraphNode}
+            session={session}
+            change={change}
+            onSelectNode={(id) => setActive(id)}
+            onJumpToCell={(tableId, row, col) => {
+              setActive(tableId);
+              setJumpTarget({
+                tableId,
+                row,
+                col,
+                nonce: Date.now() + Math.random(),
+              });
+              notify(`Jumped to row ${row + 1}, column ${col + 1}`);
+            }}
+            onRename={(id, title) => {
+              setRenameTarget({ id, title });
+              dialog("renameGraph", title);
+            }}
+            onDelete={(id, title) => {
+              setDeleteTarget({ id, title });
+              dialog("deleteGraph");
+            }}
+            notify={notify}
+          />
         ) : activeResultNode ? (
           <ResultView
             node={activeResultNode}
             session={session}
             onSelectNode={(id) => setActive(id)}
             onConfigure={openConfigure}
+            onCreateGraph={(sourceId, resultId) =>
+              void change({ op: "createGraph", source: sourceId, resultId })
+            }
             onRerun={(aid) => void change({ op: "rerunAnalysis", id: aid })}
             onDelete={(aid, title) => {
               setDeleteTarget({ id: aid, title });
@@ -642,6 +800,12 @@ function App() {
           </div>
         )}
       </section>
+      {showSettings && (
+        <SettingsModal
+          onClose={() => setShowSettings(false)}
+          notify={notify}
+        />
+      )}
       {analyzeState && (
         <AnalyzeModal
           source={analyzeState.source}
@@ -685,7 +849,7 @@ function App() {
               <p>
                 Remove “{activeDataNode?.title}” and its data from this project?
                 {hasLinkedDependents
-                  ? " Linked statistical analyses and result sheets will also be removed."
+                  ? " Linked statistical analyses, graphs, and result sheets will also be removed."
                   : ""}{" "}
                 You can undo this change.
               </p>
@@ -693,6 +857,12 @@ function App() {
               <p>
                 Remove “{deleteTarget?.title}” and its result tabs from this
                 project? Your source data table remains intact and you can undo
+                this change.
+              </p>
+            ) : modal === "deleteGraph" ? (
+              <p>
+                Remove graph “{deleteTarget?.title}” from this project? Your
+                source data table and results remain intact and you can undo
                 this change.
               </p>
             ) : (
@@ -795,7 +965,9 @@ function App() {
               <button
                 type="submit"
                 className={
-                  modal === "delete" || modal === "deleteAnalysis"
+                  modal === "delete" ||
+                  modal === "deleteAnalysis" ||
+                  modal === "deleteGraph"
                     ? "danger"
                     : "primary"
                 }
@@ -805,8 +977,10 @@ function App() {
                     create: "Create table",
                     delete: "Delete table",
                     deleteAnalysis: "Delete analysis",
+                    deleteGraph: "Delete graph",
                     help: "Done",
                     rename: "Rename",
+                    renameGraph: "Rename",
                     header: "Rename",
                     project: "Rename",
                     new: "Create project",

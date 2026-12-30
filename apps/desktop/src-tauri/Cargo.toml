@@ -1,6 +1,6 @@
 [package]
 name = "graphy"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 build = "build.rs"
 
@@ -11,9 +11,20 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 engine.workspace = true
 compute.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 rfd = "0.15"
 tempfile = "3"
+ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

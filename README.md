@@ -1,18 +1,20 @@
 # Graphy
 
-Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. The current build covers Phases 1 and 2 of the [architecture plan](docs/architecture/workspace.md).
+Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. The current build (v0.3.0) covers Phases 1, 2 and 3 of the [architecture plan](docs/architecture/workspace.md).
 
 ## Try it
 
-The first launch opens a synthetic inhibition study. Switch between **Dose response**, **Cell viability** and **Time course** to see XY, Column and Grouped tables. Click **New table** to enter your own data, **Analyze** to run offline statistical analyses, or use the new project icon next to **Open** to start with a blank workspace.
+The first launch opens a synthetic inhibition study. Switch between **Dose response**, **Cell viability** and **Time course** to see XY, Column and Grouped tables. Click **New table** to enter your own data, **Analyze** to run offline statistical analyses, **New graph** to create a selectable vector figure, or open **Settings & updates** to fetch the latest Windows build from GitHub using a fine-grained Personal Access Token.
 
 - Paste a rectangle of tab-separated measurements from Excel, including empty cells. Invalid numeric fields reject the entire paste. Paste into existing columns, with up to 1,048,576 cells per operation. Rows expand as needed.
 - Drag or Shift+arrow to select. Press **Ctrl+E** to exclude or reinclude values without erasing them. Plain-text copy includes the raw values, without exclusion flags.
 - Click **Analyze** on a Column, Grouped or XY table to run descriptive statistics, t tests, one-way ANOVA with multiple comparisons, normality & lognormality, ROUT outlier detection, two-way ANOVA / REML mixed-effects models, simple linear regression, nonlinear regression (4PL, 5PL, Michaelis–Menten, restricted custom equations) or Extra sum-of-squares F test / AICc model comparison. Results update reactively when data change and record full reproducible provenance.
+- Click **New graph** on any Data Table or Result sheet to open the custom vector graph scene (no off-the-shelf chart libraries). Switch between **Bar**, **Box & whisker**, **Violin (KDE)**, **Scatter / XY** and **Bubble** plots; configure Linear, Log10 or Log2 scales, multi-segment axis breaks, SD/SEM/95% CI/Range error bars, series styling, live DAG scalar hooks and significance brackets; double-click any data point (or click **Jump to cell**) to jump straight to its exact row and column in the source Data Table; and export standalone vector `.svg`.
+- Open **Settings & updates** to configure the GitHub repository/channel (GitHub Actions Windows CI builds or Releases) and store your fine-grained PAT encrypted locally with Windows DPAPI (never written into `.graphy` files) to check, download, SHA-256 verify, and launch the latest Windows installer.
 - Double-click a column header to rename it. Edit a cell by typing, double-clicking or pressing F2. Use **Ctrl+Z** and **Ctrl+Y** for undo and redo.
-- **Save project** writes a versioned Graphy JSON file (`fileVersion: 2`, backward-compatible with v1) with the extension `.graphy`. **Open** restores table schemas, data, exclusions, row IDs, analysis definitions and validated result caches.
+- **Save project** writes a versioned Graphy JSON file (`fileVersion: 2`, backward-compatible with v1) with the extension `.graphy`. **Open** restores table schemas, data, exclusions, row IDs, analysis definitions, graph definitions and validated result caches.
 
-This build supports raw observations, replicate subcolumns and offline statistical Result sheets. Info sheets, interactive vector graphs, multi-graph layouts and Prism/Office exports are planned for Phases 3–5.
+This build supports raw observations, replicate subcolumns, offline statistical Result sheets and interactive vector Graphs. Info sheets, Phase 4 schemas/tests, multi-graph Layouts and Prism/Office exports are planned for Phases 4–5.
 
 ## Run the desktop app
 
@@ -30,7 +32,7 @@ The npm pre-script generates icons from the repository SVG. Use `npm run tauri -
 
 ## Offline browser build
 
-From `apps/desktop`, run `rustup target add wasm32-unknown-unknown` then `npm run build:web`. Open `web-dist/index.html` in a recent desktop browser. This single file embeds the same Rust engine in a Web Worker. Live Python computation requires the native Windows desktop app; the browser harness previews cached results in `.graphy` files.
+From `apps/desktop`, run `rustup target add wasm32-unknown-unknown` then `npm run build:web`. Open `web-dist/index.html` in a recent desktop browser. This single file embeds the same Rust engine in a Web Worker. Live Python computation and the native Windows GitHub updater require the Windows desktop app; the browser harness previews cached results and renders interactive Phase 3 vector graphs directly from the WASM engine.
 
 ## Tests
 
@@ -46,10 +48,11 @@ python -m pip install playwright
 python -m playwright install chromium
 python tests/desktop/smoke.py
 python tests/desktop/analysis_ui.py
+python tests/desktop/graph_ui.py
 python tests/desktop/capacity.py
 ```
 
-The Python suite verifies all statistical algorithms against published references (NIST StRD, Student 1908, Dobson/PlantGrowth, Shapiro & Wilk 1965, Motulsky & Brown 2006, Crampton/ToothGrowth, Anscombe 1973, Bates & Watts/Puromycin). `cargo test --locked` runs Rust unit tests plus live Rust-to-Python Arrow IPC round-trip, cancellation, timeout and crash-retry integration tests. The browser tests exercise the UI against the WebAssembly build, including the last address of a maximum-size sparse table, a 100,000-cell paste and Phase 2 ResultView rendering. Packaging CI also bundles the offline Python 3.12 worker, builds the Windows x64 NSIS installer and checks native startup.
+The Python suite verifies all statistical algorithms against published references (NIST StRD, Student 1908, Dobson/PlantGrowth, Shapiro & Wilk 1965, Motulsky & Brown 2006, Crampton/ToothGrowth, Anscombe 1973, Bates & Watts/Puromycin). `cargo test --locked` runs Rust unit tests plus live Rust-to-Python Arrow IPC round-trip, cancellation, timeout, crash-retry and Phase 3 graph lifecycle integration tests. The browser tests exercise the UI against the WebAssembly build, including the last address of a maximum-size sparse table, a 100,000-cell paste, Phase 2 ResultView rendering, Phase 3 vector graphs / point-to-row navigation / DAG scalar hooks and the Settings modal. Packaging CI also bundles the offline Python 3.12 worker, builds the Windows x64 NSIS installer and checks native startup.
 
 ## Architecture notes
 

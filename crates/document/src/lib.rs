@@ -1,7 +1,12 @@
 //! Serializable project metadata. Viewport, history and scheduling stay outside this tree.
+pub mod graphs;
 pub mod operations;
 pub mod results;
 
+pub use graphs::{
+    AxisBreak, AxisScale, AxisSpec, ErrorBarMode, GraphDefinition, MarkerShape, PlotType,
+    ScalarHookSpec, SeriesStyle, SignificanceBracketSpec,
+};
 pub use operations::{lookup_operation, OperationSpec, ResultTabSpec, SchemaKind, OPERATIONS};
 pub use results::{
     validate_json_finite, AnalysisCache, AnalysisDefinition, AnalysisError, AnalysisWarning,

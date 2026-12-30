@@ -122,57 +122,62 @@ print(json.dumps(project))
     return json.loads(out)
 
 
-with sync_playwright() as pw:
-    browser = pw.chromium.launch(executable_path=os.getenv("CHROME_BIN"))
-    page = browser.new_page(
-        viewport={"width": 1360, "height": 820},
-        permissions=["clipboard-read", "clipboard-write"],
-    )
-    errors: list[str] = []
-    page.on("pageerror", lambda e: errors.append(str(e)))
-    page.set_default_timeout(5000)
-    page.goto(Path("apps/desktop/web-dist/index.html").resolve().as_uri())
+def main() -> None:
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("CHROME_BIN"))
+        page = browser.new_page(
+            viewport={"width": 1360, "height": 820},
+            permissions=["clipboard-read", "clipboard-write"],
+        )
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.set_default_timeout(5000)
+        page.goto(Path("apps/desktop/web-dist/index.html").resolve().as_uri())
 
-    # 1. Open Analyze modal on Column table "Cell viability", create analysis, verify Navigator Results
-    page.get_by_role("button", name="Cell viability", exact=True).click()
-    page.get_by_role("button", name="Analyze", exact=True).click()
-    expect(page.get_by_role("dialog")).to_be_visible()
-    page.get_by_role("button", name="Run analysis", exact=True).click()
-    expect(page.get_by_role("heading", name="Descriptive statistics of Cell viability")).to_be_visible()
-    expect(page.get_by_text("Source: Cell viability")).to_be_visible()
+        # 1. Open Analyze modal on Column table "Cell viability", create analysis, verify Navigator Results
+        page.get_by_role("button", name="Cell viability", exact=True).click()
+        page.get_by_role("button", name="Analyze", exact=True).click()
+        expect(page.get_by_role("dialog")).to_be_visible()
+        page.get_by_role("button", name="Run analysis", exact=True).click()
+        expect(page.get_by_role("heading", name="Descriptive statistics of Cell viability")).to_be_visible()
+        expect(page.get_by_text("Source: Cell viability")).to_be_visible()
 
-    # 2. Load a v2 .graphy project with live Python-computed results & provenance
-    v2_proj = build_v2_project_with_live_python_result()
-    with tempfile.NamedTemporaryFile("w", suffix=".graphy", delete=False, encoding="utf-8") as tmp:
-        json.dump(v2_proj, tmp)
-        tmp_path = tmp.name
+        # 2. Load a v2 .graphy project with live Python-computed results & provenance
+        v2_proj = build_v2_project_with_live_python_result()
+        with tempfile.NamedTemporaryFile("w", suffix=".graphy", delete=False, encoding="utf-8") as tmp:
+            json.dump(v2_proj, tmp)
+            tmp_path = tmp.name
 
-    try:
-        page.locator("input[type=file]").set_input_files(tmp_path)
-        page.get_by_role("button", name="Descriptive statistics of Response").click()
-        expect(page.get_by_text("Up to date")).to_be_visible()
-        expect(page.locator("table.resTable")).to_be_visible()
-        expect(page.locator("table.resTable")).to_contain_text("Control")
-        expect(page.locator("table.resTable")).to_contain_text("12")
-        expect(page.locator("table.resTable")).to_contain_text("16")
+        try:
+            page.locator("input[type=file]").set_input_files(tmp_path)
+            page.get_by_role("button", name="Descriptive statistics of Response").click()
+            expect(page.get_by_text("Up to date")).to_be_visible()
+            expect(page.locator("table.resTable")).to_be_visible()
+            expect(page.locator("table.resTable")).to_contain_text("Control")
+            expect(page.locator("table.resTable")).to_contain_text("12")
+            expect(page.locator("table.resTable")).to_contain_text("16")
 
-        # Open provenance details and verify Python version & SHA-256 fingerprint render
-        page.locator(".provToggle").click()
-        expect(page.locator(".provDetails")).to_contain_text("0123456789abcdef")
-        expect(page.locator(".provDetails")).to_contain_text("graphy-worker")
+            # Open provenance details and verify Python version & SHA-256 fingerprint render
+            page.locator(".provToggle").click()
+            expect(page.locator(".provDetails")).to_contain_text("0123456789abcdef")
+            expect(page.locator(".provDetails")).to_contain_text("graphy-worker")
 
-        # Jump back to source data table via Source chip
-        page.get_by_role("button", name="Source: Response").click()
-        expect(page.get_by_role("heading", name="Response")).to_be_visible()
+            # Jump back to source data table via Source chip
+            page.get_by_role("button", name="Source: Response").click()
+            expect(page.get_by_role("heading", name="Response")).to_be_visible()
 
-        # Verify editing a cell marks the result stale!
-        page.keyboard.type("20", delay=30)
-        page.keyboard.press("Enter")
-        page.get_by_role("button", name="Descriptive statistics of Response").click()
-        expect(page.get_by_text("Stale preview")).to_be_visible()
-    finally:
-        os.unlink(tmp_path)
+            # Verify editing a cell marks the result stale!
+            page.keyboard.type("20", delay=30)
+            page.keyboard.press("Enter")
+            page.get_by_role("button", name="Descriptive statistics of Response").click()
+            expect(page.get_by_text("Stale preview")).to_be_visible()
+        finally:
+            os.unlink(tmp_path)
 
-    assert not errors, f"Page errors: {errors}"
-    print("Phase 2 Analysis & ResultView UI checks passed")
-    browser.close()
+        assert not errors, f"Page errors: {errors}"
+        print("Phase 2 Analysis & ResultView UI checks passed")
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -51,8 +51,16 @@ type Props = {
   change: (input: Record<string, unknown>) => Promise<boolean>;
   notify: (msg: string) => void;
   rename: (id: string, title: string) => void;
+  jumpTarget?: { row: number; col: number; nonce: number } | null;
 };
-export function Grid({ node, session, change, notify, rename }: Props) {
+export function Grid({
+  node,
+  session,
+  change,
+  notify,
+  rename,
+  jumpTarget,
+}: Props) {
   const {
     id,
     payload: { table },
@@ -324,6 +332,11 @@ export function Grid({ node, session, change, notify, rename }: Props) {
     if (el.scrollLeft !== scroll.x || el.scrollTop !== scroll.y)
       setScroll({ x: el.scrollLeft, y: el.scrollTop });
   }
+  useEffect(() => {
+    if (!jumpTarget) return;
+    move(jumpTarget.row, jumpTarget.col, false);
+    focus();
+  }, [jumpTarget?.nonce]);
   function hit(
     e: PointerEvent<HTMLDivElement> | React.MouseEvent<HTMLDivElement>,
   ) {

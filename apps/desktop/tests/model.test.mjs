@@ -6,11 +6,13 @@ import {
   bands,
   isAnalysisNode,
   isDataNode,
+  isGraphNode,
   isResultNode,
   letters,
   sample,
   schema,
 } from "../src/model.ts";
+import { buildVectorScene, sceneToSvgString } from "../src/graphs/scene.ts";
 
 test("headers stay compact when a group has 512 replicates", () => {
   const groups = bands(schema("grouped", 2048, 512, "number"));
@@ -46,6 +48,7 @@ test("shared contracts fixtures match TypeScript model guards and analysis catal
   assert.equal(worked.nodes.filter(isDataNode).length, 1);
   assert.equal(worked.nodes.filter(isAnalysisNode).length, 1);
   assert.equal(worked.nodes.filter(isResultNode).length, 1);
+  assert.equal(worked.nodes.filter(isGraphNode).length, 1);
 
   const rawTables = JSON.parse(
     readFileSync("../../contracts/fixtures/raw_tables.json", "utf8"),
@@ -68,3 +71,158 @@ test("shared contracts fixtures match TypeScript model guards and analysis catal
     assert.ok(ops.has(required), `missing catalog entry for ${required}`);
   }
 });
+
+test("Phase 3 vector scene builds all 5 plot types, log axes, breaks, hooks, brackets, and row refs", () => {
+  const payload = {
+    graphId: "g1",
+    title: "Viability study",
+    status: "clean",
+    sourceId: "t1",
+    sourceTitle: "Cell viability",
+    schemaKind: "column",
+    xScaleKind: null,
+    inputs: [{ slot: "points", source: "t1", output: [] }],
+    categories: ["Control", "Treated"],
+    series: [
+      {
+        id: "c0",
+        title: "Control",
+        points: [
+          { row: 0, col: 0, rowId: "r1", x: 0, y: 95, excluded: false, categoryIndex: 0, replicateIndex: 0, label: "Control" },
+          { row: 1, col: 0, rowId: "r2", x: 0, y: 98, excluded: false, categoryIndex: 0, replicateIndex: 0, label: "Control" },
+          { row: 2, col: 0, rowId: "r3", x: 0, y: 102, excluded: true, categoryIndex: 0, replicateIndex: 0, label: "Control" },
+        ],
+        groups: [
+          {
+            categoryIndex: 0,
+            x: 0,
+            label: "Control",
+            summary: {
+              n: 2,
+              mean: 96.5,
+              sd: 2.12,
+              sem: 1.5,
+              ci95: 19.05,
+              min: 95,
+              q25: 95,
+              median: 96.5,
+              q75: 98,
+              max: 98,
+              whiskerLow: 95,
+              whiskerHigh: 98,
+              kde: [
+                [92, 0.2],
+                [96.5, 1.0],
+                [101, 0.2],
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: "c1",
+        title: "Treated",
+        points: [
+          { row: 0, col: 1, rowId: "r1", x: 1, y: 20, excluded: false, categoryIndex: 1, replicateIndex: 0, label: "Treated" },
+          { row: 1, col: 1, rowId: "r2", x: 1, y: 24, excluded: false, categoryIndex: 1, replicateIndex: 0, label: "Treated" },
+        ],
+        groups: [
+          {
+            categoryIndex: 1,
+            x: 1,
+            label: "Treated",
+            summary: {
+              n: 2,
+              mean: 22,
+              sd: 2.83,
+              sem: 2.0,
+              ci95: 25.4,
+              min: 20,
+              q25: 20,
+              median: 22,
+              q75: 24,
+              max: 24,
+              whiskerLow: 20,
+              whiskerHigh: 24,
+              kde: [
+                [18, 0.2],
+                [22, 1.0],
+                [26, 0.2],
+              ],
+            },
+          },
+        ],
+      },
+    ],
+    curves: [],
+    resolvedHooks: [
+      {
+        id: "h1",
+        slot: "hook_1",
+        labelPrefix: "p = ",
+        xFrac: 0.72,
+        yFrac: 0.14,
+        status: "clean",
+        stale: false,
+        formattedValue: "0.0012",
+        rawValue: 0.0012,
+        sourceTitle: "t test",
+        path: ["scalars", "test", "pValue"],
+      },
+    ],
+    resolvedBrackets: [
+      {
+        id: "b1",
+        groupA: 0,
+        groupB: 1,
+        label: "**",
+        pValue: 0.0012,
+        yOffsetPt: 20,
+        stale: false,
+        status: "clean",
+      },
+    ],
+    availableResults: [],
+    definition: {
+      id: "gdef-g1",
+      configVersion: 1,
+      plotType: "bar",
+      errorBars: "sd",
+      showPoints: true,
+      showCurve: true,
+      widthPt: 540,
+      heightPt: 350,
+      title: "Viability study",
+      showLegend: true,
+      fontFamily: "Inter",
+      fontSizePt: 11,
+      xAxis: { title: "Group", scale: "linear", breaks: [], showGrid: false },
+      yAxis: {
+        title: "Viability (%)",
+        scale: "log10",
+        breaks: [{ start: 40, end: 70, gapPt: 10 }],
+        showGrid: true,
+      },
+      seriesStyles: {},
+      scalarHooks: [],
+      brackets: [],
+    },
+  };
+
+  for (const plotType of ["bar", "box", "violin", "scatter", "bubble"]) {
+    const scene = buildVectorScene(payload, { ...payload.definition, plotType });
+    assert.equal(scene.widthPt, 540);
+    assert.equal(scene.heightPt, 350);
+    assert.equal(scene.yAxisSegments.length, 2, `expected 2 Y segments across break for ${plotType}`);
+    const pointObjs = scene.objects.filter((o) => o.kind === "point");
+    assert.ok(pointObjs.length >= 2, `expected clickable point rowRefs for ${plotType}`);
+    assert.equal(pointObjs[0].rowRef.tableId, "t1");
+    assert.ok(scene.objects.some((o) => o.kind === "hook"), "missing DAG scalar hook object");
+    assert.ok(scene.objects.some((o) => o.kind === "bracket"), "missing significance bracket object");
+    const svg = sceneToSvgString(scene);
+    assert.ok(svg.includes('width="540pt" height="350pt"'));
+    assert.ok(svg.includes("p = 0.0012"));
+    assert.ok(svg.includes("**"));
+  }
+});
+

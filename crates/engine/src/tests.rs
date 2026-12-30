@@ -282,3 +282,183 @@ fn analysis_lifecycle_delete_protection_and_v1_v2_migration() {
     s.dispatch(json!({"op": "undo"})).unwrap();
     assert_eq!(s.active.doc.nodes.len(), 3);
 }
+
+#[test]
+fn graph_lifecycle_hooks_brackets_and_v2_round_trip() {
+    let mut s = setup(columns());
+    paste(&mut s, "10\t22\n12\t25\n14\t28\n16\t31").unwrap();
+
+    // Create an analysis and publish a summary result with scalar + comparison outputs
+    s.dispatch(json!({
+        "op": "createAnalysis",
+        "source": "t1",
+        "operation": "column.ttest",
+        "options": {}
+    }))
+    .unwrap();
+    let res_id = s
+        .active
+        .doc
+        .nodes
+        .iter()
+        .find(|n| matches!(&n.payload, Payload::Result { tab } if tab == "summary"))
+        .unwrap()
+        .id
+        .clone();
+    let jobs = s.claim_analysis_jobs(1);
+    assert_eq!(jobs.len(), 1);
+    assert!(s.publish_job_success(
+        &jobs[0].receipt,
+        vec![ResultTabData {
+            id: "summary".into(),
+            title: "Summary".into(),
+            scalars: BTreeMap::from([(
+                "test".into(),
+                json!({
+                    "columnA": "A",
+                    "columnB": "B",
+                    "pValue": 0.0021,
+                    "stars": "**",
+                    "difference": 13.5,
+                }),
+            )]),
+            tables: vec![],
+            attachment: None,
+        }],
+        vec![],
+        Provenance {
+            operation: "column.ttest".into(),
+            operation_version: 1,
+            options: json!({}),
+            input_fingerprint: "fp".into(),
+            worker_build_id: "test".into(),
+            python_version: "3.12.0".into(),
+            packages: BTreeMap::new(),
+            seed: None,
+        },
+    ));
+
+    // Create a Graph linked to t1
+    let st = s
+        .dispatch(json!({
+            "op": "createGraph",
+            "source": "t1",
+            "plotType": "violin",
+            "title": "Comparison plot"
+        }))
+        .unwrap();
+    let gnode = st["document"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["payload"]["kind"] == "graph")
+        .unwrap();
+    let gid = gnode["id"].as_str().unwrap().to_owned();
+    assert_eq!(st["nodeStates"][&gid]["status"], "clean");
+
+    // Fetch graph data and verify points, KDE violin summary, and available results
+    let payload = s
+        .dispatch(json!({"op": "getGraphData", "id": &gid}))
+        .unwrap();
+    assert_eq!(payload["series"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        payload["series"][0]["points"].as_array().unwrap().len(),
+        4
+    );
+    assert_eq!(payload["series"][0]["points"][0]["row"], 0);
+    assert_eq!(payload["series"][0]["points"][0]["col"], 0);
+    assert!(!payload["series"][0]["groups"][0]["summary"]["kde"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(payload["availableResults"].as_array().unwrap().len(), 2);
+
+    // Update graph with log10 Y-axis, axis break, DAG scalar hook, and significance bracket
+    let mut def: GraphDefinition =
+        serde_json::from_value(payload["definition"].clone()).unwrap();
+    def.y_axis.scale = AxisScale::Log10;
+    def.y_axis.breaks = vec![AxisBreak {
+        start: 18.0,
+        end: 21.0,
+        gap_pt: 10.0,
+    }];
+    def.scalar_hooks = vec![ScalarHookSpec {
+        id: "h1".into(),
+        slot: "hook_1".into(),
+        label_prefix: "p = ".into(),
+        precision: 4,
+        x_frac: 0.7,
+        y_frac: 0.15,
+    }];
+    def.brackets = vec![SignificanceBracketSpec {
+        id: "b1".into(),
+        group_a: 0,
+        group_b: 1,
+        label: "ns".into(),
+        y_offset_pt: 20.0,
+        result_slot: Some("bracket_1".into()),
+        comparison_key: Some("test".into()),
+    }];
+
+    s.dispatch(json!({
+        "op": "updateGraph",
+        "id": &gid,
+        "definition": def,
+        "inputs": [
+            {"slot": "points", "source": "t1", "output": []},
+            {"slot": "hook_1", "source": &res_id, "output": ["scalars", "test", "pValue"]},
+            {"slot": "bracket_1", "source": &res_id, "output": ["scalars", "test"]}
+        ]
+    }))
+    .unwrap();
+
+    let updated = s
+        .dispatch(json!({"op": "getGraphData", "id": &gid}))
+        .unwrap();
+    assert_eq!(updated["resolvedHooks"][0]["formattedValue"], "0.0021");
+    assert_eq!(updated["resolvedHooks"][0]["stale"], false);
+    assert_eq!(updated["resolvedBrackets"][0]["label"], "**");
+    assert_eq!(updated["resolvedBrackets"][0]["pValue"], 0.0021);
+
+    // Invalid log axis min <= 0 must be rejected atomically
+    let mut bad_def: GraphDefinition =
+        serde_json::from_value(updated["definition"].clone()).unwrap();
+    bad_def.y_axis.min = Some(-5.0);
+    assert!(s
+        .dispatch(json!({"op": "updateGraph", "id": &gid, "definition": bad_def}))
+        .is_err());
+
+    // Editing source table marks linked analysis and graph dirty, and hooks/brackets stale
+    paste(&mut s, "11\t22").unwrap();
+    let stale_payload = s
+        .dispatch(json!({"op": "getGraphData", "id": &gid}))
+        .unwrap();
+    assert_eq!(stale_payload["status"], "dirty");
+    assert_eq!(stale_payload["resolvedHooks"][0]["stale"], true);
+    assert_eq!(stale_payload["resolvedBrackets"][0]["stale"], true);
+
+    // Save & reopen v2 round-trip preserves graph definitions, hooks, brackets, and breaks
+    let saved = s.active.file().unwrap();
+    s.dispatch(json!({"op": "open", "text": saved})).unwrap();
+    let reopened = s
+        .dispatch(json!({"op": "getGraphData", "id": &gid}))
+        .unwrap();
+    assert_eq!(reopened["definition"]["plotType"], "violin");
+    assert_eq!(reopened["definition"]["yAxis"]["scale"], "log10");
+    assert_eq!(
+        reopened["definition"]["yAxis"]["breaks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Deleting the analysis without cascade must fail because the graph references its Result node
+    assert!(s.dispatch(json!({"op": "delete", "id": &res_id})).is_err());
+    // Deleting the graph itself succeeds and frees the graph definition
+    s.dispatch(json!({"op": "delete", "id": &gid})).unwrap();
+    assert!(s.active.graph_definitions.is_empty());
+    // Undo restores the graph cleanly
+    s.dispatch(json!({"op": "undo"})).unwrap();
+    assert_eq!(s.active.graph_definitions.len(), 1);
+}

@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod updater;
 use compute::{
     prepare_job_request, CancelToken, ComputeError, WorkerConfig, WorkerSupervisor,
     DEFAULT_MEMORY_BUDGET,
@@ -43,17 +44,62 @@ impl AppHost {
 }
 
 #[tauri::command]
-async fn request(state: tauri::State<'_, Arc<AppHost>>, input: Value) -> Result<Value, String> {
+async fn request(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppHost>>,
+    input: Value,
+) -> Result<Value, String> {
     let host = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // Local settings and GitHub update network calls run completely outside the session lock.
+        match input["op"].as_str() {
+            Some("getSettings") => {
+                let cfg_dir = app
+                    .path()
+                    .app_config_dir()
+                    .map_err(|e| format!("Config folder unavailable: {e}"))?;
+                return Ok(updater::get_settings(&cfg_dir));
+            }
+            Some("saveSettings") => {
+                let cfg_dir = app
+                    .path()
+                    .app_config_dir()
+                    .map_err(|e| format!("Config folder unavailable: {e}"))?;
+                let parsed: updater::SaveSettingsInput =
+                    serde_json::from_value(input).map_err(|e| e.to_string())?;
+                return updater::save_settings(&cfg_dir, parsed);
+            }
+            Some("checkUpdate") => {
+                let cfg_dir = app
+                    .path()
+                    .app_config_dir()
+                    .map_err(|e| format!("Config folder unavailable: {e}"))?;
+                return updater::check_update(&cfg_dir);
+            }
+            Some("installUpdate") => {
+                let cfg_dir = app
+                    .path()
+                    .app_config_dir()
+                    .map_err(|e| format!("Config folder unavailable: {e}"))?;
+                let cache_dir = app
+                    .path()
+                    .app_cache_dir()
+                    .map_err(|e| format!("Cache folder unavailable: {e}"))?;
+                let parsed: updater::InstallUpdateInput =
+                    serde_json::from_value(input).map_err(|e| e.to_string())?;
+                return updater::install_update(&cfg_dir, &cache_dir, parsed);
+            }
+            Some("workerStatus") => {
+                return Ok(json!({ "available": true, "mode": "native" }));
+            }
+            _ => {}
+        }
+
         let mut session = host
             .session
             .lock()
             .map_err(|_| "Session lock unavailable.")?;
         let res = match input["op"].as_str() {
-            Some("workerStatus") => {
-                return Ok(json!({ "available": true, "mode": "native" }));
-            }
             Some("saveFile") => {
                 let Some(path) = rfd::FileDialog::new()
                     .add_filter("Graphy project", &["graphy"])

@@ -1,0 +1,2110 @@
+// Pure TypeScript vector scene generator for Phase 3 graphs.
+// Zero off-the-shelf chart libraries; emits explicit Office-point primitives
+// ready for both interactive SVG rendering and Phase 5 EMF/OLE export.
+
+import type {
+  AxisBreak,
+  AxisScale,
+  AxisSpec,
+  ErrorBarMode,
+  GraphDataPayload,
+  GraphDefinition,
+  GraphPoint,
+  GroupSummary,
+  MarkerShape,
+  SeriesStyle,
+} from "../model";
+
+export type RowRef = {
+  tableId: string;
+  row: number;
+  col: number;
+  rowId: string;
+  seriesTitle: string;
+  xLabel: string;
+  yValue: number;
+  excluded: boolean;
+};
+
+export type ObjectKind =
+  | "title"
+  | "xAxis"
+  | "yAxis"
+  | "legend"
+  | "series"
+  | "point"
+  | "curve"
+  | "hook"
+  | "bracket";
+
+export type BBox = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+
+export type VectorPrimitive =
+  | {
+      kind: "rect";
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      rx?: number;
+      fill?: string;
+      fillOpacity?: number;
+      stroke?: string;
+      strokeWidth?: number;
+      strokeDasharray?: string;
+      objectId?: string;
+      objectKind?: ObjectKind;
+      rowRef?: RowRef;
+      clip?: boolean;
+    }
+  | {
+      kind: "line";
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      stroke: string;
+      strokeWidth: number;
+      strokeOpacity?: number;
+      strokeDasharray?: string;
+      objectId?: string;
+      objectKind?: ObjectKind;
+      clip?: boolean;
+    }
+  | {
+      kind: "circle";
+      cx: number;
+      cy: number;
+      r: number;
+      fill?: string;
+      fillOpacity?: number;
+      stroke?: string;
+      strokeWidth?: number;
+      objectId?: string;
+      objectKind?: ObjectKind;
+      rowRef?: RowRef;
+      clip?: boolean;
+    }
+  | {
+      kind: "polygon";
+      points: [number, number][];
+      fill?: string;
+      fillOpacity?: number;
+      stroke?: string;
+      strokeWidth?: number;
+      objectId?: string;
+      objectKind?: ObjectKind;
+      rowRef?: RowRef;
+      clip?: boolean;
+    }
+  | {
+      kind: "path";
+      d: string;
+      fill?: string;
+      fillOpacity?: number;
+      stroke?: string;
+      strokeWidth?: number;
+      strokeOpacity?: number;
+      strokeDasharray?: string;
+      objectId?: string;
+      objectKind?: ObjectKind;
+      clip?: boolean;
+    }
+  | {
+      kind: "text";
+      x: number;
+      y: number;
+      text: string;
+      fontFamily: string;
+      fontSize: number;
+      fontWeight?: number;
+      fill: string;
+      anchor?: "start" | "middle" | "end";
+      baseline?: "alphabetic" | "middle" | "hanging";
+      rotateDeg?: number;
+      objectId?: string;
+      objectKind?: ObjectKind;
+      clip?: boolean;
+    };
+
+export type SelectableObject = {
+  id: string;
+  kind: ObjectKind;
+  label: string;
+  bbox: BBox;
+  seriesId?: string;
+  hookId?: string;
+  bracketId?: string;
+  rowRef?: RowRef;
+};
+
+export type AxisSegment = {
+  domainStart: number;
+  domainEnd: number;
+  pixelStart: number;
+  pixelEnd: number;
+};
+
+export type VectorScene = {
+  widthPt: number;
+  heightPt: number;
+  plotRect: BBox;
+  primitives: VectorPrimitive[];
+  objects: SelectableObject[];
+  xAxisSegments: AxisSegment[];
+  yAxisSegments: AxisSegment[];
+  warnings: string[];
+};
+
+const FALLBACK_PALETTE = [
+  "#0f766e",
+  "#2563eb",
+  "#7c3aed",
+  "#d97706",
+  "#dc2626",
+  "#059669",
+  "#db2777",
+  "#4f46e5",
+];
+
+const FALLBACK_SHAPES: MarkerShape[] = [
+  "circle",
+  "square",
+  "triangle",
+  "diamond",
+];
+
+function scaleTransform(val: number, scale: AxisScale): number | null {
+  if (!Number.isFinite(val)) return null;
+  if (scale === "linear") return val;
+  if (val <= 0) return null;
+  return scale === "log10" ? Math.log10(val) : Math.log2(val);
+}
+
+function niceStep(span: number, targetTicks: number): number {
+  if (!Number.isFinite(span) || span <= 0) return 1;
+  const raw = span / Math.max(2, targetTicks);
+  const exp = Math.floor(Math.log10(raw));
+  const frac = raw / Math.pow(10, exp);
+  let nice = 1;
+  if (frac <= 1.2) nice = 1;
+  else if (frac <= 2.5) nice = 2;
+  else if (frac <= 5.5) nice = 5;
+  else nice = 10;
+  return nice * Math.pow(10, exp);
+}
+
+export function formatTickValue(
+  v: number,
+  scale: AxisScale,
+  isDate = false,
+): string {
+  if (isDate && scale === "linear") {
+    const ms = Math.round(v) * 86_400_000;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+  if (!Number.isFinite(v)) return "";
+  if (Math.abs(v) < 1e-12) return "0";
+  const abs = Math.abs(v);
+  if (scale === "log10") {
+    const p = Math.log10(v);
+    if (Math.abs(p - Math.round(p)) < 1e-6) {
+      const rp = Math.round(p);
+      if (rp >= -3 && rp <= 4) return String(Number(Math.pow(10, rp).toPrecision(6)));
+      return `1e${rp}`;
+    }
+  }
+  if (abs >= 1e5 || (abs > 0 && abs < 1e-3)) {
+    return v.toExponential(1);
+  }
+  return Number(v.toPrecision(5)).toString();
+}
+
+type AxisMapper = {
+  scale: AxisScale;
+  domainMin: number;
+  domainMax: number;
+  segments: AxisSegment[];
+  breakGaps: { posA: number; posB: number }[];
+  map: (val: number) => number | null;
+  segmentIndexOf: (val: number) => number;
+  ticks: { value: number; pos: number; label: string; minor?: boolean }[];
+};
+
+function createAxisMapper(
+  domainMin: number,
+  domainMax: number,
+  pixelStart: number,
+  pixelEnd: number,
+  spec: AxisSpec,
+  isDate = false,
+): AxisMapper {
+  const scale = spec.scale;
+  let lo = domainMin;
+  let hi = domainMax;
+  if (scale !== "linear") {
+    lo = lo > 0 ? lo : 0.1;
+    hi = hi > lo ? hi : lo * 10;
+  } else if (hi <= lo) {
+    hi = lo + 1;
+  }
+
+  // Keep only non-overlapping breaks strictly inside (lo, hi)
+  const validBreaks: AxisBreak[] = [...(spec.breaks ?? [])]
+    .filter(
+      (b) =>
+        Number.isFinite(b.start) &&
+        Number.isFinite(b.end) &&
+        b.start > lo &&
+        b.end < hi &&
+        b.start < b.end &&
+        (scale === "linear" || b.start > 0),
+    )
+    .sort((a, b) => a.start - b.start);
+
+  const nonOverlapping: AxisBreak[] = [];
+  for (const b of validBreaks) {
+    const prev = nonOverlapping[nonOverlapping.length - 1];
+    if (!prev || b.start > prev.end) {
+      nonOverlapping.push(b);
+    }
+  }
+
+  const rawSegments: { start: number; end: number; gapAfter: number }[] = [];
+  let cursor = lo;
+  for (const b of nonOverlapping) {
+    rawSegments.push({ start: cursor, end: b.start, gapAfter: b.gapPt || 10 });
+    cursor = b.end;
+  }
+  rawSegments.push({ start: cursor, end: hi, gapAfter: 0 });
+
+  const totalSpanPx = Math.abs(pixelEnd - pixelStart);
+  const dir = pixelEnd >= pixelStart ? 1 : -1;
+  const maxGapSum = totalSpanPx * 0.35;
+  const requestedGapSum = rawSegments.reduce((s, seg) => s + seg.gapAfter, 0);
+  const gapScale =
+    requestedGapSum > maxGapSum && requestedGapSum > 0
+      ? maxGapSum / requestedGapSum
+      : 1;
+  const actualGapSum = requestedGapSum * gapScale;
+  const usablePx = Math.max(10, totalSpanPx - actualGapSum);
+
+  const tSpans = rawSegments.map((seg) => {
+    const t0 = scaleTransform(seg.start, scale) ?? 0;
+    const t1 = scaleTransform(seg.end, scale) ?? t0 + 1;
+    return Math.max(1e-9, t1 - t0);
+  });
+  const totalT = tSpans.reduce((a, b) => a + b, 0);
+
+  const segments: AxisSegment[] = [];
+  const breakGaps: { posA: number; posB: number }[] = [];
+  let pxCursor = pixelStart;
+
+  for (let i = 0; i < rawSegments.length; i++) {
+    const segLen = usablePx * (tSpans[i] / totalT);
+    const pStart = pxCursor;
+    const pEnd = pxCursor + dir * segLen;
+    segments.push({
+      domainStart: rawSegments[i].start,
+      domainEnd: rawSegments[i].end,
+      pixelStart: pStart,
+      pixelEnd: pEnd,
+    });
+    pxCursor = pEnd;
+    if (i < rawSegments.length - 1) {
+      const gap = rawSegments[i].gapAfter * gapScale;
+      const gapStart = pxCursor;
+      const gapEnd = pxCursor + dir * gap;
+      breakGaps.push({ posA: gapStart, posB: gapEnd });
+      pxCursor = gapEnd;
+    }
+  }
+
+  function segmentIndexOf(val: number): number {
+    const tv = scaleTransform(val, scale);
+    if (tv === null) return -1;
+    for (let i = 0; i < segments.length; i++) {
+      const s = segments[i];
+      const eps = (s.domainEnd - s.domainStart) * 1e-9;
+      if (val >= s.domainStart - eps && val <= s.domainEnd + eps) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  function map(val: number): number | null {
+    const idx = segmentIndexOf(val);
+    if (idx < 0) return null;
+    const s = segments[idx];
+    const t0 = scaleTransform(s.domainStart, scale)!;
+    const t1 = scaleTransform(s.domainEnd, scale)!;
+    const tv = scaleTransform(val, scale)!;
+    const frac = t1 > t0 ? (tv - t0) / (t1 - t0) : 0;
+    return s.pixelStart + frac * (s.pixelEnd - s.pixelStart);
+  }
+
+  // Generate ticks per segment
+  const ticks: { value: number; pos: number; label: string; minor?: boolean }[] = [];
+  for (const seg of segments) {
+    const segPx = Math.abs(seg.pixelEnd - seg.pixelStart);
+    const target = Math.max(2, Math.min(7, Math.round(segPx / 52)));
+    if (scale === "linear") {
+      const step = niceStep(seg.domainEnd - seg.domainStart, target);
+      const first = Math.ceil(seg.domainStart / step - 1e-9) * step;
+      for (let v = first; v <= seg.domainEnd + step * 1e-6; v += step) {
+        if (v < seg.domainStart - step * 1e-6) continue;
+        const pos = map(v);
+        if (pos !== null) {
+          ticks.push({
+            value: v,
+            pos,
+            label: formatTickValue(v, scale, isDate),
+          });
+        }
+      }
+    } else if (scale === "log10") {
+      const p0 = Math.floor(Math.log10(seg.domainStart));
+      const p1 = Math.ceil(Math.log10(seg.domainEnd));
+      for (let p = p0; p <= p1; p++) {
+        const base = Math.pow(10, p);
+        const pos = map(base);
+        if (pos !== null) {
+          ticks.push({
+            value: base,
+            pos,
+            label: formatTickValue(base, scale, false),
+          });
+        }
+        // Minor ticks 2..9 inside decade
+        if (p1 - p0 <= 6) {
+          for (let m = 2; m <= 9; m++) {
+            const mv = m * base;
+            const mpos = map(mv);
+            if (mpos !== null) {
+              ticks.push({ value: mv, pos: mpos, label: "", minor: true });
+            }
+          }
+        }
+      }
+      if (ticks.filter((t) => !t.minor).length < 2) {
+        for (const edge of [seg.domainStart, seg.domainEnd]) {
+          const pos = map(edge);
+          if (pos !== null) {
+            ticks.push({
+              value: edge,
+              pos,
+              label: formatTickValue(edge, scale, false),
+            });
+          }
+        }
+      }
+    } else {
+      // log2
+      const p0 = Math.floor(Math.log2(seg.domainStart));
+      const p1 = Math.ceil(Math.log2(seg.domainEnd));
+      const stride = Math.max(1, Math.ceil((p1 - p0) / Math.max(2, target)));
+      for (let p = p0; p <= p1; p += stride) {
+        const base = Math.pow(2, p);
+        const pos = map(base);
+        if (pos !== null) {
+          ticks.push({
+            value: base,
+            pos,
+            label: formatTickValue(base, scale, false),
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    scale,
+    domainMin: lo,
+    domainMax: hi,
+    segments,
+    breakGaps,
+    map,
+    segmentIndexOf,
+    ticks,
+  };
+}
+
+function errorDelta(summary: GroupSummary, mode: ErrorBarMode): [number, number] | null {
+  if (mode === "none" || summary.n < 2) return null;
+  if (mode === "sd") return [summary.mean - summary.sd, summary.mean + summary.sd];
+  if (mode === "sem") return [summary.mean - summary.sem, summary.mean + summary.sem];
+  if (mode === "ci95") return [summary.mean - summary.ci95, summary.mean + summary.ci95];
+  if (mode === "range") return [summary.min, summary.max];
+  return null;
+}
+
+function seriesStyleFor(
+  def: GraphDefinition,
+  seriesId: string,
+  index: number,
+): SeriesStyle {
+  const existing = def.seriesStyles?.[seriesId];
+  if (existing) return existing;
+  return {
+    color: FALLBACK_PALETTE[index % FALLBACK_PALETTE.length],
+    shape: FALLBACK_SHAPES[index % FALLBACK_SHAPES.length],
+    sizePt: 4.5,
+    lineWidthPt: 1.75,
+    fillOpacity: 0.78,
+    showLine: false,
+  };
+}
+
+function addMarker(
+  primitives: VectorPrimitive[],
+  cx: number,
+  cy: number,
+  r: number,
+  shape: MarkerShape,
+  color: string,
+  fillOpacity: number,
+  excluded: boolean,
+  objectId: string,
+  rowRef: RowRef,
+) {
+  const fill = excluded ? "#ffffff" : color;
+  const stroke = excluded ? "#b74043" : "#ffffff";
+  const strokeWidth = excluded ? 1.2 : 0.8;
+  const opacity = excluded ? 0.95 : fillOpacity;
+
+  if (shape === "circle") {
+    primitives.push({
+      kind: "circle",
+      cx,
+      cy,
+      r,
+      fill,
+      fillOpacity: opacity,
+      stroke,
+      strokeWidth,
+      objectId,
+      objectKind: "point",
+      rowRef,
+      clip: true,
+    });
+  } else if (shape === "square") {
+    primitives.push({
+      kind: "rect",
+      x: cx - r,
+      y: cy - r,
+      w: r * 2,
+      h: r * 2,
+      fill,
+      fillOpacity: opacity,
+      stroke,
+      strokeWidth,
+      objectId,
+      objectKind: "point",
+      rowRef,
+      clip: true,
+    });
+  } else if (shape === "triangle") {
+    const h = r * 1.2;
+    primitives.push({
+      kind: "polygon",
+      points: [
+        [cx, cy - h],
+        [cx + h, cy + r],
+        [cx - h, cy + r],
+      ],
+      fill,
+      fillOpacity: opacity,
+      stroke,
+      strokeWidth,
+      objectId,
+      objectKind: "point",
+      rowRef,
+      clip: true,
+    });
+  } else {
+    const d = r * 1.25;
+    primitives.push({
+      kind: "polygon",
+      points: [
+        [cx, cy - d],
+        [cx + d, cy],
+        [cx, cy + d],
+        [cx - d, cy],
+      ],
+      fill,
+      fillOpacity: opacity,
+      stroke,
+      strokeWidth,
+      objectId,
+      objectKind: "point",
+      rowRef,
+      clip: true,
+    });
+  }
+
+  if (excluded) {
+    const k = r * 0.7;
+    primitives.push(
+      {
+        kind: "line",
+        x1: cx - k,
+        y1: cy - k,
+        x2: cx + k,
+        y2: cy + k,
+        stroke: "#b74043",
+        strokeWidth: 1.1,
+        objectId,
+        objectKind: "point",
+        clip: true,
+      },
+      {
+        kind: "line",
+        x1: cx - k,
+        y1: cy + k,
+        x2: cx + k,
+        y2: cy - k,
+        stroke: "#b74043",
+        strokeWidth: 1.1,
+        objectId,
+        objectKind: "point",
+        clip: true,
+      },
+    );
+  }
+}
+
+export function buildVectorScene(
+  data: GraphDataPayload,
+  def: GraphDefinition = data.definition,
+): VectorScene {
+  const widthPt = Math.max(200, def.widthPt || 540);
+  const heightPt = Math.max(140, def.heightPt || 350);
+  const fontFamily = def.fontFamily || "Inter Variable, Inter, sans-serif";
+  const fontSize = def.fontSizePt || 11;
+  const warnings: string[] = [];
+
+  const isXyNumeric = data.schemaKind === "xy";
+  const isDateX = isXyNumeric && data.xScaleKind === "date";
+  const hasLegend = def.showLegend && data.series.length > 1;
+  const hasBrackets = (data.resolvedBrackets?.length ?? 0) > 0;
+
+  const marginTop = (def.title.trim() ? 36 : 18) + (hasBrackets ? 36 : 0);
+  const marginBottom = def.xAxis.title.trim() ? 54 : 38;
+  const marginLeft = def.yAxis.title.trim() ? 66 : 52;
+  const marginRight = hasLegend ? 116 : 22;
+
+  const plotRect: BBox = {
+    x: marginLeft,
+    y: marginTop,
+    w: Math.max(80, widthPt - marginLeft - marginRight),
+    h: Math.max(60, heightPt - marginTop - marginBottom),
+  };
+
+  const primitives: VectorPrimitive[] = [];
+  const objects: SelectableObject[] = [];
+
+  // Crisp paper background
+  primitives.push({
+    kind: "rect",
+    x: 0,
+    y: 0,
+    w: widthPt,
+    h: heightPt,
+    fill: "#ffffff",
+  });
+
+  // Compute data domains
+  let xVals: number[] = [];
+  let yVals: number[] = [];
+  let nonPositiveXSkipped = 0;
+  let nonPositiveYSkipped = 0;
+
+  for (const s of data.series) {
+    for (const pt of s.points) {
+      if (isXyNumeric) {
+        if (def.xAxis.scale !== "linear" && pt.x <= 0) nonPositiveXSkipped++;
+        else xVals.push(pt.x);
+      }
+      if (def.yAxis.scale !== "linear" && pt.y <= 0) nonPositiveYSkipped++;
+      else yVals.push(pt.y);
+    }
+    for (const g of s.groups) {
+      if (!g.summary) continue;
+      const err = errorDelta(g.summary, def.errorBars);
+      const candidates = [g.summary.mean, g.summary.min, g.summary.max];
+      if (err) candidates.push(err[0], err[1]);
+      for (const v of candidates) {
+        if (Number.isFinite(v)) {
+          if (def.yAxis.scale === "linear" || v > 0) yVals.push(v);
+        }
+      }
+      if (def.plotType === "violin" && g.summary.kde.length > 0) {
+        for (const [ky] of g.summary.kde) {
+          if (def.yAxis.scale === "linear" || ky > 0) yVals.push(ky);
+        }
+      }
+    }
+  }
+  if (def.showCurve && isXyNumeric) {
+    for (const c of data.curves) {
+      for (const pt of c.points) {
+        if (def.xAxis.scale === "linear" || pt.x > 0) xVals.push(pt.x);
+        if (def.yAxis.scale === "linear" || pt.y > 0) yVals.push(pt.y);
+      }
+    }
+  }
+
+  if (nonPositiveXSkipped > 0) {
+    warnings.push(
+      `${nonPositiveXSkipped} point(s) with X ≤ 0 omitted on ${def.xAxis.scale} X axis.`,
+    );
+  }
+  if (nonPositiveYSkipped > 0) {
+    warnings.push(
+      `${nonPositiveYSkipped} point(s) with Y ≤ 0 omitted on ${def.yAxis.scale} Y axis.`,
+    );
+  }
+
+  // Y Domain
+  let yMin =
+    yVals.length > 0 ? Math.min(...yVals) : def.yAxis.scale === "linear" ? 0 : 1;
+  let yMax =
+    yVals.length > 0 ? Math.max(...yVals) : def.yAxis.scale === "linear" ? 10 : 100;
+
+  if (def.plotType === "bar" && def.yAxis.scale === "linear") {
+    yMin = Math.min(0, yMin);
+    yMax = Math.max(0, yMax);
+  }
+  if (def.yAxis.scale === "linear") {
+    const pad = (yMax - yMin || Math.abs(yMax) || 1) * 0.1;
+    if (def.plotType === "bar" && yMin === 0) {
+      yMax += pad;
+    } else {
+      yMin -= pad;
+      yMax += pad;
+    }
+  } else {
+    yMin = Math.max(1e-9, yMin * 0.75);
+    yMax = Math.max(yMin * 2, yMax * 1.35);
+  }
+  if (def.yAxis.min != null && Number.isFinite(def.yAxis.min)) yMin = def.yAxis.min;
+  if (def.yAxis.max != null && Number.isFinite(def.yAxis.max)) yMax = def.yAxis.max;
+  if (yMax <= yMin) yMax = def.yAxis.scale === "linear" ? yMin + 1 : yMin * 10;
+
+  const yAxis = createAxisMapper(
+    yMin,
+    yMax,
+    plotRect.y + plotRect.h,
+    plotRect.y,
+    def.yAxis,
+    false,
+  );
+
+  // X Domain
+  const catCount = Math.max(1, data.categories.length);
+  let xAxis: AxisMapper | null = null;
+  if (isXyNumeric) {
+    let xMin =
+      xVals.length > 0 ? Math.min(...xVals) : def.xAxis.scale === "linear" ? 0 : 1;
+    let xMax =
+      xVals.length > 0 ? Math.max(...xVals) : def.xAxis.scale === "linear" ? 10 : 100;
+    if (def.xAxis.scale === "linear") {
+      const pad = (xMax - xMin || Math.abs(xMax) || 1) * 0.06;
+      xMin -= pad;
+      xMax += pad;
+    } else {
+      xMin = Math.max(1e-9, xMin * 0.75);
+      xMax = Math.max(xMin * 2, xMax * 1.35);
+    }
+    if (def.xAxis.min != null && Number.isFinite(def.xAxis.min)) xMin = def.xAxis.min;
+    if (def.xAxis.max != null && Number.isFinite(def.xAxis.max)) xMax = def.xAxis.max;
+    if (xMax <= xMin) xMax = def.xAxis.scale === "linear" ? xMin + 1 : xMin * 10;
+
+    xAxis = createAxisMapper(
+      xMin,
+      xMax,
+      plotRect.x,
+      plotRect.x + plotRect.w,
+      def.xAxis,
+      isDateX,
+    );
+  }
+
+  const categoryCenter = (catIdx: number) =>
+    plotRect.x + ((catIdx + 0.5) / catCount) * plotRect.w;
+  const categorySlotWidth = plotRect.w / catCount;
+
+  // Grid lines
+  if (def.yAxis.showGrid) {
+    for (const tick of yAxis.ticks) {
+      if (tick.minor) continue;
+      primitives.push({
+        kind: "line",
+        x1: plotRect.x,
+        y1: tick.pos,
+        x2: plotRect.x + plotRect.w,
+        y2: tick.pos,
+        stroke: "#e8edf3",
+        strokeWidth: 0.75,
+        strokeDasharray: "2,3",
+      });
+    }
+  }
+  if (def.xAxis.showGrid && xAxis) {
+    for (const tick of xAxis.ticks) {
+      if (tick.minor) continue;
+      primitives.push({
+        kind: "line",
+        x1: tick.pos,
+        y1: plotRect.y,
+        x2: tick.pos,
+        y2: plotRect.y + plotRect.h,
+        stroke: "#e8edf3",
+        strokeWidth: 0.75,
+        strokeDasharray: "2,3",
+      });
+    }
+  }
+
+  // Subtle break bands in plot interior so breaks are unmistakable
+  for (const gap of yAxis.breakGaps) {
+    const top = Math.min(gap.posA, gap.posB);
+    const h = Math.abs(gap.posB - gap.posA);
+    primitives.push({
+      kind: "rect",
+      x: plotRect.x,
+      y: top,
+      w: plotRect.w,
+      h,
+      fill: "#f8fafc",
+      stroke: "#cbd5e1",
+      strokeWidth: 0.6,
+      strokeDasharray: "3,3",
+    });
+  }
+  if (xAxis) {
+    for (const gap of xAxis.breakGaps) {
+      const left = Math.min(gap.posA, gap.posB);
+      const w = Math.abs(gap.posB - gap.posA);
+      primitives.push({
+        kind: "rect",
+        x: left,
+        y: plotRect.y,
+        w,
+        h: plotRect.h,
+        fill: "#f8fafc",
+        stroke: "#cbd5e1",
+        strokeWidth: 0.6,
+        strokeDasharray: "3,3",
+      });
+    }
+  }
+
+  // Track peak Y (smallest pixel Y) per category index for stacking significance brackets
+  const categoryPeakY = new Map<number, number>();
+  const bumpPeak = (catIdx: number, py: number) => {
+    const cur = categoryPeakY.get(catIdx);
+    if (cur === undefined || py < cur) categoryPeakY.set(catIdx, py);
+  };
+
+  // Compute max bubble metric for bubble scaling
+  let maxBubbleMetric = 1;
+  if (def.plotType === "bubble") {
+    for (const s of data.series) {
+      for (const g of s.groups) {
+        if (g.summary) {
+          maxBubbleMetric = Math.max(
+            maxBubbleMetric,
+            g.summary.n,
+            Math.abs(g.summary.mean),
+          );
+        }
+      }
+      for (const pt of s.points) {
+        maxBubbleMetric = Math.max(maxBubbleMetric, Math.abs(pt.y));
+      }
+    }
+  }
+
+  // Helper to draw vector error bars clipped to valid scale domain
+  const drawErrorBar = (
+    cx: number,
+    summary: GroupSummary,
+    color: string,
+    objectId: string,
+    catIdxForPeak?: number,
+  ) => {
+    const bounds = errorDelta(summary, def.errorBars);
+    if (!bounds) return;
+    let [loVal, hiVal] = bounds;
+    if (def.yAxis.scale !== "linear") {
+      if (hiVal <= 0) return;
+      loVal = Math.max(yAxis.domainMin, loVal);
+    }
+    const yLo = yAxis.map(loVal);
+    const yHi = yAxis.map(hiVal);
+    const yMean = yAxis.map(summary.mean);
+    const cap = 4.5;
+    if (yLo !== null && yHi !== null) {
+      const segLo = yAxis.segmentIndexOf(loVal);
+      const segHi = yAxis.segmentIndexOf(hiVal);
+      if (segLo === segHi) {
+        primitives.push(
+          {
+            kind: "line",
+            x1: cx,
+            y1: yLo,
+            x2: cx,
+            y2: yHi,
+            stroke: color,
+            strokeWidth: 1.3,
+            objectId,
+            objectKind: "series",
+            clip: true,
+          },
+          {
+            kind: "line",
+            x1: cx - cap,
+            y1: yHi,
+            x2: cx + cap,
+            y2: yHi,
+            stroke: color,
+            strokeWidth: 1.3,
+            objectId,
+            objectKind: "series",
+            clip: true,
+          },
+          {
+            kind: "line",
+            x1: cx - cap,
+            y1: yLo,
+            x2: cx + cap,
+            y2: yLo,
+            stroke: color,
+            strokeWidth: 1.3,
+            objectId,
+            objectKind: "series",
+            clip: true,
+          },
+        );
+      } else {
+        // Draw visible top cap and stem if split across an axis break
+        primitives.push({
+          kind: "line",
+          x1: cx - cap,
+          y1: yHi,
+          x2: cx + cap,
+          y2: yHi,
+          stroke: color,
+          strokeWidth: 1.3,
+          objectId,
+          objectKind: "series",
+          clip: true,
+        });
+      }
+      if (catIdxForPeak !== undefined) bumpPeak(catIdxForPeak, Math.min(yLo, yHi));
+    } else if (yHi !== null && yMean !== null) {
+      primitives.push(
+        {
+          kind: "line",
+          x1: cx,
+          y1: yMean,
+          x2: cx,
+          y2: yHi,
+          stroke: color,
+          strokeWidth: 1.3,
+          objectId,
+          objectKind: "series",
+          clip: true,
+        },
+        {
+          kind: "line",
+          x1: cx - cap,
+          y1: yHi,
+          x2: cx + cap,
+          y2: yHi,
+          stroke: color,
+          strokeWidth: 1.3,
+          objectId,
+          objectKind: "series",
+          clip: true,
+        },
+      );
+      if (catIdxForPeak !== undefined) bumpPeak(catIdxForPeak, yHi);
+    }
+  };
+
+  // Render data series
+  const seriesCount = Math.max(1, data.series.length);
+  const groupedOffset = (catIdx: number, sIdx: number): { cx: number; slotW: number } => {
+    if (data.schemaKind === "grouped") {
+      const clusterW = Math.min(categorySlotWidth * 0.78, 120);
+      const subW = clusterW / seriesCount;
+      const left = categoryCenter(catIdx) - clusterW / 2;
+      return { cx: left + (sIdx + 0.5) * subW, slotW: subW * 0.84 };
+    }
+    return {
+      cx: categoryCenter(catIdx),
+      slotW: Math.min(categorySlotWidth * 0.58, 72),
+    };
+  };
+
+  const baselineVal =
+    def.yAxis.scale === "linear"
+      ? Math.max(yAxis.domainMin, Math.min(yAxis.domainMax, 0))
+      : yAxis.domainMin;
+  const baselinePy = yAxis.map(baselineVal) ?? plotRect.y + plotRect.h;
+
+  for (let sIdx = 0; sIdx < data.series.length; sIdx++) {
+    const s = data.series[sIdx];
+    const style = seriesStyleFor(def, s.id, sIdx);
+    const seriesObjId = `series:${s.id}`;
+    let minBx = Infinity,
+      minBy = Infinity,
+      maxBx = -Infinity,
+      maxBy = -Infinity;
+    const trackSeriesBox = (x: number, y: number, pad = 6) => {
+      minBx = Math.min(minBx, x - pad);
+      minBy = Math.min(minBy, y - pad);
+      maxBx = Math.max(maxBx, x + pad);
+      maxBy = Math.max(maxBy, y + pad);
+    };
+
+    if (isXyNumeric && xAxis) {
+      // XY plots: Scatter, Bubble, Bar (binned/sticks), Box/Violin fallback on replicate X
+      if (def.plotType === "bar") {
+        const barW = Math.max(
+          4,
+          Math.min(18, plotRect.w / Math.max(6, s.groups.length * seriesCount * 1.8)),
+        );
+        for (const g of s.groups) {
+          if (!g.summary) continue;
+          const cx = xAxis.map(g.x);
+          const py = yAxis.map(g.summary.mean);
+          if (cx === null || py === null) continue;
+          const offset = (sIdx - (seriesCount - 1) / 2) * (barW + 1.5);
+          const bx = cx + offset - barW / 2;
+          const top = Math.min(py, baselinePy);
+          const h = Math.max(1, Math.abs(baselinePy - py));
+          primitives.push({
+            kind: "rect",
+            x: bx,
+            y: top,
+            w: barW,
+            h,
+            fill: style.color,
+            fillOpacity: style.fillOpacity,
+            stroke: style.color,
+            strokeWidth: 1,
+            objectId: seriesObjId,
+            objectKind: "series",
+            clip: true,
+          });
+          drawErrorBar(cx + offset, g.summary, "#1e293b", seriesObjId);
+          trackSeriesBox(cx + offset, py, barW);
+        }
+      } else if (def.plotType === "bubble") {
+        // Group-level bubbles for XY (size encodes replicate count / spread or |y|)
+        const ptsByX = new Map<number, GraphPoint[]>();
+        for (const pt of s.points) {
+          if (!ptsByX.has(pt.x)) ptsByX.set(pt.x, []);
+          ptsByX.get(pt.x)!.push(pt);
+        }
+        for (const g of s.groups) {
+          if (!g.summary) continue;
+          const cx = xAxis.map(g.x);
+          const cy = yAxis.map(g.summary.mean);
+          if (cx === null || cy === null) continue;
+          const metric = g.summary.n > 1 ? Math.max(g.summary.sd, 1) : Math.abs(g.summary.mean);
+          const r = 4.5 + 13.5 * Math.sqrt(Math.max(0, metric) / maxBubbleMetric);
+          const repPt = ptsByX.get(g.x)?.[0];
+          const ptId = repPt ? `pt:${data.sourceId}:${repPt.row}:${repPt.col}` : seriesObjId;
+          const rowRef: RowRef | undefined = repPt
+            ? {
+                tableId: data.sourceId,
+                row: repPt.row,
+                col: repPt.col,
+                rowId: repPt.rowId,
+                seriesTitle: s.title,
+                xLabel: formatTickValue(repPt.x, def.xAxis.scale, isDateX),
+                yValue: g.summary.mean,
+                excluded: repPt.excluded,
+              }
+            : undefined;
+          primitives.push({
+            kind: "circle",
+            cx,
+            cy,
+            r,
+            fill: style.color,
+            fillOpacity: Math.min(0.65, style.fillOpacity),
+            stroke: style.color,
+            strokeWidth: 1.25,
+            objectId: ptId,
+            objectKind: rowRef ? "point" : "series",
+            rowRef,
+            clip: true,
+          });
+          if (rowRef) {
+            objects.push({
+              id: ptId,
+              kind: "point",
+              label: `${s.title} · Row ${rowRef.row + 1} (${rowRef.xLabel}, ${g.summary.mean.toPrecision(4)})`,
+              bbox: { x: cx - r, y: cy - r, w: r * 2, h: r * 2 },
+              seriesId: s.id,
+              rowRef,
+            });
+          }
+          drawErrorBar(cx, g.summary, "#1e293b", seriesObjId);
+          trackSeriesBox(cx, cy, r);
+        }
+      } else {
+        // Scatter (or Box/Violin on XY falls back cleanly to XY error-bar summary + points)
+        if (style.showLine && s.groups.length >= 2) {
+          const sorted = [...s.groups]
+            .filter((g) => g.summary !== null)
+            .sort((a, b) => a.x - b.x);
+          let d = "";
+          let prevSegX = -1;
+          let prevSegY = -1;
+          for (const g of sorted) {
+            const sx = xAxis.segmentIndexOf(g.x);
+            const sy = yAxis.segmentIndexOf(g.summary!.mean);
+            const px = xAxis.map(g.x);
+            const py = yAxis.map(g.summary!.mean);
+            if (px === null || py === null) {
+              prevSegX = -1;
+              continue;
+            }
+            const cmd = sx === prevSegX && sy === prevSegY ? "L" : "M";
+            d += `${cmd}${px.toFixed(2)},${py.toFixed(2)} `;
+            prevSegX = sx;
+            prevSegY = sy;
+            trackSeriesBox(px, py);
+          }
+          if (d) {
+            primitives.push({
+              kind: "path",
+              d: d.trim(),
+              fill: "none",
+              stroke: style.color,
+              strokeWidth: style.lineWidthPt,
+              objectId: seriesObjId,
+              objectKind: "series",
+              clip: true,
+            });
+          }
+        }
+        // Group summary error bars
+        for (const g of s.groups) {
+          if (!g.summary) continue;
+          const cx = xAxis.map(g.x);
+          if (cx === null) continue;
+          drawErrorBar(cx, g.summary, style.color, seriesObjId);
+        }
+      }
+
+      // Individual clickable points (for Scatter or when showPoints enabled)
+      if (def.showPoints || def.plotType === "scatter") {
+        for (const pt of s.points) {
+          const cx = xAxis.map(pt.x);
+          const cy = yAxis.map(pt.y);
+          if (cx === null || cy === null) continue;
+          const ptId = `pt:${data.sourceId}:${pt.row}:${pt.col}`;
+          const rowRef: RowRef = {
+            tableId: data.sourceId,
+            row: pt.row,
+            col: pt.col,
+            rowId: pt.rowId,
+            seriesTitle: s.title,
+            xLabel: formatTickValue(pt.x, def.xAxis.scale, isDateX),
+            yValue: pt.y,
+            excluded: pt.excluded,
+          };
+          addMarker(
+            primitives,
+            cx,
+            cy,
+            style.sizePt,
+            style.shape,
+            style.color,
+            style.fillOpacity,
+            pt.excluded,
+            ptId,
+            rowRef,
+          );
+          objects.push({
+            id: ptId,
+            kind: "point",
+            label: `${s.title} · Row ${pt.row + 1} (${rowRef.xLabel}, ${pt.y})${pt.excluded ? " [Excluded]" : ""}`,
+            bbox: {
+              x: cx - style.sizePt - 2,
+              y: cy - style.sizePt - 2,
+              w: (style.sizePt + 2) * 2,
+              h: (style.sizePt + 2) * 2,
+            },
+            seriesId: s.id,
+            rowRef,
+          });
+          trackSeriesBox(cx, cy, style.sizePt);
+        }
+      }
+    } else {
+      // Categorical plots (Column / Grouped): Bar, Box, Violin, Scatter, Bubble
+      for (const g of s.groups) {
+        const { cx, slotW } = groupedOffset(g.categoryIndex, sIdx);
+        const summary = g.summary;
+
+        if (summary) {
+          if (def.plotType === "bar") {
+            const py = yAxis.map(summary.mean);
+            if (py !== null) {
+              const top = Math.min(py, baselinePy);
+              const h = Math.max(1, Math.abs(baselinePy - py));
+              primitives.push({
+                kind: "rect",
+                x: cx - slotW / 2,
+                y: top,
+                w: slotW,
+                h,
+                rx: 2,
+                fill: style.color,
+                fillOpacity: style.fillOpacity,
+                stroke: style.color,
+                strokeWidth: 1,
+                objectId: seriesObjId,
+                objectKind: "series",
+                clip: true,
+              });
+              bumpPeak(g.categoryIndex, top);
+              trackSeriesBox(cx, top, slotW / 2);
+            }
+            drawErrorBar(cx, summary, "#1e293b", seriesObjId, g.categoryIndex);
+          } else if (def.plotType === "box") {
+            const yQ25 = yAxis.map(summary.q25);
+            const yQ75 = yAxis.map(summary.q75);
+            const yMed = yAxis.map(summary.median);
+            const yMean = yAxis.map(summary.mean);
+            const yWLo = yAxis.map(summary.whiskerLow);
+            const yWHi = yAxis.map(summary.whiskerHigh);
+            const boxW = slotW * 0.78;
+            const capW = boxW * 0.48;
+
+            if (yWLo !== null && yQ25 !== null && yAxis.segmentIndexOf(summary.whiskerLow) === yAxis.segmentIndexOf(summary.q25)) {
+              primitives.push(
+                {
+                  kind: "line",
+                  x1: cx,
+                  y1: yQ25,
+                  x2: cx,
+                  y2: yWLo,
+                  stroke: "#334155",
+                  strokeWidth: 1.25,
+                  objectId: seriesObjId,
+                  objectKind: "series",
+                  clip: true,
+                },
+                {
+                  kind: "line",
+                  x1: cx - capW / 2,
+                  y1: yWLo,
+                  x2: cx + capW / 2,
+                  y2: yWLo,
+                  stroke: "#334155",
+                  strokeWidth: 1.25,
+                  objectId: seriesObjId,
+                  objectKind: "series",
+                  clip: true,
+                },
+              );
+            }
+            if (yWHi !== null && yQ75 !== null && yAxis.segmentIndexOf(summary.whiskerHigh) === yAxis.segmentIndexOf(summary.q75)) {
+              primitives.push(
+                {
+                  kind: "line",
+                  x1: cx,
+                  y1: yQ75,
+                  x2: cx,
+                  y2: yWHi,
+                  stroke: "#334155",
+                  strokeWidth: 1.25,
+                  objectId: seriesObjId,
+                  objectKind: "series",
+                  clip: true,
+                },
+                {
+                  kind: "line",
+                  x1: cx - capW / 2,
+                  y1: yWHi,
+                  x2: cx + capW / 2,
+                  y2: yWHi,
+                  stroke: "#334155",
+                  strokeWidth: 1.25,
+                  objectId: seriesObjId,
+                  objectKind: "series",
+                  clip: true,
+                },
+              );
+              bumpPeak(g.categoryIndex, yWHi);
+            }
+            if (yQ25 !== null && yQ75 !== null) {
+              const top = Math.min(yQ25, yQ75);
+              const h = Math.max(2, Math.abs(yQ25 - yQ75));
+              primitives.push({
+                kind: "rect",
+                x: cx - boxW / 2,
+                y: top,
+                w: boxW,
+                h,
+                rx: 2,
+                fill: style.color,
+                fillOpacity: Math.min(0.68, style.fillOpacity),
+                stroke: style.color,
+                strokeWidth: 1.4,
+                objectId: seriesObjId,
+                objectKind: "series",
+                clip: true,
+              });
+              bumpPeak(g.categoryIndex, top);
+              trackSeriesBox(cx, top, boxW / 2);
+            }
+            if (yMed !== null) {
+              primitives.push({
+                kind: "line",
+                x1: cx - boxW / 2,
+                y1: yMed,
+                x2: cx + boxW / 2,
+                y2: yMed,
+                stroke: "#0f172a",
+                strokeWidth: 2,
+                objectId: seriesObjId,
+                objectKind: "series",
+                clip: true,
+              });
+            }
+            // Mean '+' crosshair
+            if (yMean !== null) {
+              primitives.push(
+                {
+                  kind: "line",
+                  x1: cx - 3.2,
+                  y1: yMean,
+                  x2: cx + 3.2,
+                  y2: yMean,
+                  stroke: "#0f172a",
+                  strokeWidth: 1.2,
+                  objectId: seriesObjId,
+                  objectKind: "series",
+                  clip: true,
+                },
+                {
+                  kind: "line",
+                  x1: cx,
+                  y1: yMean - 3.2,
+                  x2: cx,
+                  y2: yMean + 3.2,
+                  stroke: "#0f172a",
+                  strokeWidth: 1.2,
+                  objectId: seriesObjId,
+                  objectKind: "series",
+                  clip: true,
+                },
+              );
+            }
+          } else if (def.plotType === "violin") {
+            const halfW = slotW * 0.48;
+            // Group KDE samples by Y-axis segment so violin splits cleanly across breaks
+            const segBuckets = new Map<number, [number, number][]>();
+            for (const [ky, dens] of summary.kde) {
+              const segIdx = yAxis.segmentIndexOf(ky);
+              const py = yAxis.map(ky);
+              if (segIdx < 0 || py === null) continue;
+              if (!segBuckets.has(segIdx)) segBuckets.set(segIdx, []);
+              segBuckets.get(segIdx)!.push([py, dens]);
+              bumpPeak(g.categoryIndex, py);
+            }
+            for (const bucket of segBuckets.values()) {
+              if (bucket.length < 2) continue;
+              const poly: [number, number][] = [];
+              for (const [py, d] of bucket) {
+                poly.push([cx - d * halfW, py]);
+              }
+              for (let i = bucket.length - 1; i >= 0; i--) {
+                const [py, d] = bucket[i];
+                poly.push([cx + d * halfW, py]);
+              }
+              primitives.push({
+                kind: "polygon",
+                points: poly,
+                fill: style.color,
+                fillOpacity: Math.min(0.55, style.fillOpacity),
+                stroke: style.color,
+                strokeWidth: 1.35,
+                objectId: seriesObjId,
+                objectKind: "series",
+                clip: true,
+              });
+              trackSeriesBox(cx, bucket[0][0], halfW);
+            }
+            // Inner IQR bar + median dot
+            const yQ25 = yAxis.map(summary.q25);
+            const yQ75 = yAxis.map(summary.q75);
+            const yMed = yAxis.map(summary.median);
+            if (yQ25 !== null && yQ75 !== null && yAxis.segmentIndexOf(summary.q25) === yAxis.segmentIndexOf(summary.q75)) {
+              primitives.push({
+                kind: "line",
+                x1: cx,
+                y1: yQ25,
+                x2: cx,
+                y2: yQ75,
+                stroke: "#1e293b",
+                strokeWidth: 3.4,
+                objectId: seriesObjId,
+                objectKind: "series",
+                clip: true,
+              });
+            }
+            if (yMed !== null) {
+              primitives.push({
+                kind: "circle",
+                cx,
+                cy: yMed,
+                r: 2.8,
+                fill: "#ffffff",
+                stroke: "#0f172a",
+                strokeWidth: 1.2,
+                objectId: seriesObjId,
+                objectKind: "series",
+                clip: true,
+              });
+            }
+          } else if (def.plotType === "bubble") {
+            const cy = yAxis.map(summary.mean);
+            if (cy !== null) {
+              const r =
+                6 +
+                16 *
+                  Math.sqrt(
+                    Math.max(0.05, Math.abs(summary.mean)) / maxBubbleMetric,
+                  );
+              primitives.push({
+                kind: "circle",
+                cx,
+                cy,
+                r,
+                fill: style.color,
+                fillOpacity: Math.min(0.62, style.fillOpacity),
+                stroke: style.color,
+                strokeWidth: 1.4,
+                objectId: seriesObjId,
+                objectKind: "series",
+                clip: true,
+              });
+              bumpPeak(g.categoryIndex, cy - r);
+              trackSeriesBox(cx, cy, r);
+            }
+            drawErrorBar(cx, summary, "#1e293b", seriesObjId, g.categoryIndex);
+          } else {
+            // Categorical Scatter: summary crossbar + error bar
+            const py = yAxis.map(summary.mean);
+            if (py !== null) {
+              primitives.push({
+                kind: "line",
+                x1: cx - slotW * 0.32,
+                y1: py,
+                x2: cx + slotW * 0.32,
+                y2: py,
+                stroke: "#0f172a",
+                strokeWidth: 2,
+                objectId: seriesObjId,
+                objectKind: "series",
+                clip: true,
+              });
+              bumpPeak(g.categoryIndex, py);
+              trackSeriesBox(cx, py, slotW * 0.32);
+            }
+            drawErrorBar(cx, summary, "#1e293b", seriesObjId, g.categoryIndex);
+          }
+        }
+
+        // Individual beeswarm-staggered data points in this category (sorted by Y so close points don't overlap)
+        const catPoints = s.points
+          .filter((p) => p.categoryIndex === g.categoryIndex)
+          .sort((a, b) => a.y - b.y || a.row - b.row);
+        const showOverlayPoints =
+          def.showPoints || def.plotType === "scatter";
+        const jitterW = Math.min(slotW * 0.42, 24);
+        for (let pIdx = 0; pIdx < catPoints.length; pIdx++) {
+          const pt = catPoints[pIdx];
+          const isOutlier =
+            def.plotType === "box" &&
+            summary !== null &&
+            (pt.y < summary.whiskerLow || pt.y > summary.whiskerHigh);
+          if (!showOverlayPoints && !isOutlier) continue;
+          const cy = yAxis.map(pt.y);
+          if (cy === null) continue;
+          const lane = pIdx % 5;
+          const laneOffset = [0, -0.58, 0.58, -1.0, 1.0][lane];
+          const px = cx + (catPoints.length <= 1 ? 0 : laneOffset * jitterW);
+          const ptId = `pt:${data.sourceId}:${pt.row}:${pt.col}`;
+          const rowRef: RowRef = {
+            tableId: data.sourceId,
+            row: pt.row,
+            col: pt.col,
+            rowId: pt.rowId,
+            seriesTitle: s.title,
+            xLabel: g.label,
+            yValue: pt.y,
+            excluded: pt.excluded,
+          };
+          addMarker(
+            primitives,
+            px,
+            cy,
+            def.plotType === "bar" ? Math.min(style.sizePt, 3.6) : style.sizePt,
+            style.shape,
+            def.plotType === "bar" ? "#1e293b" : style.color,
+            def.plotType === "bar" ? 0.85 : style.fillOpacity,
+            pt.excluded,
+            ptId,
+            rowRef,
+          );
+          bumpPeak(g.categoryIndex, cy - style.sizePt);
+          objects.push({
+            id: ptId,
+            kind: "point",
+            label: `${s.title} (${g.label}) · Row ${pt.row + 1} = ${pt.y}${pt.excluded ? " [Excluded]" : ""}`,
+            bbox: {
+              x: px - style.sizePt - 2,
+              y: cy - style.sizePt - 2,
+              w: (style.sizePt + 2) * 2,
+              h: (style.sizePt + 2) * 2,
+            },
+            seriesId: s.id,
+            rowRef,
+          });
+        }
+      }
+    }
+
+    if (Number.isFinite(minBx)) {
+      objects.push({
+        id: seriesObjId,
+        kind: "series",
+        label: `Series: ${s.title}`,
+        seriesId: s.id,
+        bbox: {
+          x: Math.max(plotRect.x, minBx),
+          y: Math.max(plotRect.y, minBy),
+          w: Math.max(12, Math.min(plotRect.x + plotRect.w, maxBx) - Math.max(plotRect.x, minBx)),
+          h: Math.max(12, Math.min(plotRect.y + plotRect.h, maxBy) - Math.max(plotRect.y, minBy)),
+        },
+      });
+    }
+  }
+
+  // Render linked fitted curves + 95% confidence bands
+  if (def.showCurve && isXyNumeric && xAxis) {
+    for (let cIdx = 0; cIdx < data.curves.length; cIdx++) {
+      const curve = data.curves[cIdx];
+      const matchedIdx = data.series.findIndex(
+        (s) => s.title === curve.seriesTitle,
+      );
+      const styleIdx = matchedIdx >= 0 ? matchedIdx : cIdx;
+      const matchedSeries = matchedIdx >= 0 ? data.series[matchedIdx] : null;
+      const color = matchedSeries
+        ? seriesStyleFor(def, matchedSeries.id, styleIdx).color
+        : FALLBACK_PALETTE[styleIdx % FALLBACK_PALETTE.length];
+      const curveObjId = `curve:${curve.resultNodeId}:${curve.seriesTitle}`;
+
+      // 95% CI band polygon (segmented across breaks)
+      const ciUpperPts: [number, number][] = [];
+      const ciLowerPts: [number, number][] = [];
+      let d = "";
+      let prevSegX = -1;
+      let prevSegY = -1;
+      let cMinX = Infinity,
+        cMinY = Infinity,
+        cMaxX = -Infinity,
+        cMaxY = -Infinity;
+
+      for (const pt of curve.points) {
+        const sx = xAxis.segmentIndexOf(pt.x);
+        const sy = yAxis.segmentIndexOf(pt.y);
+        const px = xAxis.map(pt.x);
+        const py = yAxis.map(pt.y);
+        if (px === null || py === null) {
+          prevSegX = -1;
+          continue;
+        }
+        const cmd = sx === prevSegX && sy === prevSegY ? "L" : "M";
+        d += `${cmd}${px.toFixed(2)},${py.toFixed(2)} `;
+        prevSegX = sx;
+        prevSegY = sy;
+        cMinX = Math.min(cMinX, px);
+        cMinY = Math.min(cMinY, py);
+        cMaxX = Math.max(cMaxX, px);
+        cMaxY = Math.max(cMaxY, py);
+
+        if (pt.ciLower != null && pt.ciUpper != null) {
+          const yLo = yAxis.map(pt.ciLower);
+          const yHi = yAxis.map(pt.ciUpper);
+          if (yLo !== null && yHi !== null) {
+            ciUpperPts.push([px, yHi]);
+            ciLowerPts.push([px, yLo]);
+          }
+        }
+      }
+
+      if (ciUpperPts.length >= 2) {
+        primitives.push({
+          kind: "polygon",
+          points: [...ciUpperPts, ...ciLowerPts.reverse()],
+          fill: color,
+          fillOpacity: curve.stale ? 0.08 : 0.14,
+          stroke: "none",
+          objectId: curveObjId,
+          objectKind: "curve",
+          clip: true,
+        });
+      }
+      if (d) {
+        primitives.push({
+          kind: "path",
+          d: d.trim(),
+          fill: "none",
+          stroke: color,
+          strokeWidth: 2,
+          strokeDasharray: curve.stale ? "5,4" : undefined,
+          objectId: curveObjId,
+          objectKind: "curve",
+          clip: true,
+        });
+        objects.push({
+          id: curveObjId,
+          kind: "curve",
+          label: `Fitted curve: ${curve.seriesTitle}${curve.stale ? " (stale)" : ""}`,
+          bbox: {
+            x: cMinX - 4,
+            y: cMinY - 4,
+            w: Math.max(12, cMaxX - cMinX + 8),
+            h: Math.max(12, cMaxY - cMinY + 8),
+          },
+        });
+      }
+    }
+  }
+
+  // Significance brackets
+  for (const br of data.resolvedBrackets ?? []) {
+    const xA = isXyNumeric && xAxis
+      ? plotRect.x + plotRect.w * 0.25
+      : categoryCenter(Math.min(catCount - 1, Math.max(0, br.groupA)));
+    const xB = isXyNumeric && xAxis
+      ? plotRect.x + plotRect.w * 0.75
+      : categoryCenter(Math.min(catCount - 1, Math.max(0, br.groupB)));
+    const leftX = Math.min(xA, xB);
+    const rightX = Math.max(xA, xB);
+    const loIdx = Math.min(br.groupA, br.groupB);
+    const hiIdx = Math.max(br.groupA, br.groupB);
+    let topPeak = plotRect.y + plotRect.h * 0.35;
+    let foundPeak = false;
+    for (let i = loIdx; i <= hiIdx; i++) {
+      const p = categoryPeakY.get(i);
+      if (p !== undefined) {
+        topPeak = foundPeak ? Math.min(topPeak, p) : p;
+        foundPeak = true;
+      }
+    }
+    const yBar = Math.max(18, topPeak - br.yOffsetPt);
+    const legH = 7;
+    const stroke =
+      br.status === "failed" || br.status === "blocked"
+        ? "#b74043"
+        : br.stale
+          ? "#b45309"
+          : "#1e293b";
+    const brObjId = `bracket:${br.id}`;
+
+    primitives.push(
+      {
+        kind: "line",
+        x1: leftX,
+        y1: yBar + legH,
+        x2: leftX,
+        y2: yBar,
+        stroke,
+        strokeWidth: 1.25,
+        strokeDasharray: br.stale ? "3,2" : undefined,
+        objectId: brObjId,
+        objectKind: "bracket",
+      },
+      {
+        kind: "line",
+        x1: leftX,
+        y1: yBar,
+        x2: rightX,
+        y2: yBar,
+        stroke,
+        strokeWidth: 1.25,
+        strokeDasharray: br.stale ? "3,2" : undefined,
+        objectId: brObjId,
+        objectKind: "bracket",
+      },
+      {
+        kind: "line",
+        x1: rightX,
+        y1: yBar,
+        x2: rightX,
+        y2: yBar + legH,
+        stroke,
+        strokeWidth: 1.25,
+        strokeDasharray: br.stale ? "3,2" : undefined,
+        objectId: brObjId,
+        objectKind: "bracket",
+      },
+      {
+        kind: "text",
+        x: (leftX + rightX) / 2,
+        y: yBar - 4,
+        text: br.stale ? `${br.label} (stale)` : br.label,
+        fontFamily,
+        fontSize: Math.max(9, fontSize - 0.5),
+        fontWeight: 650,
+        fill: stroke,
+        anchor: "middle",
+        baseline: "alphabetic",
+        objectId: brObjId,
+        objectKind: "bracket",
+      },
+    );
+    objects.push({
+      id: brObjId,
+      kind: "bracket",
+      bracketId: br.id,
+      label: `Significance bracket: ${br.label}${br.pValue != null ? ` (p = ${br.pValue.toPrecision(3)})` : ""}`,
+      bbox: {
+        x: leftX - 4,
+        y: yBar - 16,
+        w: Math.max(20, rightX - leftX + 8),
+        h: legH + 20,
+      },
+    });
+  }
+
+  // DAG Scalar Hooks
+  for (const hook of data.resolvedHooks ?? []) {
+    const hx = plotRect.x + hook.xFrac * plotRect.w;
+    const hy = plotRect.y + hook.yFrac * plotRect.h;
+    const textStr = `${hook.labelPrefix}${hook.formattedValue}${hook.stale ? " · stale" : ""}`;
+    const estW = Math.max(54, textStr.length * (fontSize * 0.56) + 16);
+    const boxH = fontSize + 10;
+    const bx = Math.min(plotRect.x + plotRect.w - estW - 2, Math.max(plotRect.x + 2, hx - estW / 2));
+    const by = Math.min(plotRect.y + plotRect.h - boxH - 2, Math.max(plotRect.y + 2, hy - boxH / 2));
+    const isErr = hook.status === "failed" || hook.status === "blocked" || hook.status === "missing";
+    const stroke = isErr ? "#dc2626" : hook.stale ? "#d97706" : "#0f766e";
+    const bg = isErr ? "#fef2f2" : hook.stale ? "#fffbeb" : "#f0fdfa";
+    const hookObjId = `hook:${hook.id}`;
+
+    primitives.push(
+      {
+        kind: "rect",
+        x: bx,
+        y: by,
+        w: estW,
+        h: boxH,
+        rx: 4,
+        fill: bg,
+        fillOpacity: 0.94,
+        stroke,
+        strokeWidth: 1,
+        strokeDasharray: hook.stale ? "3,2" : undefined,
+        objectId: hookObjId,
+        objectKind: "hook",
+      },
+      {
+        kind: "text",
+        x: bx + estW / 2,
+        y: by + boxH / 2,
+        text: textStr,
+        fontFamily,
+        fontSize: Math.max(8.5, fontSize - 1),
+        fontWeight: 600,
+        fill: isErr ? "#991b1b" : hook.stale ? "#92400e" : "#115e59",
+        anchor: "middle",
+        baseline: "middle",
+        objectId: hookObjId,
+        objectKind: "hook",
+      },
+    );
+    objects.push({
+      id: hookObjId,
+      kind: "hook",
+      hookId: hook.id,
+      label: `DAG scalar hook: ${textStr} (${hook.sourceTitle || hook.slot})`,
+      bbox: { x: bx, y: by, w: estW, h: boxH },
+    });
+  }
+
+  // Y Axis Spine (segmented at breaks) + double-slash break glyphs + ticks + title
+  const yAxisObjId = "axis:y";
+  for (const seg of yAxis.segments) {
+    primitives.push({
+      kind: "line",
+      x1: plotRect.x,
+      y1: seg.pixelStart,
+      x2: plotRect.x,
+      y2: seg.pixelEnd,
+      stroke: "#1e293b",
+      strokeWidth: 1.35,
+      objectId: yAxisObjId,
+      objectKind: "yAxis",
+    });
+  }
+  for (const gap of yAxis.breakGaps) {
+    for (const py of [gap.posA, gap.posB]) {
+      primitives.push({
+        kind: "line",
+        x1: plotRect.x - 5,
+        y1: py + 3,
+        x2: plotRect.x + 5,
+        y2: py - 3,
+        stroke: "#0f766e",
+        strokeWidth: 1.4,
+        objectId: yAxisObjId,
+        objectKind: "yAxis",
+      });
+    }
+  }
+  for (const tick of yAxis.ticks) {
+    const tickLen = tick.minor ? 3 : 5.5;
+    primitives.push({
+      kind: "line",
+      x1: plotRect.x - tickLen,
+      y1: tick.pos,
+      x2: plotRect.x,
+      y2: tick.pos,
+      stroke: "#1e293b",
+      strokeWidth: tick.minor ? 0.8 : 1.15,
+      objectId: yAxisObjId,
+      objectKind: "yAxis",
+    });
+    if (!tick.minor && tick.label) {
+      primitives.push({
+        kind: "text",
+        x: plotRect.x - 8,
+        y: tick.pos,
+        text: tick.label,
+        fontFamily,
+        fontSize: Math.max(8, fontSize - 1),
+        fill: "#334155",
+        anchor: "end",
+        baseline: "middle",
+        objectId: yAxisObjId,
+        objectKind: "yAxis",
+      });
+    }
+  }
+  if (def.yAxis.title.trim()) {
+    primitives.push({
+      kind: "text",
+      x: 16,
+      y: plotRect.y + plotRect.h / 2,
+      text: def.yAxis.title,
+      fontFamily,
+      fontSize,
+      fontWeight: 600,
+      fill: "#0f172a",
+      anchor: "middle",
+      baseline: "middle",
+      rotateDeg: -90,
+      objectId: yAxisObjId,
+      objectKind: "yAxis",
+    });
+  }
+  objects.push({
+    id: yAxisObjId,
+    kind: "yAxis",
+    label: `Y Axis (${def.yAxis.scale}${yAxis.breakGaps.length ? `, ${yAxis.breakGaps.length} break` : ""})`,
+    bbox: { x: 4, y: plotRect.y, w: plotRect.x - 2, h: plotRect.h },
+  });
+
+  // X Axis Spine + breaks + ticks + title
+  const xAxisObjId = "axis:x";
+  const axisY = plotRect.y + plotRect.h;
+  if (xAxis) {
+    for (const seg of xAxis.segments) {
+      primitives.push({
+        kind: "line",
+        x1: seg.pixelStart,
+        y1: axisY,
+        x2: seg.pixelEnd,
+        y2: axisY,
+        stroke: "#1e293b",
+        strokeWidth: 1.35,
+        objectId: xAxisObjId,
+        objectKind: "xAxis",
+      });
+    }
+    for (const gap of xAxis.breakGaps) {
+      for (const px of [gap.posA, gap.posB]) {
+        primitives.push({
+          kind: "line",
+          x1: px - 3,
+          y1: axisY + 5,
+          x2: px + 3,
+          y2: axisY - 5,
+          stroke: "#0f766e",
+          strokeWidth: 1.4,
+          objectId: xAxisObjId,
+          objectKind: "xAxis",
+        });
+      }
+    }
+    for (const tick of xAxis.ticks) {
+      const tickLen = tick.minor ? 3 : 5.5;
+      primitives.push({
+        kind: "line",
+        x1: tick.pos,
+        y1: axisY,
+        x2: tick.pos,
+        y2: axisY + tickLen,
+        stroke: "#1e293b",
+        strokeWidth: tick.minor ? 0.8 : 1.15,
+        objectId: xAxisObjId,
+        objectKind: "xAxis",
+      });
+      if (!tick.minor && tick.label) {
+        primitives.push({
+          kind: "text",
+          x: tick.pos,
+          y: axisY + 15,
+          text: tick.label,
+          fontFamily,
+          fontSize: Math.max(8, fontSize - 1),
+          fill: "#334155",
+          anchor: "middle",
+          baseline: "alphabetic",
+          objectId: xAxisObjId,
+          objectKind: "xAxis",
+        });
+      }
+    }
+  } else {
+    primitives.push({
+      kind: "line",
+      x1: plotRect.x,
+      y1: axisY,
+      x2: plotRect.x + plotRect.w,
+      y2: axisY,
+      stroke: "#1e293b",
+      strokeWidth: 1.35,
+      objectId: xAxisObjId,
+      objectKind: "xAxis",
+    });
+    for (let i = 0; i < data.categories.length; i++) {
+      const cx = categoryCenter(i);
+      primitives.push(
+        {
+          kind: "line",
+          x1: cx,
+          y1: axisY,
+          x2: cx,
+          y2: axisY + 5.5,
+          stroke: "#1e293b",
+          strokeWidth: 1.15,
+          objectId: xAxisObjId,
+          objectKind: "xAxis",
+        },
+        {
+          kind: "text",
+          x: cx,
+          y: axisY + 16,
+          text: data.categories[i],
+          fontFamily,
+          fontSize: Math.max(8, fontSize - 0.8),
+          fill: "#334155",
+          anchor: "middle",
+          baseline: "alphabetic",
+          objectId: xAxisObjId,
+          objectKind: "xAxis",
+        },
+      );
+    }
+  }
+  if (def.xAxis.title.trim()) {
+    primitives.push({
+      kind: "text",
+      x: plotRect.x + plotRect.w / 2,
+      y: heightPt - 10,
+      text: def.xAxis.title,
+      fontFamily,
+      fontSize,
+      fontWeight: 600,
+      fill: "#0f172a",
+      anchor: "middle",
+      baseline: "alphabetic",
+      objectId: xAxisObjId,
+      objectKind: "xAxis",
+    });
+  }
+  objects.push({
+    id: xAxisObjId,
+    kind: "xAxis",
+    label: `X Axis (${isXyNumeric ? def.xAxis.scale : "categorical"})`,
+    bbox: {
+      x: plotRect.x,
+      y: axisY - 4,
+      w: plotRect.w,
+      h: heightPt - axisY + 2,
+    },
+  });
+
+  // Title
+  if (def.title.trim()) {
+    const titleY = 20;
+    primitives.push({
+      kind: "text",
+      x: plotRect.x + plotRect.w / 2,
+      y: titleY,
+      text: def.title,
+      fontFamily,
+      fontSize: fontSize + 3,
+      fontWeight: 680,
+      fill: "#0f172a",
+      anchor: "middle",
+      baseline: "middle",
+      objectId: "title",
+      objectKind: "title",
+    });
+    objects.push({
+      id: "title",
+      kind: "title",
+      label: `Title: ${def.title}`,
+      bbox: {
+        x: plotRect.x + plotRect.w * 0.15,
+        y: 6,
+        w: plotRect.w * 0.7,
+        h: 26,
+      },
+    });
+  }
+
+  // Legend
+  if (hasLegend) {
+    const legX = plotRect.x + plotRect.w + 14;
+    const legY = plotRect.y + 4;
+    const rowH = 18;
+    const legH = data.series.length * rowH + 8;
+    for (let i = 0; i < data.series.length; i++) {
+      const s = data.series[i];
+      const st = seriesStyleFor(def, s.id, i);
+      const y = legY + 10 + i * rowH;
+      primitives.push(
+        {
+          kind: "rect",
+          x: legX,
+          y: y - 5,
+          w: 10,
+          h: 10,
+          rx: 2,
+          fill: st.color,
+          fillOpacity: st.fillOpacity,
+          stroke: st.color,
+          strokeWidth: 0.8,
+          objectId: `series:${s.id}`,
+          objectKind: "legend",
+        },
+        {
+          kind: "text",
+          x: legX + 15,
+          y,
+          text: s.title.length > 14 ? s.title.slice(0, 13) + "…" : s.title,
+          fontFamily,
+          fontSize: Math.max(8.5, fontSize - 1),
+          fill: "#1e293b",
+          anchor: "start",
+          baseline: "middle",
+          objectId: `series:${s.id}`,
+          objectKind: "legend",
+        },
+      );
+    }
+    objects.push({
+      id: "legend",
+      kind: "legend",
+      label: "Legend",
+      bbox: { x: legX - 4, y: legY, w: marginRight - 16, h: legH },
+    });
+  }
+
+  return {
+    widthPt,
+    heightPt,
+    plotRect,
+    primitives,
+    objects,
+    xAxisSegments: xAxis?.segments ?? [],
+    yAxisSegments: yAxis.segments,
+    warnings,
+  };
+}
+
+function escXml(s: string): string {
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+export function sceneToSvgString(scene: VectorScene): string {
+  const { widthPt, heightPt, plotRect, primitives } = scene;
+  const lines: string[] = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${widthPt}pt" height="${heightPt}pt" viewBox="0 0 ${widthPt} ${heightPt}">`,
+    `  <defs><clipPath id="plot-clip"><rect x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.w}" height="${plotRect.h}" /></clipPath></defs>`,
+  ];
+
+  for (const p of primitives) {
+    const clipAttr = p.clip ? ` clip-path="url(#plot-clip)"` : "";
+    if (p.kind === "rect") {
+      lines.push(
+        `  <rect x="${p.x.toFixed(2)}" y="${p.y.toFixed(2)}" width="${p.w.toFixed(2)}" height="${p.h.toFixed(2)}"${p.rx ? ` rx="${p.rx}"` : ""} fill="${p.fill ?? "none"}"${p.fillOpacity != null ? ` fill-opacity="${p.fillOpacity}"` : ""} stroke="${p.stroke ?? "none"}"${p.strokeWidth ? ` stroke-width="${p.strokeWidth}"` : ""}${p.strokeDasharray ? ` stroke-dasharray="${p.strokeDasharray}"` : ""}${clipAttr} />`,
+      );
+    } else if (p.kind === "line") {
+      lines.push(
+        `  <line x1="${p.x1.toFixed(2)}" y1="${p.y1.toFixed(2)}" x2="${p.x2.toFixed(2)}" y2="${p.y2.toFixed(2)}" stroke="${p.stroke}" stroke-width="${p.strokeWidth}"${p.strokeOpacity != null ? ` stroke-opacity="${p.strokeOpacity}"` : ""}${p.strokeDasharray ? ` stroke-dasharray="${p.strokeDasharray}"` : ""}${clipAttr} />`,
+      );
+    } else if (p.kind === "circle") {
+      lines.push(
+        `  <circle cx="${p.cx.toFixed(2)}" cy="${p.cy.toFixed(2)}" r="${p.r.toFixed(2)}" fill="${p.fill ?? "none"}"${p.fillOpacity != null ? ` fill-opacity="${p.fillOpacity}"` : ""} stroke="${p.stroke ?? "none"}"${p.strokeWidth ? ` stroke-width="${p.strokeWidth}"` : ""}${clipAttr} />`,
+      );
+    } else if (p.kind === "polygon") {
+      const pts = p.points.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
+      lines.push(
+        `  <polygon points="${pts}" fill="${p.fill ?? "none"}"${p.fillOpacity != null ? ` fill-opacity="${p.fillOpacity}"` : ""} stroke="${p.stroke ?? "none"}"${p.strokeWidth ? ` stroke-width="${p.strokeWidth}"` : ""}${clipAttr} />`,
+      );
+    } else if (p.kind === "path") {
+      lines.push(
+        `  <path d="${p.d}" fill="${p.fill ?? "none"}"${p.fillOpacity != null ? ` fill-opacity="${p.fillOpacity}"` : ""} stroke="${p.stroke ?? "none"}"${p.strokeWidth ? ` stroke-width="${p.strokeWidth}"` : ""}${p.strokeDasharray ? ` stroke-dasharray="${p.strokeDasharray}"` : ""}${clipAttr} />`,
+      );
+    } else if (p.kind === "text") {
+      const tf = p.rotateDeg ? ` transform="rotate(${p.rotateDeg} ${p.x.toFixed(2)} ${p.y.toFixed(2)})"` : "";
+      lines.push(
+        `  <text x="${p.x.toFixed(2)}" y="${p.y.toFixed(2)}" font-family="${escXml(p.fontFamily)}" font-size="${p.fontSize}"${p.fontWeight ? ` font-weight="${p.fontWeight}"` : ""} fill="${p.fill}" text-anchor="${p.anchor ?? "start"}" dominant-baseline="${p.baseline ?? "alphabetic"}"${tf}${clipAttr}>${escXml(p.text)}</text>`,
+      );
+    }
+  }
+  lines.push(`</svg>`);
+  return lines.join("\n");
+}

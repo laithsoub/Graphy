@@ -1,4 +1,5 @@
 //! Commands stage on cheap snapshots. Only a fully validated edit becomes visible.
+mod graph_data;
 pub mod scheduler;
 use chrono::NaiveDate;
 use document::*;
@@ -41,6 +42,7 @@ struct Snapshot {
     stores: BTreeMap<String, Store>,
     row_indices: BTreeMap<String, RowIndex>,
     definitions: BTreeMap<String, AnalysisDefinition>,
+    graph_definitions: BTreeMap<String, GraphDefinition>,
     caches: BTreeMap<String, AnalysisCache>,
 }
 
@@ -55,6 +57,8 @@ struct File {
     row_indices: BTreeMap<String, RowIndex>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     definitions: BTreeMap<String, AnalysisDefinition>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    graph_definitions: BTreeMap<String, GraphDefinition>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     caches: BTreeMap<String, AnalysisCache>,
 }
@@ -113,6 +117,28 @@ enum Command {
         id: String,
     },
     GetResult {
+        id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateGraph {
+        title: Option<String>,
+        source: String,
+        #[serde(default)]
+        plot_type: Option<PlotType>,
+        #[serde(default)]
+        result_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateGraph {
+        id: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        definition: Option<GraphDefinition>,
+        #[serde(default)]
+        inputs: Option<Vec<Input>>,
+    },
+    GetGraphData {
         id: String,
     },
     Rename {
@@ -276,6 +302,7 @@ fn empty(title: String) -> Snapshot {
         stores: BTreeMap::new(),
         row_indices: BTreeMap::new(),
         definitions: BTreeMap::new(),
+        graph_definitions: BTreeMap::new(),
         caches: BTreeMap::new(),
     }
 }
@@ -395,6 +422,7 @@ impl Snapshot {
                 .collect(),
             row_indices: non_default_rows,
             definitions: self.definitions.clone(),
+            graph_definitions: self.graph_definitions.clone(),
             caches: self.caches.clone(),
         })
         .map_err(|e| e.to_string())
@@ -406,6 +434,7 @@ impl Snapshot {
             mut cells,
             mut row_indices,
             definitions,
+            graph_definitions,
             caches,
         } = serde_json::from_str(text).map_err(|_| "Invalid Graphy project file.")?;
         if !(1..=CURRENT_FILE_VERSION).contains(&file_version) || doc.format_version != 1 {
@@ -504,7 +533,37 @@ impl Snapshot {
                         return Err("Legacy project v1 files support raw data tables only.".into());
                     }
                 }
-                Payload::Info { .. } | Payload::Graph { .. } | Payload::Layout { .. } => {
+                Payload::Graph { definition } => {
+                    if file_version < 2 {
+                        return Err("Legacy project v1 files support raw data tables only.".into());
+                    }
+                    let def = graph_definitions
+                        .get(definition)
+                        .ok_or_else(|| format!("Missing graph definition '{definition}'."))?;
+                    if def.id != *definition {
+                        return Err("Mismatched graph definition ID.".into());
+                    }
+                    def.validate()?;
+                    let pts_input = n
+                        .inputs
+                        .iter()
+                        .find(|i| i.slot == "points")
+                        .ok_or_else(|| {
+                            format!("Graph '{}' missing required 'points' input slot.", n.id)
+                        })?;
+                    let src_is_data = data_schemas.contains_key(&pts_input.source)
+                        || doc.nodes.iter().any(|cand| {
+                            cand.id == pts_input.source
+                                && matches!(cand.payload, Payload::Data { .. })
+                        });
+                    if !src_is_data {
+                        return Err(format!(
+                            "Graph '{}' points input '{}' must reference a Data table.",
+                            n.id, pts_input.source
+                        ));
+                    }
+                }
+                Payload::Info { .. } | Payload::Layout { .. } => {
                     if file_version < 2 {
                         return Err("Legacy project v1 files support raw data tables only.".into());
                     }
@@ -559,6 +618,7 @@ impl Snapshot {
             stores,
             row_indices: resolved_row_indices,
             definitions,
+            graph_definitions,
             caches: valid_caches,
         })
     }
@@ -663,11 +723,40 @@ impl Session {
             "session": self.session_token,
             "document": self.active.doc,
             "definitions": self.active.definitions,
+            "graphDefinitions": self.active.graph_definitions,
             "nodeStates": self.node_states_json(),
             "canUndo": !self.undo.is_empty(),
             "canRedo": !self.redo.is_empty(),
             "affected": self.affected,
         })
+    }
+
+    fn graph_payload(&self, id: &str) -> Fallible<Json> {
+        let node = self
+            .active
+            .doc
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .ok_or("Unknown graph sheet.")?;
+        let Payload::Graph { definition: def_id } = &node.payload else {
+            return Err("Select a graph sheet.".into());
+        };
+        let def = self
+            .active
+            .graph_definitions
+            .get(def_id)
+            .ok_or("Missing graph definition.")?;
+        graph_data::resolve_graph_payload(
+            node,
+            def,
+            &self.active.doc.nodes,
+            &self.active.stores,
+            &self.active.row_indices,
+            &self.active.definitions,
+            &self.active.caches,
+            &self.scheduler,
+        )
     }
 
     fn result_payload(&self, id: &str) -> Fallible<Json> {
@@ -740,6 +829,7 @@ impl Session {
             Command::State => return Ok(self.state()),
             Command::Save => return Ok(Json::String(self.active.file()?)),
             Command::GetResult { ref id } => return self.result_payload(id),
+            Command::GetGraphData { ref id } => return self.graph_payload(id),
             Command::RerunAnalysis { ref id } => {
                 let analysis_id = self
                     .active
@@ -1000,6 +1090,134 @@ impl Session {
                         }
                         changed = Some(vec![analysis_id]);
                     }
+                    Command::CreateGraph {
+                        title,
+                        source,
+                        plot_type,
+                        result_id,
+                    } => {
+                        let src_node = next
+                            .doc
+                            .nodes
+                            .iter()
+                            .find(|n| n.id == source)
+                            .ok_or("Unknown source data table.")?;
+                        let src_schema = src_node.table()?.schema.clone();
+                        let src_title = src_node.title.clone();
+                        let graph_title = match title {
+                            Some(t) if !t.trim().is_empty() => name(t)?,
+                            _ => format!("Graph of {src_title}"),
+                        };
+                        let mut inputs = vec![Input {
+                            slot: "points".into(),
+                            source: source.clone(),
+                            output: vec![],
+                        }];
+                        if let Some(rid) = result_id {
+                            let rnode = next
+                                .doc
+                                .nodes
+                                .iter()
+                                .find(|n| n.id == rid)
+                                .ok_or("Unknown linked result sheet.")?;
+                            let Payload::Result { tab } = &rnode.payload else {
+                                return Err("Linked node must be a result sheet.".into());
+                            };
+                            let slot = if tab == "curve" { "curve" } else { "result" };
+                            inputs.push(Input {
+                                slot: slot.into(),
+                                source: rid,
+                                output: vec![],
+                            });
+                        }
+                        let graph_id = loop {
+                            self.sequence += 1;
+                            let id = format!("g{}", self.sequence);
+                            if !next.doc.nodes.iter().any(|n| n.id == id) {
+                                break id;
+                            }
+                        };
+                        let def_id = format!("gdef-{graph_id}");
+                        let def = GraphDefinition::default_for_schema(
+                            def_id.clone(),
+                            graph_title.clone(),
+                            &src_schema,
+                            plot_type,
+                        );
+                        def.validate()?;
+                        next.graph_definitions.insert(def_id.clone(), def);
+                        next.doc.nodes.push(DagNode {
+                            id: graph_id.clone(),
+                            title: graph_title,
+                            inputs,
+                            payload: Payload::Graph { definition: def_id },
+                        });
+                        changed = Some(vec![graph_id]);
+                    }
+                    Command::UpdateGraph {
+                        id,
+                        title,
+                        definition,
+                        inputs,
+                    } => {
+                        let node_idx = next
+                            .doc
+                            .nodes
+                            .iter()
+                            .position(|n| n.id == id)
+                            .ok_or("Unknown graph sheet.")?;
+                        let Payload::Graph { definition: def_id } =
+                            next.doc.nodes[node_idx].payload.clone()
+                        else {
+                            return Err("Node is not a graph sheet.".into());
+                        };
+                        if let Some(new_title) = title {
+                            next.doc.nodes[node_idx].title = name(new_title)?;
+                        }
+                        if let Some(new_inputs) = inputs {
+                            let pts = new_inputs
+                                .iter()
+                                .find(|i| i.slot == "points")
+                                .ok_or("Graph must retain its 'points' data table input.")?;
+                            if !next
+                                .doc
+                                .nodes
+                                .iter()
+                                .any(|n| n.id == pts.source && matches!(n.payload, Payload::Data { .. }))
+                            {
+                                return Err("Graph 'points' slot must reference a data table.".into());
+                            }
+                            for inp in &new_inputs {
+                                if inp.slot != "points"
+                                    && !next.doc.nodes.iter().any(|n| {
+                                        n.id == inp.source
+                                            && matches!(
+                                                n.payload,
+                                                Payload::Result { .. } | Payload::Data { .. }
+                                            )
+                                    })
+                                {
+                                    return Err(format!(
+                                        "Graph input slot '{}' must reference a valid result or data node.",
+                                        inp.slot
+                                    ));
+                                }
+                            }
+                            next.doc.nodes[node_idx].inputs = new_inputs;
+                        }
+                        if let Some(mut new_def) = definition {
+                            new_def.id = def_id.clone();
+                            new_def.validate()?;
+                            let prev_ver = next
+                                .graph_definitions
+                                .get(&def_id)
+                                .map(|d| d.config_version)
+                                .unwrap_or(0);
+                            new_def.config_version = prev_ver.saturating_add(1);
+                            next.graph_definitions.insert(def_id.clone(), new_def);
+                        }
+                        changed = Some(vec![id]);
+                    }
                     Command::Rename { id, title, column } => {
                         let n = next
                             .doc
@@ -1030,7 +1248,7 @@ impl Session {
                                 let affected = graph.affected(&id);
                                 if affected.len() > 1 && !cascade {
                                     return Err(
-                                        "This table is referenced by downstream analyses or sheets. Delete them first or confirm cascading removal."
+                                        "This table is referenced by downstream analyses, graphs, or sheets. Delete them first or confirm cascading removal."
                                             .into(),
                                     );
                                 }
@@ -1040,20 +1258,26 @@ impl Session {
                                     next.row_indices.remove(rid);
                                     next.caches.remove(rid);
                                 }
-                                let removed_defs: Vec<String> = next
-                                    .doc
-                                    .nodes
-                                    .iter()
-                                    .filter(|n| remove_set.contains(&n.id))
-                                    .filter_map(|n| match &n.payload {
-                                        Payload::Analysis { definition } => {
-                                            Some(definition.clone())
+                                let mut removed_defs = Vec::new();
+                                let mut removed_gdefs = Vec::new();
+                                for n in &next.doc.nodes {
+                                    if remove_set.contains(&n.id) {
+                                        match &n.payload {
+                                            Payload::Analysis { definition } => {
+                                                removed_defs.push(definition.clone());
+                                            }
+                                            Payload::Graph { definition } => {
+                                                removed_gdefs.push(definition.clone());
+                                            }
+                                            _ => {}
                                         }
-                                        _ => None,
-                                    })
-                                    .collect();
+                                    }
+                                }
                                 for def_id in removed_defs {
                                     next.definitions.remove(&def_id);
+                                }
+                                for gdef_id in removed_gdefs {
+                                    next.graph_definitions.remove(&gdef_id);
                                 }
                                 next.doc.nodes.retain(|n| !remove_set.contains(&n.id));
                             }
@@ -1089,6 +1313,17 @@ impl Session {
                                         );
                                     }
                                 }
+                                let mut removed_gdefs = Vec::new();
+                                for n in &next.doc.nodes {
+                                    if remove_set.contains(&n.id) {
+                                        if let Payload::Graph { definition } = &n.payload {
+                                            removed_gdefs.push(definition.clone());
+                                        }
+                                    }
+                                }
+                                for gdef_id in removed_gdefs {
+                                    next.graph_definitions.remove(&gdef_id);
+                                }
                                 if let Some(DagNode {
                                     payload: Payload::Analysis { definition },
                                     ..
@@ -1098,6 +1333,18 @@ impl Session {
                                     next.definitions.remove(&def_id);
                                 }
                                 next.caches.remove(&aid);
+                                next.doc.nodes.retain(|n| !remove_set.contains(&n.id));
+                            }
+                            Payload::Graph { definition } => {
+                                let affected = graph.affected(&id);
+                                if affected.len() > 1 && !cascade {
+                                    return Err(
+                                        "This graph is referenced by a downstream layout or sheet."
+                                            .into(),
+                                    );
+                                }
+                                let remove_set: BTreeSet<String> = affected.into_iter().collect();
+                                next.graph_definitions.remove(&definition);
                                 next.doc.nodes.retain(|n| !remove_set.contains(&n.id));
                             }
                             _ => {
@@ -1204,6 +1451,7 @@ impl Session {
                 }
             }
         }
+        settle_graphs(&mut self.scheduler, &next, self.revision);
 
         let valid_ids: BTreeSet<&str> = next.doc.nodes.iter().map(|n| n.id.as_str()).collect();
         self.node_errors
@@ -1437,6 +1685,7 @@ impl Session {
         );
         self.scheduler
             .settle_analysis_results(&self.active.doc.nodes, &receipt.node_id, true);
+        settle_graphs(&mut self.scheduler, &self.active, self.revision);
         true
     }
 
@@ -1460,6 +1709,41 @@ impl Session {
         self.node_errors.insert(receipt.node_id.clone(), error);
         self.scheduler
             .settle_analysis_results(&self.active.doc.nodes, &receipt.node_id, false);
+        settle_graphs(&mut self.scheduler, &self.active, self.revision);
         true
+    }
+}
+
+fn settle_graphs(scheduler: &mut Scheduler, snap: &Snapshot, default_rev: u64) {
+    for n in &snap.doc.nodes {
+        let Payload::Graph { definition } = &n.payload else {
+            continue;
+        };
+        if !snap.graph_definitions.contains_key(definition) {
+            continue;
+        }
+        let mut any_failed = false;
+        let mut all_clean = true;
+        for inp in &n.inputs {
+            match scheduler.status(&inp.source).unwrap_or(Status::Clean) {
+                Status::Failed | Status::Blocked => {
+                    any_failed = true;
+                    all_clean = false;
+                }
+                Status::Clean => {}
+                Status::Dirty | Status::Running => {
+                    all_clean = false;
+                }
+            }
+        }
+        let target = if any_failed {
+            Status::Blocked
+        } else if all_clean {
+            Status::Clean
+        } else {
+            Status::Dirty
+        };
+        let gen = scheduler.generation(&n.id).unwrap_or(default_rev);
+        scheduler.set_status(&n.id, gen, target);
     }
 }
