@@ -52,3 +52,7 @@ The capacity test exercises 16,777,216 populated cells in the store. A separate 
 - [Data model](docs/architecture/model.md)
 - [Planned Python worker](docs/architecture/worker.md)
 - [Design examples and acceptance checks](docs/architecture/review.md)
+
+## Continue development
+
+Start with [HANDOVER.md](HANDOVER.md) for the current state, verification evidence and next task. The [Phase 5 Office requirements](docs/architecture/office.md) cover editable Prism objects in Windows PowerPoint and Word.

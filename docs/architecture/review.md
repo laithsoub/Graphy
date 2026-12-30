@@ -135,3 +135,13 @@ Run these checks before opening the next implementation phase. They describe fut
 | Scale | Benchmark a dense 16,777,216-cell table and a separate sparse 2,048 × 512 header case. Record hardware, resident memory, visible tile count, scroll frame times and edit-to-paint p95. Verify work scales with the viewport and changed chunks. |
 
 **Approval boundary** — Approving this design authorizes the first slice described above. Python statistics, vector graphs, other schemas and publication workflows each have their own later implementation and verification stage.
+
+## Phase 5 acceptance · Windows Office and Prism
+
+See [Office interoperability](office.md) for format limits, transfer paths, fixtures and the two-computer protocol. Treat these as pending requirements.
+
+- [ ] For each XY, Column and Grouped graph, export one graph and its upstream dependencies. Open the PZFX in Prism 10 and verify the graph, source tables, exclusions, analysis settings and recalculated values.
+- [ ] **Send to PowerPoint** embeds a native object on the active slide. After deleting temporary inputs, a second Windows computer with Prism 10 and no Graphy can open it by double-clicking.
+- [ ] Ordinary **Ctrl+C / Ctrl+V** to PowerPoint and Word preserves the EMF preview and a native Prism object. Test default paste independently of Paste Special.
+- [ ] Demonstrate the sender-without-Prism case separately. An EMF-only or Package fallback is recorded as degraded functionality and cannot satisfy native editing.
+- [ ] Verify a data edit updates the graph after save, close and reopen. Check the original Graphy project remains unchanged.
