@@ -1,6 +1,6 @@
 # Rust ↔ Python worker protocol
 
-[Graphy](../../README.md) / [Data contract](model.md) / Phase 2 proposal
+[Graphy](../../README.md) / [Data contract](model.md) / Worker protocol v1
 
 Use a persistent Python 3.12 child process with private binary stdin and stdout. Rust owns process lifetime, snapshots and publication. Python owns the mapping from validated scientific inputs to result tabs. No listening socket, network service, system Python installation or project file access is required.
 
@@ -103,6 +103,22 @@ Rust records the job's session, generation, input versions, configuration versio
 ```
 
 Use standard JSON-RPC errors for malformed requests, unknown methods and invalid parameters. Reserve application codes −32010 for unsupported operation versions, −32011 for invalid scientific inputs, −32012 for numerical failure, −32013 for cancellation and −32014 for resource limits. A crash or broken pipe is a local supervisor failure. Show actionable errors on the affected analysis and block dependent exports.
+
+## Phase 4 operations in 0.4.0
+
+All three operations take a single `sample` input and an empty options object. The first field is a non-null UTF-8 `rowId`. Each value column has a non-null Boolean exclusion mask. Use the descriptor IDs for scalar paths even when a user renames a header.
+
+| Operation version 1 | Arrow input role | Result tabs and example paths |
+| --- | --- | --- |
+| `contingency.independence` | `contingency.v1` | `summary` and `cells`. Pearson P is at `scalars.pValue`. Only 2 × 2 tables have `scalars.fisherP` and ratio estimates. |
+| `survival.kaplan_meier` | `survival.v1` | `summary` and `curve`. For group ID `c0`, `scalars.c0.median` is null if survival never reaches 0.5. When estimable, `scalars.logRank.pValue` and `scalars.breslow.pValue` compare the included groups. |
+| `partsOfWhole.shares` | `partsOfWhole.v1` | `summary` with `scalars.total`, `scalars.parts` and `scalars.omitted`. Omitted counts refer to populated rows in the snapshot. |
+
+The two labeled layouts reuse the Grouped field order with exactly one value per group. After `rowId` come `rowLabel` and the pairs `g{i}_r0`, `g{i}_r0_excluded`. Excluded or missing counts invalidate the contingency matrix. Both row and column margins must be positive. Empty and excluded amounts are omitted from shares. A zero total is invalid.
+
+Survival uses `x` (Float64 elapsed time), `xExcluded` and the pairs `y{i}_r0`, `y{i}_r0_excluded`. Excluding X removes the entire time row from every sample. Missing status cells are absent observations. Each present, included status needs a time. Observations censored at an event time remain in that time's risk set. The life table reports survival after the events at each time.
+
+The [reference tests](../../sidecar/python/tests/test_phase4.py) cover published examples, blank and excluded cells, zero denominators, ties, singular comparisons and long result attachments. The [live transport test](../../crates/compute/tests/worker_roundtrip.rs) verifies all three roles, atomic paste failure, cache restoration and invalidation on edit.
 
 ## Scientific acceptance
 
