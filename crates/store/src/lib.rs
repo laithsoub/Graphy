@@ -75,6 +75,140 @@ impl Block {
         }
     }
 }
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// Run-length encoded immutable row identifiers (`r1`, `r2`, ...), keeping O(1) memory even
+/// for 16,777,216-row sparse tables while preserving stable row identity across extensions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowRun {
+    pub start_id: u64,
+    pub len: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowIndex {
+    pub runs: Vec<RowRun>,
+    pub next_id: u64,
+}
+
+impl Default for RowIndex {
+    fn default() -> Self {
+        Self {
+            runs: Vec::new(),
+            next_id: 1,
+        }
+    }
+}
+
+impl RowIndex {
+    pub fn new(row_count: usize) -> Self {
+        if row_count == 0 {
+            return Self::default();
+        }
+        Self {
+            runs: vec![RowRun {
+                start_id: 1,
+                len: row_count,
+            }],
+            next_id: row_count as u64 + 1,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.runs.iter().map(|r| r.len).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn is_default_contiguous(&self) -> bool {
+        match self.runs.as_slice() {
+            [] => self.next_id == 1,
+            [run] => run.start_id == 1 && self.next_id == run.len as u64 + 1,
+            _ => false,
+        }
+    }
+
+    pub fn extend_to(&mut self, new_row_count: usize) {
+        let current = self.len();
+        if new_row_count <= current {
+            return;
+        }
+        let delta = new_row_count - current;
+        let start = self.next_id;
+        self.next_id += delta as u64;
+        if let Some(last) = self.runs.last_mut() {
+            if last.start_id + last.len as u64 == start {
+                last.len += delta;
+                return;
+            }
+        }
+        self.runs.push(RowRun {
+            start_id: start,
+            len: delta,
+        });
+    }
+
+    pub fn id_number(&self, row: usize) -> Option<u64> {
+        let mut offset = 0usize;
+        for run in &self.runs {
+            if row < offset + run.len {
+                return Some(run.start_id + (row - offset) as u64);
+            }
+            offset += run.len;
+        }
+        None
+    }
+
+    pub fn row_id(&self, row: usize) -> Option<String> {
+        self.id_number(row).map(|id| format!("r{id}"))
+    }
+
+    pub fn validate(&self, expected_rows: usize) -> Result<(), String> {
+        let mut total = 0usize;
+        let mut seen_ranges: Vec<(u64, u64)> = Vec::with_capacity(self.runs.len());
+        for run in &self.runs {
+            if run.start_id == 0 || run.len == 0 {
+                return Err("Invalid row ID run.".into());
+            }
+            let end = run
+                .start_id
+                .checked_add(run.len as u64)
+                .ok_or("Row ID overflow.")?;
+            if end > self.next_id {
+                return Err("Row ID exceeds next_id.".into());
+            }
+            seen_ranges.push((run.start_id, end));
+            total = total.checked_add(run.len).ok_or("Row count overflow.")?;
+        }
+        if total != expected_rows {
+            return Err("Row index length does not match rowCount.".into());
+        }
+        seen_ranges.sort_unstable();
+        for pair in seen_ranges.windows(2) {
+            if pair[0].1 > pair[1].0 {
+                return Err("Duplicate row ID in row index.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Block {
+    fn byte_size(&self) -> usize {
+        let val_bytes = match &self.values {
+            Values::Numbers(a) => a.get_array_memory_size(),
+            Values::Text(a) => a.get_array_memory_size(),
+            Values::Dates(a) => a.get_array_memory_size(),
+        };
+        val_bytes + self.excluded.get_array_memory_size()
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Store {
     blocks: BTreeMap<(usize, usize), Arc<Block>>,
@@ -94,6 +228,25 @@ impl Store {
                 Some((k * SIZE + i, c, cell))
             })
         })
+    }
+    /// Returns sorted distinct row indices that have at least one non-empty cell across any column.
+    pub fn populated_rows(&self) -> Vec<usize> {
+        let mut rows = BTreeSet::new();
+        for (&(_, k), block) in &self.blocks {
+            for i in 0..SIZE {
+                if block.read(i).value.is_some() {
+                    rows.insert(k * SIZE + i);
+                }
+            }
+        }
+        rows.into_iter().collect()
+    }
+    /// Returns `(Arc pointer address, estimated bytes)` for every retained block so history
+    /// retention can deduplicate shared immutable Arrow buffers accurately.
+    pub fn block_usage(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.blocks
+            .values()
+            .map(|b| (Arc::as_ptr(b) as usize, b.byte_size()))
     }
     pub fn patch(&mut self, mut patch: Patch) {
         for (key, (kind, changes)) in std::mem::take(&mut patch.0) {
@@ -123,6 +276,18 @@ impl Patch {
             .1
             .push((r % SIZE, cell))
     }
+}
+
+#[test]
+fn row_index_scales_and_validates() {
+    let mut idx = RowIndex::new(16_777_216);
+    assert_eq!(idx.runs.len(), 1);
+    assert_eq!(idx.row_id(0).as_deref(), Some("r1"));
+    assert_eq!(idx.row_id(16_777_215).as_deref(), Some("r16777216"));
+    assert!(idx.validate(16_777_216).is_ok());
+    idx.extend_to(16_777_220);
+    assert_eq!(idx.runs.len(), 1);
+    assert_eq!(idx.row_id(16_777_219).as_deref(), Some("r16777220"));
 }
 
 #[test]

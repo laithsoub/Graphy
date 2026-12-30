@@ -22,7 +22,7 @@ import {
   bands,
   letters,
   type Cell,
-  type DAGNode,
+  type DataNode,
   type Point,
   type Rect,
   type Session,
@@ -46,7 +46,7 @@ function bounds(a: Point, b: Point): Rect {
   };
 }
 type Props = {
-  node: DAGNode;
+  node: DataNode;
   session: Session;
   change: (input: Record<string, unknown>) => Promise<boolean>;
   notify: (msg: string) => void;

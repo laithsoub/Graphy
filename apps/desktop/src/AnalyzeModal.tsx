@@ -1,0 +1,725 @@
+import { useState, type FormEvent } from "react";
+import { Calculator, Check, X } from "lucide-react";
+import {
+  ANALYSIS_CATALOG,
+  type AnalysisDefinition,
+  type DataNode,
+} from "./model";
+
+type Props = {
+  source: DataNode;
+  editing?: { analysisId: string; title: string; definition: AnalysisDefinition };
+  onClose: () => void;
+  onSubmit: (cmd: Record<string, unknown>) => Promise<boolean>;
+};
+
+export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
+  const schema = source.payload.table.schema;
+  const available = ANALYSIS_CATALOG.filter((a) => a.schema === schema.kind);
+  const initialOp = editing?.definition.operation ?? available[0]?.operation ?? "";
+  const [operation, setOperation] = useState(initialOp);
+  const spec = available.find((a) => a.operation === operation) ?? available[0];
+  const initOpts =
+    editing && editing.definition.operation === operation
+      ? editing.definition.options
+      : spec?.defaultOptions ?? {};
+
+  const [title, setTitle] = useState(
+    editing?.title ?? `${spec?.title ?? "Analysis"} of ${source.title}`,
+  );
+  const [confidence, setConfidence] = useState(
+    String(initOpts.confidenceLevel ?? 0.95),
+  );
+  const [alpha, setAlpha] = useState(String(initOpts.alpha ?? 0.05));
+
+  // Column t-test options
+  const colList = schema.kind === "column" ? schema.columns : [];
+  const initCols = Array.isArray(initOpts.columns)
+    ? (initOpts.columns as string[])
+    : [];
+  const [testType, setTestType] = useState(String(initOpts.testType ?? "unpaired"));
+  const [tail, setTail] = useState(String(initOpts.tail ?? "twoSided"));
+  const [colA, setColA] = useState(initCols[0] ?? colList[0]?.id ?? "");
+  const [colB, setColB] = useState(
+    initCols[1] ?? colList[1]?.id ?? colList[0]?.id ?? "",
+  );
+  const [mu0, setMu0] = useState(String(initOpts.hypotheticalMean ?? 0));
+
+  // One-way / two-way ANOVA options
+  const [anovaModel, setAnovaModel] = useState(
+    String(initOpts.model ?? "ordinary"),
+  );
+  const [mcMethod, setMcMethod] = useState(
+    String(initOpts.multipleComparisons ?? "tukey"),
+  );
+  const [controlCol, setControlCol] = useState(
+    String(initOpts.controlColumn ?? colList[0]?.id ?? ""),
+  );
+  const [repeatedFactor, setRepeatedFactor] = useState(
+    String(initOpts.repeatedFactor ?? "rows"),
+  );
+  const [compareFamily, setCompareFamily] = useState(
+    String(initOpts.compareFamily ?? "withinRows"),
+  );
+
+  // Normality / ROUT options
+  const [testLognormal, setTestLognormal] = useState(
+    Boolean(initOpts.testLognormal ?? true),
+  );
+  const [routMethod, setRoutMethod] = useState(String(initOpts.method ?? "rout"));
+  const [qPercent, setQPercent] = useState(String(initOpts.qPercent ?? 1.0));
+
+  // XY linear / nonlinear / compare options
+  const [replicatesMode, setReplicatesMode] = useState(
+    String(initOpts.replicatesMode ?? "individual"),
+  );
+  const [forceOrigin, setForceOrigin] = useState(
+    Boolean(initOpts.forceOrigin ?? false),
+  );
+  const [nlModel, setNlModel] = useState(String(initOpts.model ?? "fourPL"));
+  const [xScale, setXScale] = useState(String(initOpts.xScale ?? "linear"));
+  const [weighting, setWeighting] = useState(String(initOpts.weighting ?? "none"));
+  const [customEq, setCustomEq] = useState(
+    String(initOpts.equation ?? "b1 * (1 - exp(-b2 * X))"),
+  );
+  const [customParams, setCustomParams] = useState(
+    Array.isArray(initOpts.parameters)
+      ? (initOpts.parameters as { name?: string }[])
+          .map((p) => (typeof p === "string" ? p : p.name ?? ""))
+          .filter(Boolean)
+          .join(", ")
+      : "b1, b2",
+  );
+  const [compareMode, setCompareMode] = useState(
+    String(initOpts.mode ?? "twoModels"),
+  );
+  const [compareModelA, setCompareModelA] = useState("fourPL_hill1");
+  const [compareModelB, setCompareModelB] = useState("fourPL");
+  const [sharedParam, setSharedParam] = useState("EC50");
+
+  function pickOperation(op: string) {
+    setOperation(op);
+    const next = available.find((a) => a.operation === op);
+    if (next && !editing) {
+      setTitle(`${next.title} of ${source.title}`);
+    }
+    if (op === "column.one_way_anova" || op === "grouped.two_way_anova") {
+      setAnovaModel("ordinary");
+      setMcMethod("tukey");
+    }
+    if (op === "xy.nonlinear_regression") {
+      setNlModel("fourPL");
+    }
+  }
+
+  function buildOptions(): Record<string, unknown> {
+    const conf = Number(confidence) || 0.95;
+    const alp = Number(alpha) || 0.05;
+    switch (operation) {
+      case "column.describe":
+        return { confidenceLevel: conf, quartileMethod: "weibull" };
+      case "column.ttest":
+        return {
+          testType,
+          tail,
+          confidenceLevel: conf,
+          ...(testType === "oneSample"
+            ? { hypotheticalMean: Number(mu0) || 0 }
+            : { columns: [colA, colB] }),
+        };
+      case "column.one_way_anova":
+        return {
+          model: anovaModel,
+          multipleComparisons: mcMethod,
+          confidenceLevel: conf,
+          ...(mcMethod === "dunnett" ? { controlColumn: controlCol } : {}),
+        };
+      case "column.normality":
+        return { alpha: alp, testLognormal };
+      case "column.rout":
+        return {
+          method: routMethod,
+          qPercent: Number(qPercent) || 1.0,
+          alpha: alp,
+        };
+      case "grouped.two_way_anova":
+        return {
+          model: anovaModel,
+          repeatedFactor,
+          multipleComparisons: mcMethod,
+          compareFamily,
+          confidenceLevel: conf,
+        };
+      case "xy.linear_regression":
+        return { replicatesMode, forceOrigin, confidenceLevel: conf };
+      case "xy.nonlinear_regression":
+        if (nlModel === "custom") {
+          const params = customParams
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((name) => ({ name, initial: 1.0 }));
+          return {
+            model: "custom",
+            equation: customEq,
+            parameters: params,
+            replicatesMode,
+            weighting,
+            confidenceLevel: conf,
+          };
+        }
+        return {
+          model: nlModel,
+          xScale,
+          replicatesMode,
+          weighting,
+          confidenceLevel: conf,
+        };
+      case "xy.compare_models": {
+        if (compareMode === "sharedVsIndividual") {
+          return {
+            mode: "sharedVsIndividual",
+            alpha: alp,
+            replicatesMode,
+            modelOptions: { model: nlModel, xScale },
+            sharedParameters: [sharedParam],
+          };
+        }
+        const preset = (key: string): Record<string, unknown> => {
+          if (key === "fourPL_hill1") {
+            return {
+              model: "fourPL",
+              xScale,
+              constraints: { HillSlope: { fixed: 1.0 } },
+            };
+          }
+          if (key === "fivePL") return { model: "fivePL", xScale };
+          if (key === "michaelisMenten") return { model: "michaelisMenten" };
+          return { model: "fourPL", xScale };
+        };
+        return {
+          mode: "twoModels",
+          alpha: alp,
+          replicatesMode,
+          modelA: preset(compareModelA),
+          modelB: preset(compareModelB),
+        };
+      }
+      default:
+        return {};
+    }
+  }
+
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const options = buildOptions();
+    const cmd = editing
+      ? { op: "updateAnalysis", id: editing.analysisId, title, options }
+      : {
+          op: "createAnalysis",
+          source: source.id,
+          operation,
+          operationVersion: spec?.version ?? 1,
+          title,
+          options,
+        };
+    if (await onSubmit(cmd)) onClose();
+  }
+
+  return (
+    <div
+      className="shade"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <form
+        className="analyzeForm"
+        role="dialog"
+        aria-modal="true"
+        aria-label={editing ? "Configure analysis" : "Analyze data table"}
+        onSubmit={handleSubmit}
+      >
+        <div className="flex items-center">
+          <h2 className="flex items-center gap-2">
+            <Calculator />
+            {editing ? "Configure analysis" : `Analyze “${source.title}”`}
+          </h2>
+          <button
+            className="ml-auto"
+            type="button"
+            aria-label="Close"
+            onClick={onClose}
+          >
+            <X />
+          </button>
+        </div>
+
+        {!editing && (
+          <div className="opList">
+            {available.map((item) => (
+              <button
+                key={item.operation}
+                type="button"
+                className="opItem"
+                aria-pressed={operation === item.operation}
+                onClick={() => pickOperation(item.operation)}
+              >
+                <div className="opHead">
+                  <strong>{item.title}</strong>
+                  {operation === item.operation && <Check />}
+                </div>
+                <span>{item.summary}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <label>
+          Result name
+          <input
+            required
+            maxLength={120}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+        </label>
+
+        {operation === "column.describe" && (
+          <label>
+            Confidence level
+            <select
+              value={confidence}
+              onChange={(e) => setConfidence(e.target.value)}
+            >
+              <option value="0.9">90%</option>
+              <option value="0.95">95%</option>
+              <option value="0.99">99%</option>
+            </select>
+          </label>
+        )}
+
+        {operation === "column.ttest" && (
+          <>
+            <div className="flex gap-3">
+              <label>
+                Test
+                <select
+                  value={testType}
+                  onChange={(e) => setTestType(e.target.value)}
+                >
+                  <option value="unpaired">Unpaired Student's t test</option>
+                  <option value="welch">Unpaired Welch's t test</option>
+                  <option value="paired">Paired t test (by Row ID)</option>
+                  <option value="oneSample">One-sample t test</option>
+                  <option value="mannWhitney">Mann–Whitney U test</option>
+                  <option value="wilcoxon">Wilcoxon matched-pairs</option>
+                </select>
+              </label>
+              <label>
+                Tail
+                <select value={tail} onChange={(e) => setTail(e.target.value)}>
+                  <option value="twoSided">Two-tailed</option>
+                  <option value="greater">One-tailed (B &gt; A)</option>
+                  <option value="less">One-tailed (B &lt; A)</option>
+                </select>
+              </label>
+            </div>
+            {testType === "oneSample" ? (
+              <label>
+                Hypothetical mean (μ₀)
+                <input
+                  type="number"
+                  step="any"
+                  value={mu0}
+                  onChange={(e) => setMu0(e.target.value)}
+                />
+              </label>
+            ) : (
+              <div className="flex gap-3">
+                <label>
+                  Column A
+                  <select
+                    value={colA}
+                    onChange={(e) => setColA(e.target.value)}
+                  >
+                    {colList.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Column B
+                  <select
+                    value={colB}
+                    onChange={(e) => setColB(e.target.value)}
+                  >
+                    {colList.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
+          </>
+        )}
+
+        {operation === "column.one_way_anova" && (
+          <>
+            <div className="flex gap-3">
+              <label>
+                Model
+                <select
+                  value={anovaModel}
+                  onChange={(e) => setAnovaModel(e.target.value)}
+                >
+                  <option value="ordinary">Ordinary one-way ANOVA</option>
+                  <option value="welch">Welch's ANOVA</option>
+                  <option value="brownForsythe">Brown–Forsythe ANOVA</option>
+                  <option value="repeatedMeasures">
+                    Repeated measures (Geisser–Greenhouse)
+                  </option>
+                  <option value="kruskalWallis">
+                    Kruskal–Wallis (nonparametric)
+                  </option>
+                </select>
+              </label>
+              <label>
+                Multiple comparisons
+                <select
+                  value={mcMethod}
+                  onChange={(e) => setMcMethod(e.target.value)}
+                >
+                  <option value="tukey">Tukey HSD</option>
+                  <option value="dunnett">Dunnett (vs. control)</option>
+                  <option value="sidak">Šídák</option>
+                  <option value="bonferroni">Bonferroni</option>
+                  <option value="holmSidak">Holm–Šídák</option>
+                  <option value="bh">Benjamini–Hochberg FDR</option>
+                  <option value="gamesHowell">Games–Howell</option>
+                  <option value="dunn">Dunn's test</option>
+                  <option value="none">None</option>
+                </select>
+              </label>
+            </div>
+            {mcMethod === "dunnett" && (
+              <label>
+                Control column
+                <select
+                  value={controlCol}
+                  onChange={(e) => setControlCol(e.target.value)}
+                >
+                  {colList.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </>
+        )}
+
+        {operation === "column.normality" && (
+          <div className="flex items-center gap-4">
+            <label>
+              Significance α
+              <input
+                type="number"
+                step="0.01"
+                min="0.001"
+                max="0.2"
+                value={alpha}
+                onChange={(e) => setAlpha(e.target.value)}
+              />
+            </label>
+            <label className="checkRow">
+              <input
+                type="checkbox"
+                checked={testLognormal}
+                onChange={(e) => setTestLognormal(e.target.checked)}
+              />
+              Also test lognormality &amp; AICc
+            </label>
+          </div>
+        )}
+
+        {operation === "column.rout" && (
+          <div className="flex gap-3">
+            <label>
+              Method
+              <select
+                value={routMethod}
+                onChange={(e) => setRoutMethod(e.target.value)}
+              >
+                <option value="rout">ROUT (Motulsky &amp; Brown)</option>
+                <option value="grubbs">Grubbs' test (single outlier)</option>
+              </select>
+            </label>
+            {routMethod === "rout" ? (
+              <label>
+                Q (FDR %)
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0.01"
+                  max="10"
+                  value={qPercent}
+                  onChange={(e) => setQPercent(e.target.value)}
+                />
+              </label>
+            ) : (
+              <label>
+                Alpha
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.001"
+                  max="0.2"
+                  value={alpha}
+                  onChange={(e) => setAlpha(e.target.value)}
+                />
+              </label>
+            )}
+          </div>
+        )}
+
+        {operation === "grouped.two_way_anova" && (
+          <>
+            <div className="flex gap-3">
+              <label>
+                Model
+                <select
+                  value={anovaModel}
+                  onChange={(e) => setAnovaModel(e.target.value)}
+                >
+                  <option value="ordinary">
+                    Ordinary two-way ANOVA (Type III)
+                  </option>
+                  <option value="reml">Mixed-effects model (REML)</option>
+                </select>
+              </label>
+              {anovaModel === "reml" && (
+                <label>
+                  Repeated factor
+                  <select
+                    value={repeatedFactor}
+                    onChange={(e) => setRepeatedFactor(e.target.value)}
+                  >
+                    <option value="rows">Rows (time / dose)</option>
+                    <option value="columns">Columns (groups)</option>
+                    <option value="both">Both factors</option>
+                  </select>
+                </label>
+              )}
+            </div>
+            <div className="flex gap-3">
+              <label>
+                Multiple comparisons
+                <select
+                  value={mcMethod}
+                  onChange={(e) => setMcMethod(e.target.value)}
+                >
+                  <option value="tukey">Tukey</option>
+                  <option value="sidak">Šídák</option>
+                  <option value="bonferroni">Bonferroni</option>
+                  <option value="holmSidak">Holm–Šídák</option>
+                  <option value="bh">Benjamini–Hochberg FDR</option>
+                  <option value="none">None</option>
+                </select>
+              </label>
+              <label>
+                Comparison family
+                <select
+                  value={compareFamily}
+                  onChange={(e) => setCompareFamily(e.target.value)}
+                >
+                  <option value="withinRows">Columns within each row</option>
+                  <option value="withinColumns">Rows within each column</option>
+                  <option value="allCells">All cell means</option>
+                </select>
+              </label>
+            </div>
+          </>
+        )}
+
+        {operation === "xy.linear_regression" && (
+          <div className="flex items-center gap-4">
+            <label>
+              Replicates
+              <select
+                value={replicatesMode}
+                onChange={(e) => setReplicatesMode(e.target.value)}
+              >
+                <option value="individual">Fit each replicate point</option>
+                <option value="means">Fit replicate means</option>
+              </select>
+            </label>
+            <label className="checkRow">
+              <input
+                type="checkbox"
+                checked={forceOrigin}
+                onChange={(e) => setForceOrigin(e.target.checked)}
+              />
+              Force through origin (0, 0)
+            </label>
+          </div>
+        )}
+
+        {operation === "xy.nonlinear_regression" && (
+          <>
+            <div className="flex gap-3">
+              <label>
+                Equation
+                <select
+                  value={nlModel}
+                  onChange={(e) => setNlModel(e.target.value)}
+                >
+                  <option value="fourPL">4PL sigmoidal dose–response</option>
+                  <option value="fivePL">5PL asymmetric sigmoidal</option>
+                  <option value="michaelisMenten">
+                    Michaelis–Menten enzyme kinetics
+                  </option>
+                  <option value="custom">Restricted custom equation</option>
+                </select>
+              </label>
+              {(nlModel === "fourPL" || nlModel === "fivePL") && (
+                <label>
+                  X axis scale
+                  <select
+                    value={xScale}
+                    onChange={(e) => setXScale(e.target.value)}
+                  >
+                    <option value="linear">Linear X (concentration)</option>
+                    <option value="log">Log10 X</option>
+                  </select>
+                </label>
+              )}
+              <label>
+                Weighting
+                <select
+                  value={weighting}
+                  onChange={(e) => setWeighting(e.target.value)}
+                >
+                  <option value="none">No weighting</option>
+                  <option value="1/Y">1 / Y</option>
+                  <option value="1/Y^2">1 / Y²</option>
+                </select>
+              </label>
+            </div>
+            {nlModel === "custom" && (
+              <>
+                <label>
+                  Formula Y(X)
+                  <input
+                    required
+                    value={customEq}
+                    onChange={(e) => setCustomEq(e.target.value)}
+                    placeholder="e.g. b1 * (1 - exp(-b2 * X))"
+                  />
+                </label>
+                <label>
+                  Parameters (comma-separated)
+                  <input
+                    required
+                    value={customParams}
+                    onChange={(e) => setCustomParams(e.target.value)}
+                    placeholder="b1, b2"
+                  />
+                </label>
+              </>
+            )}
+          </>
+        )}
+
+        {operation === "xy.compare_models" && (
+          <>
+            <div className="flex gap-3">
+              <label>
+                Comparison mode
+                <select
+                  value={compareMode}
+                  onChange={(e) => setCompareMode(e.target.value)}
+                >
+                  <option value="twoModels">Compare two equations</option>
+                  <option value="sharedVsIndividual">
+                    Shared parameter vs. individual curves
+                  </option>
+                </select>
+              </label>
+              <label>
+                X scale
+                <select
+                  value={xScale}
+                  onChange={(e) => setXScale(e.target.value)}
+                >
+                  <option value="linear">Linear X</option>
+                  <option value="log">Log10 X</option>
+                </select>
+              </label>
+            </div>
+            {compareMode === "twoModels" ? (
+              <div className="flex gap-3">
+                <label>
+                  Model A (Null / Simpler)
+                  <select
+                    value={compareModelA}
+                    onChange={(e) => setCompareModelA(e.target.value)}
+                  >
+                    <option value="fourPL_hill1">4PL (HillSlope = 1)</option>
+                    <option value="fourPL">4PL (free HillSlope)</option>
+                    <option value="michaelisMenten">Michaelis–Menten</option>
+                  </select>
+                </label>
+                <label>
+                  Model B (Alternative)
+                  <select
+                    value={compareModelB}
+                    onChange={(e) => setCompareModelB(e.target.value)}
+                  >
+                    <option value="fourPL">4PL (free HillSlope)</option>
+                    <option value="fivePL">5PL asymmetric</option>
+                  </select>
+                </label>
+              </div>
+            ) : (
+              <div className="flex gap-3">
+                <label>
+                  Base equation
+                  <select
+                    value={nlModel}
+                    onChange={(e) => setNlModel(e.target.value)}
+                  >
+                    <option value="fourPL">4PL</option>
+                    <option value="michaelisMenten">Michaelis–Menten</option>
+                  </select>
+                </label>
+                <label>
+                  Shared parameter
+                  <input
+                    value={sharedParam}
+                    onChange={(e) => setSharedParam(e.target.value)}
+                    placeholder="EC50 or Km"
+                  />
+                </label>
+              </div>
+            )}
+          </>
+        )}
+
+        <div className="actions flex justify-end gap-2">
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="primary">
+            {editing ? "Save & recompute" : "Run analysis"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

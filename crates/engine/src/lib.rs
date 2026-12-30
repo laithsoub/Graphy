@@ -2,11 +2,12 @@
 pub mod scheduler;
 use chrono::NaiveDate;
 use document::*;
-use scheduler::Scheduler;
+use scheduler::{Scheduler, Status, Ticket};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
-use store::{Cell, Patch, Store, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
+use store::{Cell, Patch, RowIndex, Store, Value};
 #[cfg(test)]
 mod tests;
 #[cfg(target_arch = "wasm32")]
@@ -14,16 +15,50 @@ mod wasm;
 
 const MAX_CELLS: usize = 1_048_576;
 const HISTORY: usize = 80;
+const HISTORY_MAX_BYTES: usize = 64 * 1024 * 1024;
+const CURRENT_FILE_VERSION: u32 = 2;
+
+static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
+static JOB_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn next_session_token() -> String {
+    let n = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+    format!("sess-{n}")
+}
+
+fn next_job_id() -> String {
+    let n = JOB_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+    format!("job-{n}")
+}
+
+fn default_file_version() -> u32 {
+    1
+}
+
 #[derive(Clone)]
 struct Snapshot {
     doc: ProjectDocument,
     stores: BTreeMap<String, Store>,
+    row_indices: BTreeMap<String, RowIndex>,
+    definitions: BTreeMap<String, AnalysisDefinition>,
+    caches: BTreeMap<String, AnalysisCache>,
 }
+
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct File {
+    #[serde(default = "default_file_version")]
+    file_version: u32,
     document: ProjectDocument,
     cells: BTreeMap<String, Vec<(usize, usize, String, bool)>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    row_indices: BTreeMap<String, RowIndex>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    definitions: BTreeMap<String, AnalysisDefinition>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    caches: BTreeMap<String, AnalysisCache>,
 }
+
 #[derive(Deserialize)]
 struct Rect {
     r: usize,
@@ -45,6 +80,7 @@ impl Rect {
         }
     }
 }
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
@@ -57,6 +93,28 @@ enum Command {
         schema: TableSchema,
         rows: usize,
     },
+    #[serde(rename_all = "camelCase")]
+    CreateAnalysis {
+        title: Option<String>,
+        source: String,
+        operation: String,
+        #[serde(default = "default_op_version")]
+        operation_version: u32,
+        #[serde(default)]
+        options: Json,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateAnalysis {
+        id: String,
+        title: Option<String>,
+        options: Option<Json>,
+    },
+    RerunAnalysis {
+        id: String,
+    },
+    GetResult {
+        id: String,
+    },
     Rename {
         id: String,
         title: String,
@@ -67,6 +125,8 @@ enum Command {
     },
     Delete {
         id: String,
+        #[serde(default)]
+        cascade: bool,
     },
     Extend {
         id: String,
@@ -107,7 +167,43 @@ enum Command {
         text: String,
     },
 }
+
+fn default_op_version() -> u32 {
+    1
+}
+
+/// Immutable identity receipt recorded before releasing the session lock for compute.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobReceipt {
+    pub session_token: String,
+    pub job_id: String,
+    pub node_id: String,
+    pub generation: u64,
+    pub input_versions: BTreeMap<String, String>,
+    pub config_version: u64,
+}
+
+/// Cheaply cloned immutable snapshot of a DataTable input passed to the background worker.
+#[derive(Clone)]
+pub struct PreparedTableInput {
+    pub slot: String,
+    pub source_id: String,
+    pub source_version: String,
+    pub table: DataTable,
+    pub store: Store,
+    pub row_index: RowIndex,
+}
+
+/// Self-contained background compute job snapshot; requires no session lock while running.
+#[derive(Clone)]
+pub struct DispatchedJob {
+    pub receipt: JobReceipt,
+    pub definition: AnalysisDefinition,
+    pub inputs: Vec<PreparedTableInput>,
+}
+
 pub struct Session {
+    session_token: String,
     active: Snapshot,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -115,7 +211,12 @@ pub struct Session {
     sequence: u64,
     scheduler: Scheduler,
     affected: Vec<String>,
+    node_revisions: BTreeMap<String, u64>,
+    node_errors: BTreeMap<String, AnalysisError>,
+    node_progress: BTreeMap<String, f64>,
+    active_jobs: BTreeMap<String, JobReceipt>,
 }
+
 fn name(s: String) -> Fallible<String> {
     let s = s.trim();
     if s.is_empty() || s.len() > 256 || s.chars().any(char::is_control) {
@@ -123,9 +224,11 @@ fn name(s: String) -> Fallible<String> {
     }
     Ok(s.to_owned())
 }
+
 fn epoch() -> NaiveDate {
     NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()
 }
+
 fn read_value(s: &str, field: Field) -> Fallible<Option<Value>> {
     let s = s.trim();
     if s.is_empty() {
@@ -151,6 +254,7 @@ fn read_value(s: &str, field: Field) -> Fallible<Option<Value>> {
         ),
     }))
 }
+
 fn display(cell: &Cell) -> String {
     match &cell.value {
         Some(Value::Number(n)) => n.to_string(),
@@ -159,6 +263,7 @@ fn display(cell: &Cell) -> String {
         None => String::new(),
     }
 }
+
 fn empty(title: String) -> Snapshot {
     Snapshot {
         doc: ProjectDocument {
@@ -169,8 +274,22 @@ fn empty(title: String) -> Snapshot {
             nodes: vec![],
         },
         stores: BTreeMap::new(),
+        row_indices: BTreeMap::new(),
+        definitions: BTreeMap::new(),
+        caches: BTreeMap::new(),
     }
 }
+
+fn status_str(status: Status) -> &'static str {
+    match status {
+        Status::Clean => "clean",
+        Status::Dirty => "dirty",
+        Status::Running => "running",
+        Status::Failed => "failed",
+        Status::Blocked => "blocked",
+    }
+}
+
 impl Snapshot {
     fn table(&self, id: &str) -> Fallible<&DataTable> {
         self.doc
@@ -190,6 +309,10 @@ impl Snapshot {
         }) = self.doc.nodes.iter_mut().find(|n| n.id == id)
         {
             table.row_count = rows;
+            self.row_indices
+                .entry(id.to_owned())
+                .or_insert_with(|| RowIndex::new(rows))
+                .extend_to(rows);
             Ok(())
         } else {
             Err("Unknown table".into())
@@ -249,7 +372,14 @@ impl Snapshot {
         Ok(())
     }
     fn file(&self) -> Fallible<String> {
+        let non_default_rows: BTreeMap<String, RowIndex> = self
+            .row_indices
+            .iter()
+            .filter(|(_, idx)| !idx.is_default_contiguous())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         serde_json::to_string(&File {
+            file_version: CURRENT_FILE_VERSION,
             document: self.doc.clone(),
             cells: self
                 .stores
@@ -263,54 +393,194 @@ impl Snapshot {
                     )
                 })
                 .collect(),
+            row_indices: non_default_rows,
+            definitions: self.definitions.clone(),
+            caches: self.caches.clone(),
         })
         .map_err(|e| e.to_string())
     }
     fn open(text: &str) -> Fallible<Self> {
         let File {
+            file_version,
             document: doc,
             mut cells,
+            mut row_indices,
+            definitions,
+            caches,
         } = serde_json::from_str(text).map_err(|_| "Invalid Graphy project file.")?;
-        if doc.format_version != 1 {
+        if !(1..=CURRENT_FILE_VERSION).contains(&file_version) || doc.format_version != 1 {
             return Err("Unsupported project version.".into());
         }
         Dag::compile(&doc.nodes)?;
         let mut stores = BTreeMap::new();
+        let mut resolved_row_indices = BTreeMap::new();
+        let mut data_schemas: BTreeMap<String, SchemaKind> = BTreeMap::new();
+        let mut analysis_defs_by_node: BTreeMap<String, &AnalysisDefinition> = BTreeMap::new();
+
         for n in &doc.nodes {
-            let t = n.table()?;
-            t.schema.validate()?;
-            if t.storage_id != n.id
-                || !n.inputs.is_empty()
-                || !(1..=MAX_ROWS).contains(&t.row_count)
-            {
-                return Err("Invalid raw table.".into());
-            }
-            let mut store = Store::default();
-            let mut patch = Patch::default();
-            let mut seen = BTreeSet::new();
-            for (r, c, s, excluded) in cells.remove(&n.id).ok_or("Missing table data")? {
-                if r >= t.row_count || c >= t.schema.width() || !seen.insert((r, c)) {
-                    return Err("Invalid stored coordinate.".into());
+            match &n.payload {
+                Payload::Data { table: t } => {
+                    t.schema.validate()?;
+                    if t.storage_id != n.id
+                        || !n.inputs.is_empty()
+                        || !(1..=MAX_ROWS).contains(&t.row_count)
+                    {
+                        return Err("Invalid raw table.".into());
+                    }
+                    let row_idx = match row_indices.remove(&n.id) {
+                        Some(idx) => {
+                            idx.validate(t.row_count)?;
+                            idx
+                        }
+                        None => RowIndex::new(t.row_count),
+                    };
+                    let mut store = Store::default();
+                    let mut patch = Patch::default();
+                    let mut seen = BTreeSet::new();
+                    for (r, c, s, excluded) in cells.remove(&n.id).ok_or("Missing table data")? {
+                        if r >= t.row_count || c >= t.schema.width() || !seen.insert((r, c)) {
+                            return Err("Invalid stored coordinate.".into());
+                        }
+                        let field = t.schema.field(c);
+                        let value = read_value(&s, field)?;
+                        if value.is_none() || (field == Field::Label && excluded) {
+                            return Err("Invalid stored value.".into());
+                        }
+                        patch.put(r, c, field, Cell { value, excluded })
+                    }
+                    store.patch(patch);
+                    stores.insert(n.id.clone(), store);
+                    resolved_row_indices.insert(n.id.clone(), row_idx);
+                    data_schemas.insert(n.id.clone(), t.schema.kind());
                 }
-                let field = t.schema.field(c);
-                let value = read_value(&s, field)?;
-                if value.is_none() || (field == Field::Label && excluded) {
-                    return Err("Invalid stored value.".into());
+                Payload::Analysis { definition } => {
+                    if file_version < 2 {
+                        return Err("Legacy project v1 files support raw data tables only.".into());
+                    }
+                    let def = definitions
+                        .get(definition)
+                        .ok_or_else(|| format!("Missing analysis definition '{definition}'."))?;
+                    if def.id != *definition {
+                        return Err("Mismatched analysis definition ID.".into());
+                    }
+                    validate_json_finite(&def.options)?;
+                    let spec = lookup_operation(&def.operation, def.operation_version)?;
+                    let input = n
+                        .inputs
+                        .iter()
+                        .find(|i| i.slot == spec.input_slot)
+                        .ok_or_else(|| {
+                            format!(
+                                "Analysis '{}' missing required input slot '{}'.",
+                                n.id, spec.input_slot
+                            )
+                        })?;
+                    let src_kind = data_schemas
+                        .get(&input.source)
+                        .copied()
+                        .or_else(|| {
+                            doc.nodes.iter().find_map(|cand| {
+                                if cand.id == input.source {
+                                    if let Payload::Data { table } = &cand.payload {
+                                        return Some(table.schema.kind());
+                                    }
+                                }
+                                None
+                            })
+                        })
+                        .ok_or_else(|| {
+                            format!("Analysis '{}' input '{}' is not a Data table.", n.id, input.source)
+                        })?;
+                    if src_kind != spec.schema {
+                        return Err(format!(
+                            "Analysis '{}' requires a {:?} table.",
+                            def.operation, spec.schema
+                        ));
+                    }
+                    analysis_defs_by_node.insert(n.id.clone(), def);
                 }
-                patch.put(r, c, field, Cell { value, excluded })
+                Payload::Result { .. } => {
+                    if file_version < 2 {
+                        return Err("Legacy project v1 files support raw data tables only.".into());
+                    }
+                }
+                Payload::Info { .. } | Payload::Graph { .. } | Payload::Layout { .. } => {
+                    if file_version < 2 {
+                        return Err("Legacy project v1 files support raw data tables only.".into());
+                    }
+                }
             }
-            store.patch(patch);
-            stores.insert(n.id.clone(), store);
         }
+
+        // Validate every Result node points to an Analysis parent whose definition contains that tab.
+        for n in &doc.nodes {
+            if let Payload::Result { tab } = &n.payload {
+                let parent_id = &n.inputs[0].source;
+                let def = analysis_defs_by_node.get(parent_id).ok_or_else(|| {
+                    format!("Result node '{}' references unknown analysis '{parent_id}'.", n.id)
+                })?;
+                if !def.tabs.is_empty() && !def.tabs.iter().any(|t| t.id == *tab) {
+                    return Err(format!(
+                        "Result node '{}' references unknown tab '{tab}'.",
+                        n.id
+                    ));
+                }
+            }
+        }
+
         if !cells.is_empty() {
             return Err("Unreferenced table data.".into());
         }
-        Ok(Self { doc, stores })
+        if !row_indices.is_empty() {
+            return Err("Unreferenced row index data.".into());
+        }
+
+        // Validate persisted caches and retain only those matching their analysis definitions.
+        let mut valid_caches = BTreeMap::new();
+        for (aid, cache) in caches {
+            let Some(def) = analysis_defs_by_node.get(&aid) else {
+                continue;
+            };
+            let matches_def = cache.provenance.operation == def.operation
+                && cache.provenance.operation_version == def.operation_version
+                && cache.provenance.options == def.options
+                && cache.config_version == def.config_version;
+            if !matches_def {
+                continue;
+            }
+            for tab in &cache.tabs {
+                tab.validate()?;
+            }
+            valid_caches.insert(aid, cache);
+        }
+
+        Ok(Self {
+            doc,
+            stores,
+            row_indices: resolved_row_indices,
+            definitions,
+            caches: valid_caches,
+        })
+    }
+
+    fn analysis_id_for_node<'a>(&'a self, id: &'a str) -> Option<&'a str> {
+        let node = self.doc.nodes.iter().find(|n| n.id == id)?;
+        match &node.payload {
+            Payload::Analysis { .. } => Some(node.id.as_str()),
+            Payload::Result { .. } => node
+                .inputs
+                .iter()
+                .find(|i| i.slot == "analysis")
+                .map(|i| i.source.as_str()),
+            _ => None,
+        }
     }
 }
+
 impl Default for Session {
     fn default() -> Self {
         Self {
+            session_token: next_session_token(),
             active: empty("Untitled project".into()),
             undo: vec![],
             redo: vec![],
@@ -318,20 +588,175 @@ impl Default for Session {
             sequence: 0,
             scheduler: Scheduler::default(),
             affected: vec![],
+            node_revisions: BTreeMap::new(),
+            node_errors: BTreeMap::new(),
+            node_progress: BTreeMap::new(),
+            active_jobs: BTreeMap::new(),
         }
     }
 }
+
 impl Session {
-    fn state(&self) -> Json {
-        json!({"document":self.active.doc,"canUndo":!self.undo.is_empty(),"canRedo":!self.redo.is_empty(),"affected":self.affected})
+    pub fn session_token(&self) -> &str {
+        &self.session_token
     }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn prune_history(&mut self) {
+        while self.undo.len() > HISTORY {
+            self.undo.remove(0);
+        }
+        while self.undo.len() > 1 && self.history_bytes() > HISTORY_MAX_BYTES {
+            self.undo.remove(0);
+        }
+    }
+
+    fn history_bytes(&self) -> usize {
+        let mut seen = BTreeSet::new();
+        let mut total = 0usize;
+        for snap in &self.undo {
+            for store in snap.stores.values() {
+                for (ptr, bytes) in store.block_usage() {
+                    if seen.insert(ptr) {
+                        total = total.saturating_add(bytes);
+                    }
+                }
+            }
+        }
+        total
+    }
+
+    fn node_states_json(&self) -> Json {
+        let mut map = serde_json::Map::new();
+        for n in &self.active.doc.nodes {
+            let status = self.scheduler.status(&n.id).unwrap_or(Status::Clean);
+            let generation = self.scheduler.generation(&n.id).unwrap_or(self.revision);
+            let analysis_id = self.active.analysis_id_for_node(&n.id);
+            let has_cache = analysis_id.is_some_and(|aid| self.active.caches.contains_key(aid));
+            let stale = has_cache && status != Status::Clean;
+            let error = analysis_id
+                .and_then(|aid| self.node_errors.get(aid))
+                .or_else(|| self.node_errors.get(&n.id));
+            let progress = analysis_id
+                .and_then(|aid| self.node_progress.get(aid))
+                .or_else(|| self.node_progress.get(&n.id));
+            let mut obj = serde_json::Map::new();
+            obj.insert("status".into(), json!(status_str(status)));
+            obj.insert("generation".into(), json!(generation));
+            obj.insert("stale".into(), json!(stale));
+            if let Some(&p) = progress {
+                obj.insert("progress".into(), json!(p));
+            }
+            if let Some(err) = error {
+                obj.insert("error".into(), json!(err));
+            }
+            map.insert(n.id.clone(), Json::Object(obj));
+        }
+        Json::Object(map)
+    }
+
+    pub fn state(&self) -> Json {
+        json!({
+            "session": self.session_token,
+            "document": self.active.doc,
+            "definitions": self.active.definitions,
+            "nodeStates": self.node_states_json(),
+            "canUndo": !self.undo.is_empty(),
+            "canRedo": !self.redo.is_empty(),
+            "affected": self.affected,
+        })
+    }
+
+    fn result_payload(&self, id: &str) -> Fallible<Json> {
+        let node = self
+            .active
+            .doc
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .ok_or("Unknown result or analysis sheet.")?;
+        let (analysis_id, requested_tab) = match &node.payload {
+            Payload::Analysis { .. } => (node.id.as_str(), None),
+            Payload::Result { tab } => (
+                node.inputs
+                    .iter()
+                    .find(|i| i.slot == "analysis")
+                    .map(|i| i.source.as_str())
+                    .ok_or("Result missing analysis parent.")?,
+                Some(tab.as_str()),
+            ),
+            _ => return Err("Select an analysis or result sheet.".into()),
+        };
+        let analysis_node = self
+            .active
+            .doc
+            .nodes
+            .iter()
+            .find(|n| n.id == analysis_id)
+            .ok_or("Missing analysis node.")?;
+        let Payload::Analysis { definition: def_id } = &analysis_node.payload else {
+            return Err("Parent node is not an analysis.".into());
+        };
+        let definition = self
+            .active
+            .definitions
+            .get(def_id)
+            .ok_or("Missing analysis definition.")?;
+        let source_id = analysis_node.inputs.first().map(|i| i.source.as_str());
+        let status = self
+            .scheduler
+            .status(analysis_id)
+            .unwrap_or(Status::Dirty);
+        let cache = self.active.caches.get(analysis_id);
+        let stale = cache.is_some() && status != Status::Clean;
+        let error = self.node_errors.get(analysis_id);
+        let progress = self.node_progress.get(analysis_id).copied();
+
+        Ok(json!({
+            "analysisId": analysis_id,
+            "analysisTitle": analysis_node.title,
+            "sourceId": source_id,
+            "tab": requested_tab,
+            "definition": definition,
+            "status": status_str(status),
+            "stale": stale,
+            "progress": progress,
+            "error": error,
+            "cache": cache,
+        }))
+    }
+
     pub fn dispatch(&mut self, input: Json) -> Fallible<Json> {
         let cmd: Command = serde_json::from_value(input).map_err(|e| e.to_string())?;
         let mut next;
-        let mut changed = None;
+        let mut changed: Option<Vec<String>> = None;
+        let mut reset_session = false;
+        let mut opened_project = false;
+
         match cmd {
             Command::State => return Ok(self.state()),
             Command::Save => return Ok(Json::String(self.active.file()?)),
+            Command::GetResult { ref id } => return self.result_payload(id),
+            Command::RerunAnalysis { ref id } => {
+                let analysis_id = self
+                    .active
+                    .analysis_id_for_node(id)
+                    .ok_or("Unknown analysis.")?
+                    .to_owned();
+                let graph = Dag::compile(&self.active.doc.nodes)?;
+                let affected = graph.affected(&analysis_id);
+                self.revision += 1;
+                self.affected = affected.clone();
+                self.scheduler
+                    .invalidate(&self.active.doc.nodes, &affected, self.revision);
+                self.node_errors.remove(&analysis_id);
+                self.node_progress.remove(&analysis_id);
+                self.active.doc.revision = self.revision.to_string();
+                return Ok(self.state());
+            }
             Command::Tile { ref id, ref rect } | Command::Copy { ref id, ref rect } => {
                 rect.check(self.active.table(id)?)?;
                 let store = &self.active.stores[id];
@@ -374,9 +799,12 @@ impl Session {
                 match edit {
                     Command::New { title } => {
                         next = empty(name(title)?);
+                        reset_session = true;
                     }
                     Command::Open { text } => {
                         next = Snapshot::open(&text)?;
+                        reset_session = true;
+                        opened_project = true;
                     }
                     Command::Project { title } => next.doc.title = name(title)?,
                     Command::Create {
@@ -391,7 +819,7 @@ impl Session {
                         let id = loop {
                             self.sequence += 1;
                             let id = format!("t{}", self.sequence);
-                            if !next.stores.contains_key(&id) {
+                            if !next.doc.nodes.iter().any(|n| n.id == id) {
                                 break id;
                             }
                         };
@@ -407,7 +835,170 @@ impl Session {
                             payload: Payload::Data { table },
                         });
                         next.stores.insert(id.clone(), Store::default());
-                        changed = Some(id)
+                        next.row_indices.insert(id.clone(), RowIndex::new(rows));
+                        changed = Some(vec![id]);
+                    }
+                    Command::CreateAnalysis {
+                        title,
+                        source,
+                        operation,
+                        operation_version,
+                        options,
+                    } => {
+                        let spec = lookup_operation(&operation, operation_version)?;
+                        let src_node = next
+                            .doc
+                            .nodes
+                            .iter()
+                            .find(|n| n.id == source)
+                            .ok_or("Unknown source data table.")?;
+                        let src_table = src_node.table()?;
+                        if src_table.schema.kind() != spec.schema {
+                            return Err(format!(
+                                "'{}' requires a {:?} table (selected table is {:?}).",
+                                spec.title,
+                                spec.schema,
+                                src_table.schema.kind()
+                            ));
+                        }
+                        let opts = if options.is_null() {
+                            json!({})
+                        } else {
+                            if !options.is_object() {
+                                return Err("Analysis options must be a JSON object.".into());
+                            }
+                            validate_json_finite(&options)?;
+                            options
+                        };
+                        let analysis_title = match title {
+                            Some(t) if !t.trim().is_empty() => name(t)?,
+                            _ => format!("{} of {}", spec.title, src_node.title),
+                        };
+                        let analysis_id = loop {
+                            self.sequence += 1;
+                            let id = format!("a{}", self.sequence);
+                            if !next.doc.nodes.iter().any(|n| n.id == id) {
+                                break id;
+                            }
+                        };
+                        let def_id = format!("def-{analysis_id}");
+                        let tabs = spec.tab_specs();
+                        next.definitions.insert(
+                            def_id.clone(),
+                            AnalysisDefinition {
+                                id: def_id.clone(),
+                                operation: spec.id.to_owned(),
+                                operation_version: spec.version,
+                                config_version: 1,
+                                options: opts,
+                                tabs: tabs.clone(),
+                            },
+                        );
+                        next.doc.nodes.push(DagNode {
+                            id: analysis_id.clone(),
+                            title: analysis_title.clone(),
+                            inputs: vec![Input {
+                                slot: spec.input_slot.to_owned(),
+                                source: source.clone(),
+                                output: vec![],
+                            }],
+                            payload: Payload::Analysis { definition: def_id },
+                        });
+                        for tab in &tabs {
+                            let res_id = loop {
+                                self.sequence += 1;
+                                let id = format!("r{}", self.sequence);
+                                if !next.doc.nodes.iter().any(|n| n.id == id) {
+                                    break id;
+                                }
+                            };
+                            let tab_node_title = if tabs.len() == 1 {
+                                analysis_title.clone()
+                            } else {
+                                format!("{analysis_title} · {}", tab.title)
+                            };
+                            next.doc.nodes.push(DagNode {
+                                id: res_id,
+                                title: tab_node_title,
+                                inputs: vec![Input {
+                                    slot: "analysis".into(),
+                                    source: analysis_id.clone(),
+                                    output: vec![],
+                                }],
+                                payload: Payload::Result {
+                                    tab: tab.id.clone(),
+                                },
+                            });
+                        }
+                        changed = Some(vec![analysis_id]);
+                    }
+                    Command::UpdateAnalysis { id, title, options } => {
+                        let analysis_id = next
+                            .analysis_id_for_node(&id)
+                            .ok_or("Unknown analysis.")?
+                            .to_owned();
+                        let def_id = match &next
+                            .doc
+                            .nodes
+                            .iter()
+                            .find(|n| n.id == analysis_id)
+                            .ok_or("Unknown analysis.")?
+                            .payload
+                        {
+                            Payload::Analysis { definition } => definition.clone(),
+                            _ => return Err("Node is not an analysis.".into()),
+                        };
+                        if let Some(new_title) = title {
+                            let clean = name(new_title)?;
+                            let tab_count = next
+                                .definitions
+                                .get(&def_id)
+                                .map(|d| d.tabs.len())
+                                .unwrap_or(1);
+                            let tab_titles: BTreeMap<String, String> = next
+                                .definitions
+                                .get(&def_id)
+                                .map(|d| {
+                                    d.tabs
+                                        .iter()
+                                        .map(|t| (t.id.clone(), t.title.clone()))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            for n in &mut next.doc.nodes {
+                                if n.id == analysis_id {
+                                    n.title = clean.clone();
+                                } else if let Payload::Result { tab } = &n.payload {
+                                    if n.inputs
+                                        .iter()
+                                        .any(|i| i.slot == "analysis" && i.source == analysis_id)
+                                    {
+                                        n.title = if tab_count == 1 {
+                                            clean.clone()
+                                        } else {
+                                            let tt = tab_titles
+                                                .get(tab)
+                                                .map(String::as_str)
+                                                .unwrap_or(tab.as_str());
+                                            format!("{clean} · {tt}")
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(opts) = options {
+                            if !opts.is_object() {
+                                return Err("Analysis options must be a JSON object.".into());
+                            }
+                            validate_json_finite(&opts)?;
+                            let def = next
+                                .definitions
+                                .get_mut(&def_id)
+                                .ok_or("Missing analysis definition.")?;
+                            def.options = opts;
+                            def.config_version = def.config_version.saturating_add(1);
+                        }
+                        changed = Some(vec![analysis_id]);
                     }
                     Command::Rename { id, title, column } => {
                         let n = next
@@ -415,7 +1006,7 @@ impl Session {
                             .nodes
                             .iter_mut()
                             .find(|n| n.id == id)
-                            .ok_or("Unknown table")?;
+                            .ok_or("Unknown sheet")?;
                         if let Some(key) = column {
                             if let Payload::Data { table } = &mut n.payload {
                                 table.schema.rename(&key, name(title)?)?
@@ -423,24 +1014,109 @@ impl Session {
                         } else {
                             n.title = name(title)?
                         }
-                        changed = Some(id)
+                        changed = Some(vec![id]);
                     }
-                    Command::Delete { id } => {
-                        next.stores.remove(&id).ok_or("Unknown table")?;
-                        next.doc.nodes.retain(|n| n.id != id);
+                    Command::Delete { id, cascade } => {
+                        let node_idx = next
+                            .doc
+                            .nodes
+                            .iter()
+                            .position(|n| n.id == id)
+                            .ok_or("Unknown sheet")?;
+                        let kind = next.doc.nodes[node_idx].payload.clone();
+                        let graph = Dag::compile(&next.doc.nodes)?;
+                        match kind {
+                            Payload::Data { .. } => {
+                                let affected = graph.affected(&id);
+                                if affected.len() > 1 && !cascade {
+                                    return Err(
+                                        "This table is referenced by downstream analyses or sheets. Delete them first or confirm cascading removal."
+                                            .into(),
+                                    );
+                                }
+                                let remove_set: BTreeSet<String> = affected.into_iter().collect();
+                                for rid in &remove_set {
+                                    next.stores.remove(rid);
+                                    next.row_indices.remove(rid);
+                                    next.caches.remove(rid);
+                                }
+                                let removed_defs: Vec<String> = next
+                                    .doc
+                                    .nodes
+                                    .iter()
+                                    .filter(|n| remove_set.contains(&n.id))
+                                    .filter_map(|n| match &n.payload {
+                                        Payload::Analysis { definition } => {
+                                            Some(definition.clone())
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect();
+                                for def_id in removed_defs {
+                                    next.definitions.remove(&def_id);
+                                }
+                                next.doc.nodes.retain(|n| !remove_set.contains(&n.id));
+                            }
+                            Payload::Analysis { .. } | Payload::Result { .. } => {
+                                let aid = next
+                                    .analysis_id_for_node(&id)
+                                    .ok_or("Unknown analysis")?
+                                    .to_owned();
+                                let mut remove_set: BTreeSet<String> = BTreeSet::new();
+                                remove_set.insert(aid.clone());
+                                for n in &next.doc.nodes {
+                                    if matches!(n.payload, Payload::Result { .. })
+                                        && n.inputs
+                                            .iter()
+                                            .any(|i| i.slot == "analysis" && i.source == aid)
+                                    {
+                                        remove_set.insert(n.id.clone());
+                                    }
+                                }
+                                if cascade {
+                                    for dep in graph.affected(&aid) {
+                                        remove_set.insert(dep);
+                                    }
+                                }
+                                // Check nothing outside remove_set references removed nodes.
+                                for n in &next.doc.nodes {
+                                    if !remove_set.contains(&n.id)
+                                        && n.inputs.iter().any(|i| remove_set.contains(&i.source))
+                                    {
+                                        return Err(
+                                            "This analysis result is referenced by a downstream sheet."
+                                                .into(),
+                                        );
+                                    }
+                                }
+                                if let Some(DagNode {
+                                    payload: Payload::Analysis { definition },
+                                    ..
+                                }) = next.doc.nodes.iter().find(|n| n.id == aid)
+                                {
+                                    let def_id = definition.clone();
+                                    next.definitions.remove(&def_id);
+                                }
+                                next.caches.remove(&aid);
+                                next.doc.nodes.retain(|n| !remove_set.contains(&n.id));
+                            }
+                            _ => {
+                                next.doc.nodes.retain(|n| n.id != id);
+                            }
+                        }
                     }
                     Command::Extend { id, rows } => {
                         let count = next.table(&id)?.row_count.saturating_add(rows);
                         next.rows(&id, count)?;
-                        changed = Some(id)
+                        changed = Some(vec![id]);
                     }
                     Command::Edit { id, r, c, text } => {
                         next.paste(&id, r, c, &text, true)?;
-                        changed = Some(id)
+                        changed = Some(vec![id]);
                     }
                     Command::Paste { id, r, c, text } => {
                         next.paste(&id, r, c, &text, false)?;
-                        changed = Some(id)
+                        changed = Some(vec![id]);
                     }
                     Command::Exclude { ref id, ref rect } | Command::Clear { ref id, ref rect } => {
                         let exclude = matches!(edit, Command::Exclude { .. });
@@ -466,7 +1142,7 @@ impl Session {
                             }
                         }
                         next.stores.get_mut(id).unwrap().patch(patch);
-                        changed = Some(id.clone())
+                        changed = Some(vec![id.clone()]);
                     }
                     _ => unreachable!(),
                 }
@@ -479,25 +1155,311 @@ impl Session {
                 {
                     self.undo.clear();
                 }
-                if self.undo.len() > HISTORY {
-                    self.undo.remove(0);
-                }
+                self.prune_history();
                 self.redo.clear();
             }
         }
+
         let graph = Dag::compile(&next.doc.nodes)?;
-        self.affected = match changed {
-            Some(id) => graph.affected(&id),
+        let affected_nodes: Vec<String> = match changed {
+            Some(roots) => {
+                let mut seen = BTreeSet::new();
+                let mut out = Vec::new();
+                for root in roots {
+                    for id in graph.affected(&root) {
+                        if seen.insert(id.clone()) {
+                            out.push(id);
+                        }
+                    }
+                }
+                out
+            }
             None => next.doc.nodes.iter().map(|n| n.id.clone()).collect(),
         };
+
         self.revision += 1;
+        if reset_session {
+            // Fresh session token ensures late replies from a closed project can never publish.
+            self.session_token = next_session_token();
+            self.node_errors.clear();
+            self.node_progress.clear();
+            self.node_revisions.clear();
+        }
+        self.affected = affected_nodes;
         self.scheduler
             .invalidate(&next.doc.nodes, &self.affected, self.revision);
+
+        // On Open, if an analysis has a validated cache matching its definition, keep it Clean
+        // only when its inputs weren't modified; otherwise leave it Dirty so it recomputes.
+        // Note: input_fingerprint check happens on live worker verification when needed, and
+        // any cache with mismatched definition was already stripped in Snapshot::open.
+        if opened_project {
+            for n in &next.doc.nodes {
+                if matches!(n.payload, Payload::Analysis { .. }) && next.caches.contains_key(&n.id)
+                {
+                    self.scheduler
+                        .set_status(&n.id, self.revision, Status::Clean);
+                    self.scheduler
+                        .settle_analysis_results(&next.doc.nodes, &n.id, true);
+                }
+            }
+        }
+
+        let valid_ids: BTreeSet<&str> = next.doc.nodes.iter().map(|n| n.id.as_str()).collect();
+        self.node_errors
+            .retain(|k, _| valid_ids.contains(k.as_str()));
+        self.node_progress
+            .retain(|k, _| valid_ids.contains(k.as_str()));
+        self.node_revisions
+            .retain(|k, _| valid_ids.contains(k.as_str()));
+        for id in &self.affected {
+            self.node_revisions.insert(id.clone(), self.revision);
+            self.node_errors.remove(id);
+            self.node_progress.remove(id);
+        }
+
         next.doc.revision = self.revision.to_string();
         self.active = next;
         Ok(self.state())
     }
+
     pub fn current(&self, id: &str, version: u64) -> bool {
         self.scheduler.current(id, version)
+    }
+
+    pub fn has_dirty_analyses(&self) -> bool {
+        self.active.doc.nodes.iter().any(|n| {
+            matches!(n.payload, Payload::Analysis { .. })
+                && self.scheduler.status(&n.id) == Some(Status::Dirty)
+        })
+    }
+
+    /// Claims up to `capacity` ready Analysis jobs, capturing immutable snapshots so the caller
+    /// can release the session mutex before serializing Arrow IPC and invoking Python.
+    pub fn claim_analysis_jobs(&mut self, capacity: usize) -> Vec<DispatchedJob> {
+        let tickets = self
+            .scheduler
+            .claim_analyses(&self.active.doc.nodes, capacity);
+        let mut jobs = Vec::with_capacity(tickets.len());
+
+        for ticket in tickets {
+            let Some(node) = self.active.doc.nodes.iter().find(|n| n.id == ticket.id) else {
+                continue;
+            };
+            let Payload::Analysis { definition: def_id } = &node.payload else {
+                continue;
+            };
+            let Some(definition) = self.active.definitions.get(def_id).cloned() else {
+                continue;
+            };
+
+            let mut inputs = Vec::with_capacity(node.inputs.len());
+            let mut input_versions = BTreeMap::new();
+            let mut ok = true;
+            for inp in &node.inputs {
+                let Some(src_node) = self.active.doc.nodes.iter().find(|n| n.id == inp.source)
+                else {
+                    ok = false;
+                    break;
+                };
+                let Ok(table) = src_node.table() else {
+                    ok = false;
+                    break;
+                };
+                let Some(store) = self.active.stores.get(&inp.source) else {
+                    ok = false;
+                    break;
+                };
+                let row_index = self
+                    .active
+                    .row_indices
+                    .get(&inp.source)
+                    .cloned()
+                    .unwrap_or_else(|| RowIndex::new(table.row_count));
+                let ver = self
+                    .node_revisions
+                    .get(&inp.source)
+                    .copied()
+                    .unwrap_or(self.revision)
+                    .to_string();
+                input_versions.insert(inp.source.clone(), ver.clone());
+                inputs.push(PreparedTableInput {
+                    slot: inp.slot.clone(),
+                    source_id: inp.source.clone(),
+                    source_version: ver,
+                    table: table.clone(),
+                    store: store.clone(),
+                    row_index,
+                });
+            }
+            if !ok {
+                self.scheduler.finish(&ticket, false);
+                continue;
+            }
+
+            let receipt = JobReceipt {
+                session_token: self.session_token.clone(),
+                job_id: next_job_id(),
+                node_id: ticket.id.clone(),
+                generation: ticket.generation,
+                input_versions,
+                config_version: definition.config_version,
+            };
+            self.node_errors.remove(&ticket.id);
+            self.node_progress.insert(ticket.id.clone(), 0.0);
+            self.active_jobs
+                .insert(receipt.job_id.clone(), receipt.clone());
+
+            jobs.push(DispatchedJob {
+                receipt,
+                definition,
+                inputs,
+            });
+        }
+        jobs
+    }
+
+    /// Returns true if `receipt` still matches the active session, node, generation, input
+    /// versions, configuration version and tracked job ID.
+    pub fn is_job_current(&self, receipt: &JobReceipt) -> bool {
+        if receipt.session_token != self.session_token {
+            return false;
+        }
+        if !self.active_jobs.contains_key(&receipt.job_id) {
+            return false;
+        }
+        if !self.scheduler.current(&receipt.node_id, receipt.generation)
+            || self.scheduler.status(&receipt.node_id) != Some(Status::Running)
+        {
+            return false;
+        }
+        let Some(node) = self
+            .active
+            .doc
+            .nodes
+            .iter()
+            .find(|n| n.id == receipt.node_id)
+        else {
+            return false;
+        };
+        let Payload::Analysis { definition: def_id } = &node.payload else {
+            return false;
+        };
+        let Some(def) = self.active.definitions.get(def_id) else {
+            return false;
+        };
+        if def.config_version != receipt.config_version {
+            return false;
+        }
+        for (src_id, expected_ver) in &receipt.input_versions {
+            let current_ver = self
+                .node_revisions
+                .get(src_id)
+                .copied()
+                .unwrap_or(self.revision)
+                .to_string();
+            if current_ver != *expected_ver {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns job IDs that were dispatched earlier but have been superseded by an edit, undo,
+    /// delete, or project reload so the host can cancel them immediately.
+    pub fn take_obsolete_jobs(&mut self) -> Vec<String> {
+        let obsolete: Vec<String> = self
+            .active_jobs
+            .iter()
+            .filter(|(_, receipt)| !self.is_job_current(receipt))
+            .map(|(jid, _)| jid.clone())
+            .collect();
+        for jid in &obsolete {
+            self.active_jobs.remove(jid);
+        }
+        obsolete
+    }
+
+    pub fn update_job_progress(&mut self, receipt: &JobReceipt, fraction: f64) -> bool {
+        if !self.is_job_current(receipt) || !fraction.is_finite() {
+            return false;
+        }
+        self.node_progress
+            .insert(receipt.node_id.clone(), fraction.clamp(0.0, 1.0));
+        true
+    }
+
+    /// Publishes all result tabs atomically ONLY if session, node, generation, inputs, config and
+    /// job ID are all still current. Returns `false` if the job was superseded.
+    pub fn publish_job_success(
+        &mut self,
+        receipt: &JobReceipt,
+        tabs: Vec<ResultTabData>,
+        warnings: Vec<AnalysisWarning>,
+        provenance: Provenance,
+    ) -> bool {
+        if !self.is_job_current(receipt) {
+            self.active_jobs.remove(&receipt.job_id);
+            return false;
+        }
+        for tab in &tabs {
+            if tab.validate().is_err() {
+                return self.publish_job_failure(
+                    receipt,
+                    AnalysisError {
+                        code: -32603,
+                        message: format!("Worker produced invalid output for tab '{}'.", tab.id),
+                        data: None,
+                    },
+                );
+            }
+        }
+        let ticket = Ticket {
+            id: receipt.node_id.clone(),
+            generation: receipt.generation,
+        };
+        if !self.scheduler.finish(&ticket, true) {
+            self.active_jobs.remove(&receipt.job_id);
+            return false;
+        }
+        self.active_jobs.remove(&receipt.job_id);
+        self.node_errors.remove(&receipt.node_id);
+        self.node_progress.remove(&receipt.node_id);
+        self.active.caches.insert(
+            receipt.node_id.clone(),
+            AnalysisCache {
+                tabs,
+                warnings,
+                provenance,
+                input_versions: receipt.input_versions.clone(),
+                config_version: receipt.config_version,
+            },
+        );
+        self.scheduler
+            .settle_analysis_results(&self.active.doc.nodes, &receipt.node_id, true);
+        true
+    }
+
+    /// Records an actionable analysis failure ONLY if the receipt is still current, keeping any
+    /// earlier cached result visibly marked stale and blocking downstream dependents.
+    pub fn publish_job_failure(&mut self, receipt: &JobReceipt, error: AnalysisError) -> bool {
+        if !self.is_job_current(receipt) {
+            self.active_jobs.remove(&receipt.job_id);
+            return false;
+        }
+        let ticket = Ticket {
+            id: receipt.node_id.clone(),
+            generation: receipt.generation,
+        };
+        if !self.scheduler.finish(&ticket, false) {
+            self.active_jobs.remove(&receipt.job_id);
+            return false;
+        }
+        self.active_jobs.remove(&receipt.job_id);
+        self.node_progress.remove(&receipt.node_id);
+        self.node_errors.insert(receipt.node_id.clone(), error);
+        self.scheduler
+            .settle_analysis_results(&self.active.doc.nodes, &receipt.node_id, false);
+        true
     }
 }

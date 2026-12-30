@@ -1,0 +1,58 @@
+{
+  "helloRequest": {
+    "jsonrpc": "2.0",
+    "id": "hello-1",
+    "method": "worker.hello",
+    "params": {
+      "protocolVersions": [1]
+    }
+  },
+  "analysisRunRequest": {
+    "jsonrpc": "2.0",
+    "id": "job-31",
+    "method": "analysis.run",
+    "params": {
+      "session": "window-7",
+      "node": "stats",
+      "generation": "9",
+      "operation": "column.describe",
+      "operationVersion": 1,
+      "options": { "statistics": ["n", "mean"], "missing": "perColumn" },
+      "inputs": [
+        { "slot": "sample", "source": "measurements", "version": "18", "attachment": "a1" }
+      ],
+      "attachments": [
+        { "id": "a1", "role": "column.v1", "rows": 3, "columns": ["control", "treated"] }
+      ]
+    }
+  },
+  "analysisRunResponse": {
+    "jsonrpc": "2.0",
+    "id": "job-31",
+    "result": {
+      "session": "window-7",
+      "node": "stats",
+      "generation": "9",
+      "tabs": [
+        {
+          "id": "summary",
+          "scalars": {
+            "control": { "n": 2, "mean": 12 },
+            "treated": { "n": 2, "mean": 16 }
+          }
+        }
+      ],
+      "warnings": [],
+      "attachments": []
+    }
+  },
+  "analysisErrorResponse": {
+    "jsonrpc": "2.0",
+    "id": "job-32",
+    "error": {
+      "code": -32011,
+      "message": "No included observations remain in Control.",
+      "data": { "slot": "sample", "column": "control", "reason": "emptySample" }
+    }
+  }
+}

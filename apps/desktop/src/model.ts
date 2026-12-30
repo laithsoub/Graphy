@@ -1,37 +1,195 @@
-export type Named = { id: string; title: string };
-export type Scale = "number" | "date" | "elapsed";
-export type Series = Named & {
-  values: { mode: "single" } | { mode: "replicates"; count: number };
+import type {
+  AnalysisCache,
+  AnalysisDefinition,
+  AnalysisError,
+  AnalysisWarning,
+  DAGNode,
+  DataTable,
+  Input,
+  NamedColumn,
+  NodeRuntimeState,
+  NodeStatus,
+  Payload,
+  ProjectDocument,
+  Provenance,
+  ResultTabData,
+  ResultTabSpec,
+  ResultTable,
+  ResultTableColumn,
+  Series,
+  TableSchema,
+  XScale,
+} from "../../../contracts/types";
+
+export type {
+  AnalysisCache,
+  AnalysisDefinition,
+  AnalysisError,
+  AnalysisWarning,
+  DAGNode,
+  DataTable,
+  Input,
+  NamedColumn as Named,
+  NodeRuntimeState,
+  NodeStatus,
+  Payload,
+  ProjectDocument,
+  Provenance,
+  ResultTabData,
+  ResultTabSpec,
+  ResultTable,
+  ResultTableColumn,
+  Series,
+  TableSchema as Schema,
+  XScale as Scale,
 };
-export type Schema =
-  | { kind: "xy"; x: Named & { scale: Scale }; y: Series[] }
-  | { kind: "column"; columns: Named[] }
-  | { kind: "grouped"; rowFactor: Named; groups: Series[] };
-export type DataTable = { storageId: string; rowCount: number; schema: Schema };
-export type DAGNode = Named & {
-  inputs: { slot: string; source: string; output: string[] }[];
+
+export type DataNode = DAGNode & {
   payload: { kind: "data"; table: DataTable };
 };
-export type ProjectDocument = {
-  formatVersion: 1;
-  projectId: string;
-  title: string;
-  revision: string;
-  nodes: DAGNode[];
+export type AnalysisNode = DAGNode & {
+  payload: { kind: "analysis"; definition: string };
 };
+export type ResultNode = DAGNode & {
+  payload: { kind: "result"; tab: string };
+};
+
+export function isDataNode(n: DAGNode): n is DataNode {
+  return n.payload.kind === "data";
+}
+export function isAnalysisNode(n: DAGNode): n is AnalysisNode {
+  return n.payload.kind === "analysis";
+}
+export function isResultNode(n: DAGNode): n is ResultNode {
+  return n.payload.kind === "result";
+}
+
 export type Session = {
+  session?: string;
   document: ProjectDocument;
+  definitions?: Record<string, AnalysisDefinition>;
+  nodeStates?: Record<string, NodeRuntimeState>;
   canUndo: boolean;
   canRedo: boolean;
   affected: string[];
 };
+
+export type ResultQuery = {
+  analysisId: string;
+  analysisTitle: string;
+  sourceId: string | null;
+  tab: string | null;
+  definition: AnalysisDefinition;
+  status: NodeStatus;
+  stale: boolean;
+  progress: number | null;
+  error: AnalysisError | null;
+  cache: AnalysisCache | null;
+};
+
 export type Point = { r: number; c: number };
 export type Rect = Point & { h: number; w: number };
 export type Cell = [string, boolean];
-export type Band = Named & { start: number; count: number; index: number };
-export type Kind = Schema["kind"];
+export type Band = NamedColumn & { start: number; count: number; index: number };
+export type Kind = TableSchema["kind"];
 export const kinds = { xy: "XY", column: "Column", grouped: "Grouped" };
-export function bands(s: Schema): Band[] {
+
+export type AnalysisCatalogItem = {
+  operation: string;
+  version: number;
+  schema: Kind;
+  title: string;
+  summary: string;
+  defaultOptions: Record<string, unknown>;
+};
+
+export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
+  {
+    operation: "column.describe",
+    version: 1,
+    schema: "column",
+    title: "Descriptive statistics",
+    summary: "N, exclusions, mean, SD, SEM, CI, quartiles, CV and geometric mean.",
+    defaultOptions: { confidenceLevel: 0.95, quartileMethod: "weibull" },
+  },
+  {
+    operation: "column.ttest",
+    version: 1,
+    schema: "column",
+    title: "t tests & nonparametric",
+    summary: "Unpaired, Welch, paired, one-sample t test, Mann–Whitney and Wilcoxon.",
+    defaultOptions: { testType: "unpaired", tail: "twoSided", confidenceLevel: 0.95 },
+  },
+  {
+    operation: "column.one_way_anova",
+    version: 1,
+    schema: "column",
+    title: "One-way ANOVA",
+    summary: "Ordinary, Welch, Brown–Forsythe, repeated-measures or Kruskal–Wallis with multiple comparisons.",
+    defaultOptions: { model: "ordinary", multipleComparisons: "tukey", confidenceLevel: 0.95 },
+  },
+  {
+    operation: "column.normality",
+    version: 1,
+    schema: "column",
+    title: "Normality & lognormality",
+    summary: "Shapiro–Wilk, D'Agostino–Pearson, Anderson–Darling, Lilliefors and normal vs lognormal AICc.",
+    defaultOptions: { alpha: 0.05, testLognormal: true },
+  },
+  {
+    operation: "column.rout",
+    version: 1,
+    schema: "column",
+    title: "Identify outliers (ROUT)",
+    summary: "Motulsky & Brown robust FDR outlier detection or Grubbs' test with cleaned output.",
+    defaultOptions: { method: "rout", qPercent: 1.0, alpha: 0.05 },
+  },
+  {
+    operation: "grouped.two_way_anova",
+    version: 1,
+    schema: "grouped",
+    title: "Two-way ANOVA / REML",
+    summary: "Type III two-way ANOVA or REML mixed-effects model with simultaneous multiple comparisons.",
+    defaultOptions: {
+      model: "ordinary",
+      repeatedFactor: "rows",
+      multipleComparisons: "tukey",
+      compareFamily: "withinRows",
+      confidenceLevel: 0.95,
+    },
+  },
+  {
+    operation: "xy.linear_regression",
+    version: 1,
+    schema: "xy",
+    title: "Simple linear regression",
+    summary: "OLS or forced-origin line fit, 95% bands, runs test, lack-of-fit and slope comparison.",
+    defaultOptions: { replicatesMode: "individual", forceOrigin: false, confidenceLevel: 0.95 },
+  },
+  {
+    operation: "xy.nonlinear_regression",
+    version: 1,
+    schema: "xy",
+    title: "Nonlinear regression",
+    summary: "4PL, 5PL asymmetric, Michaelis–Menten or restricted custom equation with AICc and bands.",
+    defaultOptions: { model: "fourPL", xScale: "linear", weighting: "none", confidenceLevel: 0.95 },
+  },
+  {
+    operation: "xy.compare_models",
+    version: 1,
+    schema: "xy",
+    title: "Compare models (F test & AICc)",
+    summary: "Extra sum-of-squares F test and AICc comparing two equations or shared vs individual curves.",
+    defaultOptions: {
+      mode: "twoModels",
+      alpha: 0.05,
+      modelA: { model: "fourPL", xScale: "linear", constraints: { HillSlope: { fixed: 1.0 } } },
+      modelB: { model: "fourPL", xScale: "linear" },
+    },
+  },
+];
+
+export function bands(s: TableSchema): Band[] {
   const series =
     s.kind === "column"
       ? s.columns
@@ -53,19 +211,21 @@ export function bands(s: Schema): Band[] {
     return b;
   });
 }
+
 export function letters(c: number): string {
   return (
     (c >= 26 ? letters(Math.floor(c / 26) - 1) : "") +
     String.fromCharCode(65 + (c % 26))
   );
 }
+
 export function schema(
   kind: Kind,
   count: number,
   reps: number,
-  scale: Scale,
+  scale: XScale,
   names?: string[],
-): Schema {
+): TableSchema {
   const cols = Array.from({ length: count }, (_, i) => ({
     id: "c" + i,
     title: names?.[i] ?? "Group " + letters(i),
@@ -89,6 +249,7 @@ export function schema(
         y: groups,
       };
 }
+
 export function sample() {
   const xy = schema("xy", 3, 3, "number", [
     "Compound A",
@@ -98,7 +259,7 @@ export function sample() {
   if (xy.kind === "xy") xy.x.title = "Dose (µM)";
   const grouped = schema("grouped", 2, 3, "number", ["Untreated", "Treated"]);
   if (grouped.kind === "grouped") grouped.rowFactor.title = "Time point";
-  const spec: [string, Schema, string][] = [
+  const spec: [string, TableSchema, string][] = [
     [
       "Dose response",
       xy,

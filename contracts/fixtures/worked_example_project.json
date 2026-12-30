@@ -1,0 +1,54 @@
+{
+  "formatVersion": 1,
+  "projectId": "experiment-1",
+  "title": "Treatment response",
+  "revision": "18",
+  "nodes": [
+    {
+      "id": "measurements",
+      "title": "Response",
+      "inputs": [],
+      "payload": {
+        "kind": "data",
+        "table": {
+          "storageId": "block-set-1",
+          "rowCount": 3,
+          "schema": {
+            "kind": "column",
+            "columns": [
+              { "id": "control", "title": "Control" },
+              { "id": "treated", "title": "Treated" }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "stats",
+      "title": "Descriptive statistics",
+      "inputs": [{ "slot": "sample", "source": "measurements", "output": [] }],
+      "payload": { "kind": "analysis", "definition": "describe-1" }
+    },
+    {
+      "id": "summary-result",
+      "title": "Summary",
+      "inputs": [{ "slot": "analysis", "source": "stats", "output": [] }],
+      "payload": { "kind": "result", "tab": "summary" }
+    },
+    {
+      "id": "plot",
+      "title": "Response by treatment",
+      "inputs": [
+        { "slot": "points", "source": "measurements", "output": [] },
+        { "slot": "label", "source": "summary-result", "output": ["scalars", "control", "mean"] }
+      ],
+      "payload": { "kind": "graph", "definition": "scatter-1" }
+    },
+    {
+      "id": "page",
+      "title": "Figure 1",
+      "inputs": [{ "slot": "panelA", "source": "plot", "output": [] }],
+      "payload": { "kind": "layout", "definition": "figure-1" }
+    }
+  ]
+}

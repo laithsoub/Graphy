@@ -1,0 +1,15 @@
+[package]
+name = "compute"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+document.workspace = true
+store.workspace = true
+engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+arrow-array = "56"
+arrow-ipc = "56"
+arrow-schema = "56"
+sha2 = "0.10"

@@ -1,0 +1,597 @@
+//! End-to-end Rust ↔ Python worker transport, Arrow IPC, cancellation, timeout and crash-retry tests.
+use compute::{
+    compute_input_fingerprint, encode_table_attachment, AnalysisInputRef, CancelToken,
+    ComputeError, JobRequest, WorkerConfig, WorkerSupervisor, ERR_INVALID_INPUTS,
+    ERR_UNSUPPORTED_OPERATION,
+};
+use document::{DataTable, Field, NamedColumn, TableSchema};
+use serde_json::json;
+use std::path::PathBuf;
+use std::time::Duration;
+use store::{Cell, Patch, RowIndex, Store, Value};
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn discover_worker() -> WorkerConfig {
+    WorkerConfig::discover(None, Some(&repo_root())).expect("Python 3.12 worker venv must exist")
+}
+
+fn review_example_table() -> (DataTable, Store, RowIndex) {
+    let table = DataTable {
+        storage_id: "measurements".into(),
+        row_count: 3,
+        schema: TableSchema::Column {
+            columns: vec![
+                NamedColumn {
+                    id: "control".into(),
+                    title: "Control".into(),
+                },
+                NamedColumn {
+                    id: "treated".into(),
+                    title: "Treated".into(),
+                },
+            ],
+        },
+    };
+    let mut store = Store::default();
+    let mut patch = Patch::default();
+    // r1: Control=10, Treated=15
+    patch.put(
+        0,
+        0,
+        Field::Number,
+        Cell {
+            value: Some(Value::Number(10.0)),
+            excluded: false,
+        },
+    );
+    patch.put(
+        0,
+        1,
+        Field::Number,
+        Cell {
+            value: Some(Value::Number(15.0)),
+            excluded: false,
+        },
+    );
+    // r2: Control=30 (excluded), Treated=17
+    patch.put(
+        1,
+        0,
+        Field::Number,
+        Cell {
+            value: Some(Value::Number(30.0)),
+            excluded: true,
+        },
+    );
+    patch.put(
+        1,
+        1,
+        Field::Number,
+        Cell {
+            value: Some(Value::Number(17.0)),
+            excluded: false,
+        },
+    );
+    // r3: Control=14, Treated=null
+    patch.put(
+        2,
+        0,
+        Field::Number,
+        Cell {
+            value: Some(Value::Number(14.0)),
+            excluded: false,
+        },
+    );
+    store.patch(patch);
+    (table, store, RowIndex::new(3))
+}
+
+#[test]
+fn live_python_worker_handshake_and_column_describe_round_trip() {
+    let cfg = discover_worker();
+    let mut sup = WorkerSupervisor::new(cfg);
+
+    let hello = sup.handshake().expect("worker.hello succeeds");
+    assert_eq!(hello.protocol_version, 1);
+    assert!(hello.python_version.starts_with("3.12."));
+    assert_eq!(hello.operations.get("column.describe"), Some(&1));
+    assert!(hello.packages.contains_key("numpy"));
+    assert!(hello.packages.contains_key("scipy"));
+    assert!(hello.packages.contains_key("pyarrow"));
+
+    let (table, store, row_idx) = review_example_table();
+    let att = encode_table_attachment("a1", &table, &store, &row_idx, 16 * 1024 * 1024).unwrap();
+    let options = json!({ "confidenceLevel": 0.95 });
+    let fp = compute_input_fingerprint("column.describe", 1, &options, std::slice::from_ref(&att));
+
+    let job = JobRequest {
+        session: "window-7".into(),
+        node: "stats".into(),
+        generation: 9,
+        operation: "column.describe".into(),
+        operation_version: 1,
+        options,
+        inputs: vec![AnalysisInputRef {
+            slot: "sample".into(),
+            source: "measurements".into(),
+            version: "18".into(),
+            attachment: "a1".into(),
+        }],
+        attachments: vec![att],
+        input_fingerprint: fp.clone(),
+    };
+
+    let cancel = CancelToken::new();
+    let mut progress_events = Vec::new();
+    let out = sup
+        .execute_job(&job, &cancel, |p| progress_events.push(p))
+        .expect("column.describe completes");
+
+    assert!(!progress_events.is_empty());
+    assert_eq!(out.tabs.len(), 1);
+    let summary = &out.tabs[0];
+    assert_eq!(summary.id, "summary");
+    assert_eq!(
+        summary.resolve_output(&["scalars".into(), "control".into(), "n".into()]),
+        Some(&json!(2))
+    );
+    assert_eq!(
+        summary.resolve_output(&["scalars".into(), "control".into(), "mean".into()]),
+        Some(&json!(12.0))
+    );
+    assert_eq!(
+        summary.resolve_output(&["scalars".into(), "treated".into(), "n".into()]),
+        Some(&json!(2))
+    );
+    assert_eq!(
+        summary.resolve_output(&["scalars".into(), "treated".into(), "mean".into()]),
+        Some(&json!(16.0))
+    );
+    assert_eq!(out.provenance.input_fingerprint, fp);
+    assert!(out.provenance.python_version.starts_with("3.12."));
+
+    // Now test empty sample returns -32011 without killing worker
+    let empty_store = Store::default();
+    let empty_att =
+        encode_table_attachment("a1", &table, &empty_store, &row_idx, 16 * 1024 * 1024).unwrap();
+    let empty_job = JobRequest {
+        session: "window-7".into(),
+        node: "stats".into(),
+        generation: 10,
+        operation: "column.describe".into(),
+        operation_version: 1,
+        options: json!({}),
+        inputs: vec![AnalysisInputRef {
+            slot: "sample".into(),
+            source: "measurements".into(),
+            version: "19".into(),
+            attachment: "a1".into(),
+        }],
+        attachments: vec![empty_att],
+        input_fingerprint: "empty".into(),
+    };
+    let err = sup
+        .execute_job(&empty_job, &cancel, |_| {})
+        .expect_err("empty sample fails with -32011");
+    match err {
+        ComputeError::Application(ae) => assert_eq!(ae.code, ERR_INVALID_INPUTS),
+        other => panic!("expected application error -32011, got {other:?}"),
+    }
+    assert!(sup.is_alive(), "application error must keep worker alive");
+
+    // Unsupported operation version returns -32010
+    let bad_ver_job = JobRequest {
+        session: "window-7".into(),
+        node: "stats".into(),
+        generation: 11,
+        operation: "column.describe".into(),
+        operation_version: 99,
+        options: json!({}),
+        inputs: vec![],
+        attachments: vec![],
+        input_fingerprint: "v99".into(),
+    };
+    let err2 = sup
+        .execute_job(&bad_ver_job, &cancel, |_| {})
+        .expect_err("unsupported version fails");
+    match err2 {
+        ComputeError::Application(ae) => assert_eq!(ae.code, ERR_UNSUPPORTED_OPERATION),
+        other => panic!("expected -32010, got {other:?}"),
+    }
+
+    sup.shutdown();
+    assert!(!sup.is_alive());
+}
+
+#[test]
+fn supervisor_retries_once_after_crash_and_reaps_blocked_timeout() {
+    let base = discover_worker();
+    let marker = std::env::temp_dir().join(format!("graphy_crash_marker_{}", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+
+    // Inline Python harness that crashes once on first analysis.run, then succeeds on restart,
+    // and hangs when operation == "hang.test" so we verify timeout + kill + reap + recovery.
+    let script = r#"
+import os, struct, sys, json, time
+if sys.platform == "win32":
+    import msvcrt
+    msvcrt.setmode(0, os.O_BINARY)
+    msvcrt.setmode(1, os.O_BINARY)
+rin = sys.stdin.buffer
+rout = sys.stdout.buffer
+def rframe():
+    h = rin.read(5)
+    if not h: return None
+    tag = h[:1]
+    (n,) = struct.unpack(">I", h[1:5])
+    return tag, (rin.read(n) if n else b"")
+def wjson(obj):
+    b = json.dumps(obj).encode()
+    rout.write(b"J" + struct.pack(">I", len(b)) + b)
+    rout.flush()
+
+marker = sys.argv[1]
+while True:
+    f = rframe()
+    if f is None:
+        break
+    tag, payload = f
+    msg = json.loads(payload.decode())
+    m = msg.get("method")
+    rid = msg.get("id")
+    if m == "worker.hello":
+        wjson({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1,"buildId":"mock","pythonVersion":"3.12.0","packages":{},"operations":{}}})
+    elif m == "analysis.run":
+        op = msg["params"]["operation"]
+        if op == "crash.once":
+            if not os.path.exists(marker):
+                with open(marker, "w") as fp:
+                    fp.write("crashed")
+                os._exit(13)
+            wjson({"jsonrpc":"2.0","id":rid,"result":{"session":msg["params"]["session"],"node":msg["params"]["node"],"generation":msg["params"]["generation"],"tabs":[{"id":"summary","title":"Summary","scalars":{"ok":True},"tables":[]}],"warnings":[],"attachments":[]}})
+        elif op == "hang.test":
+            time.sleep(30)
+    elif m == "worker.shutdown":
+        wjson({"jsonrpc":"2.0","id":rid,"result":{"ok":True}})
+        break
+"#;
+
+    let mut cfg = WorkerConfig::new(
+        base.program,
+        vec![
+            "-u".into(),
+            "-c".into(),
+            script.into(),
+            marker.to_string_lossy().into_owned(),
+        ],
+    );
+    cfg.job_timeout = Duration::from_millis(350);
+    cfg.cancel_grace_period = Duration::from_millis(200);
+
+    let mut sup = WorkerSupervisor::new(cfg);
+    let cancel = CancelToken::new();
+
+    // 1. First call crashes worker; supervisor automatically restarts & retries once and succeeds!
+    let crash_job = JobRequest {
+        session: "s1".into(),
+        node: "n1".into(),
+        generation: 1,
+        operation: "crash.once".into(),
+        operation_version: 1,
+        options: json!({}),
+        inputs: vec![],
+        attachments: vec![],
+        input_fingerprint: "fp1".into(),
+    };
+    let out = sup
+        .execute_job(&crash_job, &cancel, |_| {})
+        .expect("single retry after crash must succeed");
+    assert_eq!(out.tabs[0].scalars.get("ok"), Some(&json!(true)));
+    assert!(marker.exists());
+
+    // 2. Blocked solver times out -> supervisor cancels, kills, reaps worker, returns Timeout
+    let hang_job = JobRequest {
+        session: "s1".into(),
+        node: "n2".into(),
+        generation: 2,
+        operation: "hang.test".into(),
+        operation_version: 1,
+        options: json!({}),
+        inputs: vec![],
+        attachments: vec![],
+        input_fingerprint: "fp2".into(),
+    };
+    let err = sup
+        .execute_job(&hang_job, &cancel, |_| {})
+        .expect_err("hang.test must time out");
+    assert!(matches!(err, ComputeError::Timeout(_)));
+    assert!(!sup.is_alive(), "unresponsive worker must be killed and reaped");
+
+    // 3. Subsequent job cleanly starts a fresh worker and succeeds!
+    let out2 = sup
+        .execute_job(&crash_job, &cancel, |_| {})
+        .expect("fresh worker recovers after timeout kill");
+    assert_eq!(out2.tabs[0].scalars.get("ok"), Some(&json!(true)));
+
+    let _ = std::fs::remove_file(&marker);
+}
+
+#[test]
+fn review_md_exclude_undo_late_reply_redo_end_to_end() {
+    use compute::{prepare_job_request, DEFAULT_MEMORY_BUDGET};
+    use engine::Session;
+
+    let mut session = Session::default();
+    session
+        .dispatch(json!({
+            "op": "create",
+            "title": "Response",
+            "rows": 3,
+            "schema": {
+                "kind": "column",
+                "columns": [
+                    { "id": "control", "title": "Control" },
+                    { "id": "treated", "title": "Treated" }
+                ]
+            }
+        }))
+        .unwrap();
+    session
+        .dispatch(json!({
+            "op": "paste",
+            "id": "t1",
+            "r": 0,
+            "c": 0,
+            "text": "10\t15\n30\t17\n14\t"
+        }))
+        .unwrap();
+    let st = session
+        .dispatch(json!({
+            "op": "createAnalysis",
+            "source": "t1",
+            "operation": "column.describe",
+            "options": { "confidenceLevel": 0.95 }
+        }))
+        .unwrap();
+    let result_node_id = st["document"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["payload"]["kind"] == "result")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let mut sup = WorkerSupervisor::new(discover_worker());
+    let cancel = CancelToken::new();
+
+    // Helper: run one claimed job outside session lock
+    let run_job = |sup: &mut WorkerSupervisor, job: &engine::DispatchedJob| {
+        let req = prepare_job_request(job, DEFAULT_MEMORY_BUDGET).unwrap();
+        sup.execute_job(&req, &cancel, |_| {}).unwrap()
+    };
+
+    // Baseline (revision with all 3 Control values included): Control mean = 18, Treated mean = 16
+    let j0 = session.claim_analysis_jobs(1).remove(0);
+    let o0 = run_job(&mut sup, &j0);
+    assert!(session.publish_job_success(&j0.receipt, o0.tabs, o0.warnings, o0.provenance));
+    let r0 = session
+        .dispatch(json!({"op": "getResult", "id": result_node_id}))
+        .unwrap();
+    assert_eq!(r0["cache"]["tabs"][0]["scalars"]["control"]["mean"], json!(18.0));
+    assert_eq!(r0["cache"]["tabs"][0]["scalars"]["control"]["n"], json!(3));
+    assert_eq!(r0["cache"]["tabs"][0]["scalars"]["treated"]["mean"], json!(16.0));
+    assert_eq!(r0["stale"], json!(false));
+
+    // Exclude Control r2 (30) -> claim job A, but undo BEFORE job A finishes!
+    session
+        .dispatch(json!({"op": "exclude", "id": "t1", "rect": {"r": 1, "c": 0, "h": 1, "w": 1}}))
+        .unwrap();
+    let job_excluded = session.claim_analysis_jobs(1).remove(0);
+
+    // Undo while job_excluded is running -> supersedes job_excluded
+    session.dispatch(json!({"op": "undo"})).unwrap();
+    let obsolete = session.take_obsolete_jobs();
+    assert!(obsolete.contains(&job_excluded.receipt.job_id));
+
+    // Even if job_excluded finishes late in Python (computing mean=12), Session MUST reject it!
+    let late_out = run_job(&mut sup, &job_excluded);
+    assert_eq!(late_out.tabs[0].scalars["control"]["mean"], json!(12.0));
+    assert!(
+        !session.publish_job_success(
+            &job_excluded.receipt,
+            late_out.tabs,
+            late_out.warnings,
+            late_out.provenance,
+        ),
+        "late reply for superseded job must never publish"
+    );
+
+    // Claim and complete current post-undo job -> Control mean stays 18 (N=3), Treated = 16 (N=2)
+    let job_restored = session.claim_analysis_jobs(1).remove(0);
+    let out_restored = run_job(&mut sup, &job_restored);
+    assert!(session.publish_job_success(
+        &job_restored.receipt,
+        out_restored.tabs,
+        out_restored.warnings,
+        out_restored.provenance,
+    ));
+    let r1 = session
+        .dispatch(json!({"op": "getResult", "id": result_node_id}))
+        .unwrap();
+    assert_eq!(r1["cache"]["tabs"][0]["scalars"]["control"]["mean"], json!(18.0));
+    assert_eq!(r1["cache"]["tabs"][0]["scalars"]["control"]["n"], json!(3));
+    assert_eq!(r1["cache"]["tabs"][0]["scalars"]["treated"]["mean"], json!(16.0));
+    assert_eq!(r1["cache"]["tabs"][0]["scalars"]["treated"]["n"], json!(2));
+
+    // Redo -> excludes 30 again, fresh generation returns Control mean = 12 (N=2)
+    session.dispatch(json!({"op": "redo"})).unwrap();
+    let job_redo = session.claim_analysis_jobs(1).remove(0);
+    let out_redo = run_job(&mut sup, &job_redo);
+    assert!(session.publish_job_success(
+        &job_redo.receipt,
+        out_redo.tabs,
+        out_redo.warnings,
+        out_redo.provenance,
+    ));
+    let r2 = session
+        .dispatch(json!({"op": "getResult", "id": result_node_id}))
+        .unwrap();
+    assert_eq!(r2["cache"]["tabs"][0]["scalars"]["control"]["mean"], json!(12.0));
+    assert_eq!(r2["cache"]["tabs"][0]["scalars"]["control"]["n"], json!(2));
+
+    sup.shutdown();
+}
+
+#[test]
+fn live_xy_and_grouped_arrow_roundtrip_with_response_attachments() {
+    use compute::{prepare_job_request, DEFAULT_MEMORY_BUDGET};
+    use engine::Session;
+
+    let mut session = Session::default();
+    // Create XY Dose-Response table with X=0 and 3 replicates
+    session
+        .dispatch(json!({
+            "op": "create",
+            "title": "Dose response",
+            "rows": 10,
+            "schema": {
+                "kind": "xy",
+                "x": { "id": "x", "title": "Dose (µM)", "scale": "number" },
+                "y": [
+                    { "id": "c0", "title": "Compound A", "values": { "mode": "replicates", "count": 3 } }
+                ]
+            }
+        }))
+        .unwrap();
+    session
+        .dispatch(json!({
+            "op": "paste",
+            "id": "t1",
+            "r": 0,
+            "c": 0,
+            "text": "0\t3.2\t4.1\t3.8\n0.01\t4.6\t5.2\t4.8\n0.03\t7.3\t8.1\t7.9\n0.1\t14.5\t16.2\t15.1\n0.3\t28.1\t26.4\t29.3\n1\t48.6\t51.2\t49.7\n3\t69.2\t72.4\t70.8\n10\t86.4\t84.2\t87.6\n30\t93.8\t92.1\t94.2\n100\t97.4\t95.8\t96.2"
+        }))
+        .unwrap();
+    session
+        .dispatch(json!({
+            "op": "createAnalysis",
+            "source": "t1",
+            "operation": "xy.nonlinear_regression",
+            "options": { "model": "fourPL", "xScale": "linear" }
+        }))
+        .unwrap();
+
+    // Create Grouped Time-Course table and run REML mixed-effects two-way ANOVA
+    session
+        .dispatch(json!({
+            "op": "create",
+            "title": "Time course",
+            "rows": 5,
+            "schema": {
+                "kind": "grouped",
+                "rowFactor": { "id": "row", "title": "Time point" },
+                "groups": [
+                    { "id": "g0", "title": "Untreated", "values": { "mode": "replicates", "count": 3 } },
+                    { "id": "g1", "title": "Treated", "values": { "mode": "replicates", "count": 3 } }
+                ]
+            }
+        }))
+        .unwrap();
+    let grouped_id = session.state()["document"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["title"] == "Time course")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    session
+        .dispatch(json!({
+            "op": "paste",
+            "id": grouped_id,
+            "r": 0,
+            "c": 0,
+            "text": "Baseline\t12\t13\t11\t12\t11\t14\n2h\t15\t13\t14\t29\t30\t27\n6h\t18\t19\t16\t47\t45\t42\n12h\t22\t17\t20\t69\t70\t68\n24h\t21\t24\t22\t80\t82\t78"
+        }))
+        .unwrap();
+    session
+        .dispatch(json!({
+            "op": "createAnalysis",
+            "source": grouped_id,
+            "operation": "grouped.two_way_anova",
+            "options": { "model": "reml", "repeatedFactor": "rows", "multipleComparisons": "sidak" }
+        }))
+        .unwrap();
+
+    let mut sup = WorkerSupervisor::new(discover_worker());
+    let cancel = CancelToken::new();
+
+    let jobs = session.claim_analysis_jobs(4);
+    assert_eq!(jobs.len(), 2);
+
+    for job in jobs {
+        let req = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
+        let out = sup.execute_job(&req, &cancel, |_| {}).unwrap();
+        assert!(session.publish_job_success(&job.receipt, out.tabs, out.warnings, out.provenance));
+    }
+
+    // Verify XY 4PL result decoded the Arrow IPC fitted curve attachment cleanly!
+    let xy_analysis_id = session.state()["document"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["payload"]["kind"] == "analysis" && n["inputs"][0]["source"] == "t1")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let xy_res = session
+        .dispatch(json!({"op": "getResult", "id": xy_analysis_id}))
+        .unwrap();
+    let ec50 = xy_res["cache"]["tabs"][0]["scalars"]["c0"]["bestFit"]["EC50"]
+        .as_f64()
+        .unwrap();
+    assert!((0.8..1.3).contains(&ec50), "Expected EC50 near 1.0, got {ec50}");
+    let curve_tab = xy_res["cache"]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "curve")
+        .unwrap();
+    assert_eq!(
+        curve_tab["tables"][0]["rows"].as_array().unwrap().len(),
+        150,
+        "Arrow IPC result_table.v1 curve must be decoded into tab tables"
+    );
+
+    // Verify Grouped REML result published cleanly
+    let grp_analysis_id = session.state()["document"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["payload"]["kind"] == "analysis" && n["inputs"][0]["source"] == grouped_id)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let grp_res = session
+        .dispatch(json!({"op": "getResult", "id": grp_analysis_id}))
+        .unwrap();
+    let inter_p = grp_res["cache"]["tabs"][0]["scalars"]["anova"]["interaction"]["pValue"]
+        .as_f64()
+        .unwrap();
+    assert!(inter_p < 1e-6, "Expected highly significant time x treatment interaction, got {inter_p}");
+
+    sup.shutdown();
+}

@@ -7,3 +7,9 @@ target/
 *.local
 apps/desktop/src-tauri/icons/
 web-dist/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+apps/desktop/src-tauri/resources/worker/*
+!apps/desktop/src-tauri/resources/worker/.gitkeep

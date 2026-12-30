@@ -1,0 +1,172 @@
+//! Versioned statistical operation registry and schema compatibility rules.
+use crate::{Fallible, TableSchema};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SchemaKind {
+    Xy,
+    Column,
+    Grouped,
+}
+
+impl TableSchema {
+    pub fn kind(&self) -> SchemaKind {
+        match self {
+            TableSchema::Xy { .. } => SchemaKind::Xy,
+            TableSchema::Column { .. } => SchemaKind::Column,
+            TableSchema::Grouped { .. } => SchemaKind::Grouped,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultTabSpec {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperationSpec {
+    pub id: &'static str,
+    pub version: u32,
+    pub title: &'static str,
+    pub schema: SchemaKind,
+    pub input_slot: &'static str,
+    pub attachment_role: &'static str,
+    pub tabs: &'static [(&'static str, &'static str)],
+}
+
+pub const OPERATIONS: &[OperationSpec] = &[
+    OperationSpec {
+        id: "column.describe",
+        version: 1,
+        title: "Descriptive statistics",
+        schema: SchemaKind::Column,
+        input_slot: "sample",
+        attachment_role: "column.v1",
+        tabs: &[("summary", "Summary")],
+    },
+    OperationSpec {
+        id: "column.ttest",
+        version: 1,
+        title: "t tests",
+        schema: SchemaKind::Column,
+        input_slot: "sample",
+        attachment_role: "column.v1",
+        tabs: &[("summary", "Test summary"), ("details", "Group statistics")],
+    },
+    OperationSpec {
+        id: "column.one_way_anova",
+        version: 1,
+        title: "One-way ANOVA",
+        schema: SchemaKind::Column,
+        input_slot: "sample",
+        attachment_role: "column.v1",
+        tabs: &[
+            ("anova", "ANOVA table"),
+            ("multipleComparisons", "Multiple comparisons"),
+            ("variances", "Variance & diagnostics"),
+        ],
+    },
+    OperationSpec {
+        id: "column.normality",
+        version: 1,
+        title: "Normality & lognormality",
+        schema: SchemaKind::Column,
+        input_slot: "sample",
+        attachment_role: "column.v1",
+        tabs: &[("summary", "Normality tests")],
+    },
+    OperationSpec {
+        id: "column.rout",
+        version: 1,
+        title: "Identify outliers (ROUT)",
+        schema: SchemaKind::Column,
+        input_slot: "sample",
+        attachment_role: "column.v1",
+        tabs: &[
+            ("summary", "Outlier summary"),
+            ("outliers", "Detected outliers"),
+            ("cleaned", "Cleaned data"),
+        ],
+    },
+    OperationSpec {
+        id: "grouped.two_way_anova",
+        version: 1,
+        title: "Two-way ANOVA / Mixed-effects (REML)",
+        schema: SchemaKind::Grouped,
+        input_slot: "sample",
+        attachment_role: "grouped.v1",
+        tabs: &[
+            ("anova", "ANOVA / Fixed effects"),
+            ("multipleComparisons", "Multiple comparisons"),
+            ("cellMeans", "Cell summaries"),
+        ],
+    },
+    OperationSpec {
+        id: "xy.linear_regression",
+        version: 1,
+        title: "Simple linear regression",
+        schema: SchemaKind::Xy,
+        input_slot: "sample",
+        attachment_role: "xy.v1",
+        tabs: &[
+            ("summary", "Best-fit & tests"),
+            ("comparison", "Slope & intercept comparison"),
+            ("curve", "Fitted curve"),
+            ("residuals", "Residuals"),
+        ],
+    },
+    OperationSpec {
+        id: "xy.nonlinear_regression",
+        version: 1,
+        title: "Nonlinear regression",
+        schema: SchemaKind::Xy,
+        input_slot: "sample",
+        attachment_role: "xy.v1",
+        tabs: &[
+            ("summary", "Best-fit parameters"),
+            ("diagnostics", "Goodness of fit & covariance"),
+            ("curve", "Fitted curve"),
+            ("residuals", "Residuals"),
+        ],
+    },
+    OperationSpec {
+        id: "xy.compare_models",
+        version: 1,
+        title: "Compare models (F test & AICc)",
+        schema: SchemaKind::Xy,
+        input_slot: "sample",
+        attachment_role: "xy.v1",
+        tabs: &[
+            ("comparison", "Model comparison"),
+            ("modelA", "Null / Model A"),
+            ("modelB", "Alternative / Model B"),
+        ],
+    },
+];
+
+pub fn lookup_operation(id: &str, version: u32) -> Fallible<&'static OperationSpec> {
+    match OPERATIONS.iter().find(|op| op.id == id) {
+        Some(spec) if spec.version == version => Ok(spec),
+        Some(spec) => Err(format!(
+            "Unsupported version {version} for operation '{id}' (expected {}).",
+            spec.version
+        )),
+        None => Err(format!("Unsupported analysis operation '{id}'.")),
+    }
+}
+
+impl OperationSpec {
+    pub fn tab_specs(&self) -> Vec<ResultTabSpec> {
+        self.tabs
+            .iter()
+            .map(|(id, title)| ResultTabSpec {
+                id: (*id).to_owned(),
+                title: (*title).to_owned(),
+            })
+            .collect()
+    }
+}

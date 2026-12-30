@@ -1,11 +1,20 @@
 //! Serializable project metadata. Viewport, history and scheduling stay outside this tree.
+pub mod operations;
+pub mod results;
+
+pub use operations::{lookup_operation, OperationSpec, ResultTabSpec, SchemaKind, OPERATIONS};
+pub use results::{
+    validate_json_finite, AnalysisCache, AnalysisDefinition, AnalysisError, AnalysisWarning,
+    Provenance, ResultTabData, ResultTable, ResultTableColumn, TableColumnType,
+};
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub type Fallible<T> = Result<T, String>;
 pub const MAX_ROWS: usize = 16_777_216;
 pub const MAX_GROUPS: usize = 2048;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectDocument {
     pub format_version: u32,
@@ -14,20 +23,20 @@ pub struct ProjectDocument {
     pub revision: String,
     pub nodes: Vec<DagNode>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DagNode {
     pub id: String,
     pub title: String,
     pub inputs: Vec<Input>,
     pub payload: Payload,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Input {
     pub slot: String,
     pub source: String,
     pub output: Vec<String>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Payload {
     Data { table: DataTable },
@@ -37,7 +46,7 @@ pub enum Payload {
     Graph { definition: String },
     Layout { definition: String },
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DataTable {
     pub storage_id: String,
@@ -45,7 +54,7 @@ pub struct DataTable {
     pub schema: TableSchema,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -64,31 +73,31 @@ pub enum TableSchema {
         groups: Vec<Series>,
     },
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct NamedColumn {
     pub id: String,
     pub title: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct XColumn {
     pub id: String,
     pub title: String,
     pub scale: XScale,
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum XScale {
     Number,
     Date,
     Elapsed,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Series {
     pub id: String,
     pub title: String,
     pub values: ValueLayout,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "camelCase")]
 pub enum ValueLayout {
     Single,
@@ -221,11 +230,16 @@ pub struct Dag {
 impl Dag {
     pub fn compile(nodes: &[DagNode]) -> Fallible<Self> {
         let mut degree = BTreeMap::new();
+        let mut by_id = BTreeMap::new();
         let mut graph = Self::default();
         let mut queue = VecDeque::new();
         for n in nodes {
             if n.id.is_empty() || degree.insert(n.id.clone(), n.inputs.len()).is_some() {
                 return Err("Duplicate or missing node ID".into());
+            }
+            by_id.insert(n.id.as_str(), n);
+            if matches!(n.payload, Payload::Data { .. }) && !n.inputs.is_empty() {
+                return Err("Raw data tables cannot declare inputs.".into());
             }
             if n.inputs.is_empty() {
                 queue.push_back(n.id.clone())
@@ -234,6 +248,9 @@ impl Dag {
             for input in &n.inputs {
                 if input.slot.is_empty() || !slots.insert(&input.slot) {
                     return Err("Invalid input slot".into());
+                }
+                if input.source == n.id {
+                    return Err("Circular sheet dependency".into());
                 }
                 graph
                     .next
@@ -245,6 +262,24 @@ impl Dag {
         for key in graph.next.keys() {
             if !degree.contains_key(key) {
                 return Err(format!("Missing dependency {key}"));
+            }
+        }
+        for n in nodes {
+            if let Payload::Result { tab } = &n.payload {
+                if tab.trim().is_empty() {
+                    return Err("Result tab ID cannot be empty.".into());
+                }
+                if n.inputs.len() != 1 || n.inputs[0].slot != "analysis" {
+                    return Err(
+                        "Result nodes must declare exactly one 'analysis' input slot.".into(),
+                    );
+                }
+                let parent = by_id
+                    .get(n.inputs[0].source.as_str())
+                    .ok_or_else(|| format!("Missing dependency {}", n.inputs[0].source))?;
+                if !matches!(parent.payload, Payload::Analysis { .. }) {
+                    return Err("Result nodes must reference an analysis parent.".into());
+                }
             }
         }
         while let Some(id) = queue.pop_front() {
@@ -262,6 +297,12 @@ impl Dag {
         }
         Ok(graph)
     }
+    pub fn order(&self) -> &[String] {
+        &self.order
+    }
+    pub fn dependents(&self, root: &str) -> Vec<String> {
+        self.next.get(root).cloned().unwrap_or_default()
+    }
     pub fn affected(&self, root: &str) -> Vec<String> {
         let mut dirty = BTreeSet::from([root.to_owned()]);
         let mut out = Vec::new();
@@ -274,5 +315,98 @@ impl Dag {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worked_example_fixture_round_trips_and_compiles() {
+        let raw = include_str!("../../../contracts/fixtures/worked_example_project.json");
+        let doc: ProjectDocument = serde_json::from_str(raw).expect("parse worked example");
+        assert_eq!(doc.format_version, 1);
+        assert_eq!(doc.nodes.len(), 5);
+        let dag = Dag::compile(&doc.nodes).expect("valid DAG");
+        assert_eq!(
+            dag.affected("measurements"),
+            vec!["measurements", "stats", "summary-result", "plot", "page"]
+        );
+        let encoded = serde_json::to_string(&doc).expect("serialize");
+        let decoded: ProjectDocument = serde_json::from_str(&encoded).expect("re-parse");
+        assert_eq!(doc, decoded);
+    }
+
+    #[test]
+    fn raw_table_fixtures_round_trip_and_validate() {
+        let raw = include_str!("../../../contracts/fixtures/raw_tables.json");
+        let value: serde_json::Value = serde_json::from_str(raw).expect("parse raw tables");
+        let xy: DataTable = serde_json::from_value(value["xy"].clone()).expect("xy table");
+        let grouped: DataTable =
+            serde_json::from_value(value["grouped"].clone()).expect("grouped table");
+        xy.schema.validate().expect("valid xy");
+        grouped.schema.validate().expect("valid grouped");
+        assert_eq!(xy.schema.kind(), SchemaKind::Xy);
+        assert_eq!(grouped.schema.kind(), SchemaKind::Grouped);
+    }
+
+    #[test]
+    fn result_node_requires_analysis_parent() {
+        let bad = vec![
+            DagNode {
+                id: "d1".into(),
+                title: "Data".into(),
+                inputs: vec![],
+                payload: Payload::Data {
+                    table: DataTable {
+                        storage_id: "d1".into(),
+                        row_count: 3,
+                        schema: TableSchema::Column {
+                            columns: vec![NamedColumn {
+                                id: "a".into(),
+                                title: "A".into(),
+                            }],
+                        },
+                    },
+                },
+            },
+            DagNode {
+                id: "r1".into(),
+                title: "Bad result".into(),
+                inputs: vec![Input {
+                    slot: "analysis".into(),
+                    source: "d1".into(),
+                    output: vec![],
+                }],
+                payload: Payload::Result {
+                    tab: "summary".into(),
+                },
+            },
+        ];
+        assert!(Dag::compile(&bad).is_err());
+    }
+
+    #[test]
+    fn result_tab_output_resolution_and_validation() {
+        let tab = ResultTabData {
+            id: "summary".into(),
+            title: "Summary".into(),
+            scalars: BTreeMap::from([(
+                "control".into(),
+                serde_json::json!({ "n": 2, "mean": 12.0 }),
+            )]),
+            tables: vec![],
+            attachment: None,
+        };
+        tab.validate().expect("valid tab");
+        assert_eq!(
+            tab.resolve_output(&["scalars".into(), "control".into(), "mean".into()]),
+            Some(&serde_json::json!(12.0))
+        );
+        assert_eq!(
+            tab.resolve_output(&["scalars".into(), "missing".into()]),
+            None
+        );
     }
 }

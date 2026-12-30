@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/document", "crates/store", "crates/engine", "apps/desktop/src-tauri"]
-default-members = ["crates/document", "crates/store", "crates/engine"]
+members = ["crates/document", "crates/store", "crates/engine", "crates/compute", "apps/desktop/src-tauri"]
+default-members = ["crates/document", "crates/store", "crates/engine", "crates/compute"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -9,6 +9,7 @@ serde_json = "1"
 document = { path = "crates/document" }
 store = { path = "crates/store" }
 engine = { path = "crates/engine" }
+compute = { path = "crates/compute" }
 
 [profile.dev]
 debug = 0

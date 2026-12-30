@@ -1,0 +1,25 @@
+{
+  "xy": {
+    "storageId": "xy-1",
+    "rowCount": 4,
+    "schema": {
+      "kind": "xy",
+      "x": { "id": "time", "title": "Time (s)", "scale": "elapsed" },
+      "y": [
+        { "id": "signal", "title": "Signal", "values": { "mode": "replicates", "count": 3 } }
+      ]
+    }
+  },
+  "grouped": {
+    "storageId": "grouped-1",
+    "rowCount": 2,
+    "schema": {
+      "kind": "grouped",
+      "rowFactor": { "id": "dose", "title": "Dose" },
+      "groups": [
+        { "id": "vehicle", "title": "Vehicle", "values": { "mode": "replicates", "count": 2 } },
+        { "id": "drug", "title": "Drug", "values": { "mode": "replicates", "count": 2 } }
+      ]
+    }
+  }
+}

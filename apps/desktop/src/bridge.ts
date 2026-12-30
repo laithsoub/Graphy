@@ -1,5 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import Compute from "./compute?worker&inline";
+import type { Session } from "./model";
+
 declare const __WASM__: string;
 export const native = isTauri();
 let worker: Worker,
@@ -8,10 +11,17 @@ const waiting = new Map<
   number,
   { ok: (data: unknown) => void; fail: (reason: string) => void }
 >();
+
 export function rpc<T>(input: Record<string, unknown>): Promise<T> {
   if (native) return invoke<T>("request", { input });
   if (!__WASM__)
     return Promise.reject("Run npm run build:web to use Graphy outside Tauri.");
+  if (input.op === "workerStatus") {
+    return Promise.resolve({
+      available: false,
+      mode: "wasm",
+    } as unknown as T);
+  }
   if (!worker) {
     worker = new Compute();
     worker.onmessage = ({ data }) => {
@@ -32,6 +42,17 @@ export function rpc<T>(input: Record<string, unknown>): Promise<T> {
     worker.postMessage({ id, input, wasm: id === 1 ? __WASM__ : undefined });
   });
 }
+
+export async function subscribeSession(
+  onUpdate: (state: Session) => void,
+): Promise<() => void> {
+  if (!native) return () => {};
+  const unlisten = await listen<Session>("session-updated", (event) => {
+    if (event.payload) onUpdate(event.payload);
+  });
+  return unlisten;
+}
+
 export function download(text: string, name: string) {
   const url = URL.createObjectURL(
     new Blob([text], { type: "application/json" }),
@@ -42,6 +63,7 @@ export function download(text: string, name: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
+
 export function recovery(text?: string) {
   return new Promise<string | undefined>((resolve, reject) => {
     const req = indexedDB.open("graphy", 1);

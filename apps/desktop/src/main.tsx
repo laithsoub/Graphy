@@ -25,35 +25,52 @@ import {
   CloudOff,
   HardDrive,
   Ellipsis,
+  FlaskConical,
 } from "lucide-react";
 import {
   sample,
   schema,
   kinds,
+  isDataNode,
+  isResultNode,
+  type AnalysisDefinition,
+  type DataNode,
   type Kind,
+  type ResultNode,
+  type ResultQuery,
   type Scale,
   type Session,
 } from "./model";
-import { native, rpc, download, recovery } from "./bridge";
+import { native, rpc, download, recovery, subscribeSession } from "./bridge";
 import { Grid } from "./Grid";
+import { AnalyzeModal } from "./AnalyzeModal";
+import { ResultView } from "./ResultView";
 import logo from "../graphy.svg";
 import "./styles.css";
 
 type Modal =
-  "create" | "rename" | "header" | "project" | "delete" | "new" | "help";
-const titles = {
+  | "create"
+  | "rename"
+  | "header"
+  | "project"
+  | "delete"
+  | "deleteAnalysis"
+  | "new"
+  | "help";
+
+const titles: Record<Modal, string> = {
   create: "New data table",
   rename: "Rename table",
   header: "Rename column",
   project: "Rename project",
   delete: "Delete table?",
+  deleteAnalysis: "Delete analysis?",
   new: "New project",
   help: "Keyboard shortcuts",
 };
 const icons = { xy: ChartScatter, column: ChartColumn, grouped: Columns3 };
-const families = [
+const emptyFamilies = [
   ["Info sheets", FileText],
-  ["Results", Calculator],
   ["Graphs", ChartNoAxesCombined],
   ["Layouts", PanelsTopLeft],
 ] as const;
@@ -69,14 +86,28 @@ const help = [
   ["Select all", "Ctrl + A"],
   ["Save / open project", "Ctrl + S / O"],
 ];
+
 function App() {
   const [session, setSession] = useState<Session>();
   const [active, setActive] = useState("");
   const [modal, setModal] = useState<Modal>();
+  const [analyzeState, setAnalyzeState] = useState<{
+    source: DataNode;
+    editing?: {
+      analysisId: string;
+      title: string;
+      definition: AnalysisDefinition;
+    };
+  } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
   const [kind, setKind] = useState<Kind>("xy");
   const [label, setLabel] = useState("");
   const [column, setColumn] = useState("");
   const [collapsed, setCollapsed] = useState(false);
+  const [resultsCollapsed, setResultsCollapsed] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [notice, setNotice] = useState("");
   const [status, setStatus] = useState("Local workspace");
@@ -85,21 +116,44 @@ function App() {
   const file = useRef<HTMLInputElement>(null);
   const timer = useRef<number>(0);
   const chain = useRef<Promise<unknown>>(Promise.resolve());
+
   const doc = session?.document;
-  const node = doc?.nodes.find((n) => n.id === active) ?? doc?.nodes[0];
-  const shape = node?.payload.table.schema;
+  const dataNodes: DataNode[] = doc ? doc.nodes.filter(isDataNode) : [];
+  const resultNodes: ResultNode[] = doc ? doc.nodes.filter(isResultNode) : [];
+
+  const selectedNode =
+    doc?.nodes.find((n) => n.id === active && (isDataNode(n) || isResultNode(n))) ??
+    dataNodes[0] ??
+    resultNodes[0];
+
+  const activeDataNode =
+    selectedNode && isDataNode(selectedNode) ? selectedNode : undefined;
+  const activeResultNode =
+    selectedNode && isResultNode(selectedNode) ? selectedNode : undefined;
+  const shape = activeDataNode?.payload.table.schema;
   const repeat =
     shape?.kind === "xy"
       ? shape.y[0].values
       : shape?.kind === "grouped"
         ? shape.groups[0].values
         : null;
+
+  const hasLinkedDependents = Boolean(
+    activeDataNode &&
+      doc?.nodes.some((n) =>
+        n.inputs.some((i) => i.source === activeDataNode.id),
+      ),
+  );
+
   function notify(t: string) {
     setNotice(t);
     clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setNotice(""), 4200);
   }
+
   useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let live = true;
     async function start() {
       const saved = await recovery().catch(() => undefined);
       let result: Session;
@@ -112,11 +166,21 @@ function App() {
         );
         result = await rpc<Session>({ op: "state" });
       }
+      if (!live) return;
       setSession({ ...result, canUndo: false });
-      setActive(result.document.nodes[0]?.id ?? "");
+      const first = result.document.nodes.find(isDataNode);
+      setActive(first?.id ?? "");
+      unlisten = await subscribeSession((nextState) => {
+        if (live) setSession(nextState);
+      });
     }
     void start().catch((e) => setNotice(String(e)));
+    return () => {
+      live = false;
+      unlisten?.();
+    };
   }, []);
+
   useEffect(() => {
     if (!doc || doc.revision === "1") return;
     let live = true;
@@ -136,6 +200,7 @@ function App() {
       clearTimeout(t);
     };
   }, [doc?.revision]);
+
   function change(input: Record<string, unknown>) {
     const run = async () => {
       try {
@@ -143,14 +208,37 @@ function App() {
         if (!result) return false;
         setSession(result);
         const nodes = result.document.nodes;
-        if (input.op === "create") setActive(nodes[nodes.length - 1].id);
-        else if (["new", "open", "openFile"].includes(String(input.op))) {
-          setActive(nodes[0]?.id ?? "");
+        const datas = nodes.filter(isDataNode);
+        const results = nodes.filter(isResultNode);
+        if (input.op === "create") {
+          setActive(datas[datas.length - 1]?.id ?? "");
+        } else if (input.op === "createAnalysis") {
+          const newestResult = results[results.length - 1];
+          // Prefer the first tab of the newly created analysis
+          const newestAnalysis = nodes
+            .filter((n) => n.payload.kind === "analysis")
+            .at(-1);
+          const firstTab = newestAnalysis
+            ? results.find((r) =>
+                r.inputs.some(
+                  (i) => i.slot === "analysis" && i.source === newestAnalysis.id,
+                ),
+              )
+            : newestResult;
+          if (firstTab) {
+            setActive(firstTab.id);
+            setResultsCollapsed(false);
+          }
+        } else if (["new", "open", "openFile"].includes(String(input.op))) {
+          setActive(datas[0]?.id ?? results[0]?.id ?? "");
           setEpoch((v) => v + 1);
-        } else
+        } else {
           setActive((old) =>
-            nodes.some((n) => n.id === old) ? old : (nodes[0]?.id ?? ""),
+            nodes.some((n) => n.id === old && (isDataNode(n) || isResultNode(n)))
+              ? old
+              : (datas[0]?.id ?? results[0]?.id ?? ""),
           );
+        }
         return true;
       } catch (e) {
         notify(String(e));
@@ -161,6 +249,7 @@ function App() {
     chain.current = pending;
     return pending;
   }
+
   async function save() {
     try {
       await chain.current;
@@ -176,23 +265,45 @@ function App() {
       notify(String(e));
     }
   }
+
   function open() {
     if (native) void change({ op: "openFile" });
     else file.current?.click();
   }
+
   function dialog(m: Modal, value = "") {
     setMenu(false);
     setLabel(value);
     setModal(m);
   }
+
+  function openConfigure(query: ResultQuery) {
+    const src = query.sourceId
+      ? dataNodes.find((n) => n.id === query.sourceId)
+      : undefined;
+    if (!src) {
+      notify("Source data table not found.");
+      return;
+    }
+    setAnalyzeState({
+      source: src,
+      editing: {
+        analysisId: query.analysisId,
+        title: query.analysisTitle,
+        definition: query.definition,
+      },
+    });
+  }
+
   useEffect(() => {
     function globalKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
         setModal(undefined);
+        setAnalyzeState(null);
         setMenu(false);
         return;
       }
-      if (modal || !(e.ctrlKey || e.metaKey)) return;
+      if (modal || analyzeState || !(e.ctrlKey || e.metaKey)) return;
       const k = e.key.toLowerCase();
       if (k === "s") {
         e.preventDefault();
@@ -214,6 +325,7 @@ function App() {
     window.addEventListener("keydown", globalKey);
     return () => window.removeEventListener("keydown", globalKey);
   });
+
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const fields = new FormData(e.currentTarget);
@@ -224,7 +336,7 @@ function App() {
     let cmd: Record<string, unknown> = {
       op: modal,
       title: label,
-      id: node?.id,
+      id: activeDataNode?.id,
     };
     if (modal === "create")
       cmd = {
@@ -239,14 +351,26 @@ function App() {
         ),
       };
     if (modal === "header")
-      cmd = { op: "rename", title: label, id: node?.id, column };
+      cmd = { op: "rename", title: label, id: activeDataNode?.id, column };
+    if (modal === "delete")
+      cmd = {
+        op: "delete",
+        id: activeDataNode?.id,
+        cascade: hasLinkedDependents,
+      };
+    if (modal === "deleteAnalysis" && deleteTarget)
+      cmd = { op: "delete", id: deleteTarget.id, cascade: true };
+
     if (await change(cmd)) {
       setModal(undefined);
+      setDeleteTarget(null);
       if (modal === "create") setCollapsed(false);
     }
   }
+
   if (!doc || !session)
     return <div className="boot">{notice || "Opening Graphy…"}</div>;
+
   return (
     <main className={hidden ? "hideNav" : ""} onClick={() => setMenu(false)}>
       <aside>
@@ -256,7 +380,7 @@ function App() {
         </div>
         <button
           className="create"
-          onClick={() => dialog("create", "Table " + (doc.nodes.length + 1))}
+          onClick={() => dialog("create", "Table " + (dataNodes.length + 1))}
         >
           <Plus />
           New table
@@ -270,16 +394,16 @@ function App() {
           >
             {collapsed ? <ChevronRight /> : <ChevronDown />}
             <Table2 />
-            Data tables <span>{doc.nodes.length}</span>
+            Data tables <span>{dataNodes.length}</span>
           </button>
           {!collapsed && (
             <div className="sheets">
-              {doc.nodes.map((n) => {
+              {dataNodes.map((n) => {
                 const I = icons[n.payload.table.schema.kind];
                 return (
                   <button
                     key={n.id}
-                    className={node?.id === n.id ? "active" : ""}
+                    className={selectedNode?.id === n.id ? "active" : ""}
                     onClick={() => setActive(n.id)}
                     onDoubleClick={() => dialog("rename", n.title)}
                   >
@@ -290,15 +414,66 @@ function App() {
               })}
             </div>
           )}
-          {families.map(([label, Icon]) => (
+
+          {resultNodes.length > 0 ? (
+            <>
+              <button
+                className="family"
+                aria-expanded={!resultsCollapsed}
+                onClick={() => setResultsCollapsed(!resultsCollapsed)}
+              >
+                {resultsCollapsed ? <ChevronRight /> : <ChevronDown />}
+                <Calculator />
+                Results <span>{resultNodes.length}</span>
+              </button>
+              {!resultsCollapsed && (
+                <div className="sheets">
+                  {resultNodes.map((n) => {
+                    const st = session.nodeStates?.[n.id];
+                    const dotClass =
+                      st?.status === "failed" || st?.status === "blocked"
+                        ? "dot failed"
+                        : st?.status === "running" ||
+                            st?.status === "dirty" ||
+                            st?.stale
+                          ? "dot pending"
+                          : "dot clean";
+                    return (
+                      <button
+                        key={n.id}
+                        className={selectedNode?.id === n.id ? "active" : ""}
+                        onClick={() => setActive(n.id)}
+                      >
+                        <FlaskConical />
+                        <span className="truncate">{n.title}</span>
+                        <em className={dotClass} aria-label={st?.status ?? "clean"} />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          ) : (
             <div
-              key={label}
+              className="family empty"
+              title="Run Analyze on a data table to generate statistical results"
+            >
+              <ChevronRight />
+              <Calculator />
+              Results
+              <span>0</span>
+            </div>
+          )}
+
+          {emptyFamilies.map(([famLabel, Icon]) => (
+            <div
+              key={famLabel}
               className="family empty"
               title="No sheets in this family"
             >
               <ChevronRight />
               <Icon />
-              {label}
+              {famLabel}
               <span>0</span>
             </div>
           ))}
@@ -363,14 +538,14 @@ function App() {
             />
           </div>
         </header>
-        {node && shape ? (
+        {activeDataNode && shape ? (
           <article>
             <div className="titleRow flex items-center">
               <h1
                 className="truncate"
-                onDoubleClick={() => dialog("rename", node.title)}
+                onDoubleClick={() => dialog("rename", activeDataNode.title)}
               >
-                {node.title}
+                {activeDataNode.title}
               </h1>
               <div className="relative">
                 <button
@@ -384,7 +559,9 @@ function App() {
                 </button>
                 {menu && (
                   <div className="pop">
-                    <button onClick={() => dialog("rename", node.title)}>
+                    <button
+                      onClick={() => dialog("rename", activeDataNode.title)}
+                    >
                       <PenLine />
                       Rename table
                     </button>
@@ -395,24 +572,33 @@ function App() {
                   </div>
                 )}
               </div>
-              <div className="meta ml-auto flex items-center">
-                <Table2 />
-                {kinds[shape.kind]} table
-                {repeat?.mode === "replicates" && (
-                  <>
-                    <b>·</b>
-                    {repeat.count} replicates
-                  </>
-                )}
-                {shape.kind === "xy" &&
-                  shape.x.scale === "date" &&
-                  " · YYYY-MM-DD"}
+              <div className="meta ml-auto flex items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <Table2 />
+                  {kinds[shape.kind]} table
+                  {repeat?.mode === "replicates" && (
+                    <>
+                      <b>·</b>
+                      {repeat.count} replicates
+                    </>
+                  )}
+                  {shape.kind === "xy" &&
+                    shape.x.scale === "date" &&
+                    " · YYYY-MM-DD"}
+                </div>
+                <button
+                  className="analyzeBtn"
+                  onClick={() => setAnalyzeState({ source: activeDataNode })}
+                >
+                  <Calculator />
+                  Analyze
+                </button>
               </div>
             </div>
             <div className="sheet">
               <Grid
-                key={epoch + node.id}
-                node={node}
+                key={epoch + activeDataNode.id}
+                node={activeDataNode}
                 session={session}
                 change={change}
                 notify={notify}
@@ -423,6 +609,19 @@ function App() {
               />
             </div>
           </article>
+        ) : activeResultNode ? (
+          <ResultView
+            node={activeResultNode}
+            session={session}
+            onSelectNode={(id) => setActive(id)}
+            onConfigure={openConfigure}
+            onRerun={(aid) => void change({ op: "rerunAnalysis", id: aid })}
+            onDelete={(aid, title) => {
+              setDeleteTarget({ id: aid, title });
+              dialog("deleteAnalysis");
+            }}
+            notify={notify}
+          />
         ) : (
           <div className="blank">
             <Table2 />
@@ -443,6 +642,14 @@ function App() {
           </div>
         )}
       </section>
+      {analyzeState && (
+        <AnalyzeModal
+          source={analyzeState.source}
+          editing={analyzeState.editing}
+          onClose={() => setAnalyzeState(null)}
+          onSubmit={change}
+        />
+      )}
       {modal && (
         <div
           className="shade"
@@ -476,8 +683,17 @@ function App() {
               ))
             ) : modal === "delete" ? (
               <p>
-                Remove “{node?.title}” and its data from this project? You can
-                undo this change.
+                Remove “{activeDataNode?.title}” and its data from this project?
+                {hasLinkedDependents
+                  ? " Linked statistical analyses and result sheets will also be removed."
+                  : ""}{" "}
+                You can undo this change.
+              </p>
+            ) : modal === "deleteAnalysis" ? (
+              <p>
+                Remove “{deleteTarget?.title}” and its result tabs from this
+                project? Your source data table remains intact and you can undo
+                this change.
               </p>
             ) : (
               <label>
@@ -578,12 +794,17 @@ function App() {
               )}
               <button
                 type="submit"
-                className={modal === "delete" ? "danger" : "primary"}
+                className={
+                  modal === "delete" || modal === "deleteAnalysis"
+                    ? "danger"
+                    : "primary"
+                }
               >
                 {
                   {
                     create: "Create table",
                     delete: "Delete table",
+                    deleteAnalysis: "Delete analysis",
                     help: "Done",
                     rename: "Rename",
                     header: "Rename",

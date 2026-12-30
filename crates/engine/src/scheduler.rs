@@ -38,12 +38,29 @@ impl Scheduler {
     pub fn status(&self, id: &str) -> Option<Status> {
         self.states.get(id).map(|s| s.1)
     }
+    pub fn generation(&self, id: &str) -> Option<u64> {
+        self.states.get(id).map(|s| s.0)
+    }
     pub fn current(&self, id: &str, generation: u64) -> bool {
         self.states.get(id).is_some_and(|s| s.0 == generation)
+    }
+    pub fn set_status(&mut self, id: &str, generation: u64, status: Status) {
+        self.states.insert(id.to_owned(), (generation, status));
     }
     // Claim at most the free worker count. A dependent waits on every input, including
     // a branch whose parent changed in an earlier, independent transaction.
     pub fn claim(&mut self, nodes: &[DagNode], capacity: usize) -> Vec<Ticket> {
+        self.claim_where(nodes, capacity, |_| true)
+    }
+    pub fn claim_analyses(&mut self, nodes: &[DagNode], capacity: usize) -> Vec<Ticket> {
+        self.claim_where(nodes, capacity, |n| {
+            matches!(n.payload, Payload::Analysis { .. })
+        })
+    }
+    fn claim_where<F>(&mut self, nodes: &[DagNode], capacity: usize, predicate: F) -> Vec<Ticket>
+    where
+        F: Fn(&DagNode) -> bool,
+    {
         let mut jobs = Vec::new();
         for n in nodes {
             if self.status(&n.id) != Some(Status::Dirty) {
@@ -56,6 +73,9 @@ impl Scheduler {
                 )
             }) {
                 self.states.get_mut(&n.id).unwrap().1 = Status::Blocked;
+                continue;
+            }
+            if !predicate(n) {
                 continue;
             }
             if jobs.len() < capacity
@@ -86,5 +106,24 @@ impl Scheduler {
             }
         }
         false
+    }
+    /// Atomically settles child Result nodes belonging to a completed Analysis node.
+    pub fn settle_analysis_results(&mut self, nodes: &[DagNode], analysis_id: &str, success: bool) {
+        let target_status = if success {
+            Status::Clean
+        } else {
+            Status::Blocked
+        };
+        for n in nodes {
+            if matches!(n.payload, Payload::Result { .. })
+                && n.inputs
+                    .iter()
+                    .any(|i| i.slot == "analysis" && i.source == analysis_id)
+            {
+                if let Some((_, status)) = self.states.get_mut(&n.id) {
+                    *status = target_status;
+                }
+            }
+        }
     }
 }

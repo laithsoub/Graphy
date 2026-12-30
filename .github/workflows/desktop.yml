@@ -25,11 +25,26 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
-      - run: cargo test --locked
+      - name: Install locked Python 3.12 worker dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --no-deps -r sidecar/python/requirements-lock.txt
+          python -m pip install pytest==9.2.0
+      - name: Run Python statistical reference suite
+        env:
+          PYTHONPATH: sidecar/python/src
+        run: python -m pytest -v sidecar/python/tests
+      - name: Run Rust workspace and live Rust-to-Python worker tests
+        shell: pwsh
+        run: |
+          $env:GRAPHY_PYTHON = (Get-Command python).Source
+          cargo test --locked
       - run: npm ci
         working-directory: apps/desktop
       - run: npm test
         working-directory: apps/desktop
+      - name: Bundle offline Python 3.12 worker for Windows x64
+        run: python scripts/bundle_windows_worker.py
       - run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis
         working-directory: apps/desktop
       - name: Launch native app and verify a populated grid
