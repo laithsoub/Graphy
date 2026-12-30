@@ -1311,3 +1311,36 @@ form.settingsForm {
   height:auto;
   margin:auto;
 }
+
+.formulaForm {
+  width: min(94vw, 480px);
+  overflow-wrap: anywhere;
+}
+.formulaPreview {
+  background: #edf8f5;
+  color: #08695b;
+  padding: 14px;
+  border-radius: 8px;
+}
+.formulaPreview p {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #475e6c;
+}
+.calculateBtn,
+.formulaInfo {
+  color: var(--green);
+}
+.formulaInfo {
+  min-width: 0;
+  max-width: 70%;
+  margin-right: 5px;
+}
+.formulaInfo small {
+  font-size: 12px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: #475e6c;
+  margin-right: 8px;
+}

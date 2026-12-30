@@ -248,6 +248,15 @@ impl Store {
             .values()
             .map(|b| (Arc::as_ptr(b) as usize, b.byte_size()))
     }
+    /// Drop a column and reindex later blocks without copying their Arrow buffers.
+    pub fn remove_column(&mut self, index: usize) {
+        let tail = self.blocks.split_off(&(index, 0));
+        self.blocks.extend(
+            tail.into_iter()
+                .filter(|((c, _), _)| *c != index)
+                .map(|((c, k), block)| ((c - 1, k), block)),
+        );
+    }
     pub fn patch(&mut self, mut patch: Patch) {
         for (key, (kind, changes)) in std::mem::take(&mut patch.0) {
             let mut cells = match self.blocks.get(&key) {

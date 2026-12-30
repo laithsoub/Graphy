@@ -1,4 +1,5 @@
 //! Commands stage on cheap snapshots. Only a fully validated edit becomes visible.
+mod formulas;
 mod graph_data;
 mod pzfx;
 pub mod scheduler;
@@ -18,7 +19,7 @@ mod wasm;
 const MAX_CELLS: usize = 1_048_576;
 const HISTORY: usize = 80;
 const HISTORY_MAX_BYTES: usize = 64 * 1024 * 1024;
-const CURRENT_FILE_VERSION: u32 = 2;
+const CURRENT_FILE_VERSION: u32 = 3;
 
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 static JOB_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -141,6 +142,16 @@ enum Command {
     },
     GetGraphData {
         id: String,
+    },
+    RemoveFormula {
+        id: String,
+        column: String,
+    },
+    SetFormula {
+        id: String,
+        column: Option<String>,
+        title: Option<String>,
+        formula: Formula,
     },
     Rename {
         id: String,
@@ -369,7 +380,8 @@ impl Snapshot {
         let mut width = 0;
         let mut append = |record: Vec<&str>| -> Fallible<()> {
             if height == 0 {
-                width = record.len()
+                width = record.len();
+                formulas::check_raw(&t.schema, c..c.saturating_add(width).min(t.schema.width()))?;
             }
             if record.len() != width {
                 return Err(format!(
@@ -412,9 +424,30 @@ impl Snapshot {
         let count = t.row_count.max(r + height);
         self.rows(id, count)?;
         self.stores.get_mut(id).unwrap().patch(patch);
-        Ok(())
+        self.recalculate(id, r..r + height, c..c + width)
     }
+    fn recalculate(
+        &mut self,
+        id: &str,
+        rows: std::ops::Range<usize>,
+        cols: std::ops::Range<usize>,
+    ) -> Fallible<()> {
+        let schema = &self.table(id)?.schema;
+        if !schema.has_formulas() {
+            return Ok(());
+        }
+        let schema = schema.clone();
+        formulas::refresh(
+            &schema,
+            self.stores.get_mut(id).unwrap(),
+            Some((rows, cols)),
+        )
+    }
+    #[cfg(test)]
     fn file(&self) -> Fallible<String> {
+        self.file_with_caches(|_| true)
+    }
+    fn file_with_caches(&self, clean: impl Fn(&str) -> bool) -> Fallible<String> {
         let non_default_rows: BTreeMap<String, RowIndex> = self
             .row_indices
             .iter()
@@ -422,15 +455,26 @@ impl Snapshot {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         serde_json::to_string(&File {
-            file_version: CURRENT_FILE_VERSION,
+            file_version: if self
+                .doc
+                .nodes
+                .iter()
+                .any(|n| matches!(&n.payload,Payload::Data{table} if table.schema.has_formulas()))
+            {
+                CURRENT_FILE_VERSION
+            } else {
+                2
+            },
             document: self.doc.clone(),
             cells: self
                 .stores
                 .iter()
                 .map(|(id, s)| {
+                    let schema = &self.table(id).unwrap().schema;
                     (
                         id.clone(),
                         s.populated()
+                            .filter(|(_, c, _)| !schema.calculated(*c))
                             .map(|(r, c, cell)| (r, c, display(&cell), cell.excluded))
                             .collect(),
                     )
@@ -439,7 +483,12 @@ impl Snapshot {
             row_indices: non_default_rows,
             definitions: self.definitions.clone(),
             graph_definitions: self.graph_definitions.clone(),
-            caches: self.caches.clone(),
+            caches: self
+                .caches
+                .iter()
+                .filter(|(id, _)| clean(id))
+                .map(|(id, cache)| (id.clone(), cache.clone()))
+                .collect(),
         })
         .map_err(|e| e.to_string())
     }
@@ -466,6 +515,9 @@ impl Snapshot {
             match &n.payload {
                 Payload::Data { table: t } => {
                     t.schema.validate()?;
+                    if file_version < 3 && t.schema.has_formulas() {
+                        return Err("Calculated columns require project format 3.".into());
+                    }
                     if t.storage_id != n.id
                         || !n.inputs.is_empty()
                         || !(1..=MAX_ROWS).contains(&t.row_count)
@@ -483,7 +535,11 @@ impl Snapshot {
                     let mut patch = Patch::default();
                     let mut seen = BTreeSet::new();
                     for (r, c, s, excluded) in cells.remove(&n.id).ok_or("Missing table data")? {
-                        if r >= t.row_count || c >= t.schema.width() || !seen.insert((r, c)) {
+                        if r >= t.row_count
+                            || c >= t.schema.width()
+                            || t.schema.calculated(c)
+                            || !seen.insert((r, c))
+                        {
                             return Err("Invalid stored coordinate.".into());
                         }
                         let field = t.schema.field(c);
@@ -494,6 +550,7 @@ impl Snapshot {
                         patch.put(r, c, field, Cell { value, excluded })
                     }
                     store.patch(patch);
+                    formulas::refresh(&t.schema, &mut store, None)?;
                     stores.insert(n.id.clone(), store);
                     resolved_row_indices.insert(n.id.clone(), row_idx);
                     data_schemas.insert(n.id.clone(), t.schema.kind());
@@ -847,7 +904,11 @@ impl Session {
 
         match cmd {
             Command::State => return Ok(self.state()),
-            Command::Save => return Ok(Json::String(self.active.file()?)),
+            Command::Save => {
+                return Ok(Json::String(self.active.file_with_caches(|id| {
+                    self.scheduler.status(id) == Some(Status::Clean)
+                })?));
+            }
             Command::GetResult { ref id } => return self.result_payload(id),
             Command::GetGraphData { ref id } => return self.graph_payload(id),
             Command::RerunAnalysis { ref id } => {
@@ -871,6 +932,14 @@ impl Session {
                 rect.check(self.active.table(id)?)?;
                 let store = &self.active.stores[id];
                 let copy = matches!(cmd, Command::Copy { .. });
+                let plan: BTreeMap<_, _> = self
+                    .active
+                    .table(id)?
+                    .schema
+                    .formula_plan()?
+                    .into_iter()
+                    .map(|s| (s.output, s))
+                    .collect();
                 let mut lines = Vec::new();
                 let mut rows = Vec::new();
                 for r in rect.r..rect.r + rect.h {
@@ -881,7 +950,16 @@ impl Session {
                         if copy {
                             fields.push(display(&cell))
                         } else {
-                            row.push((display(&cell), cell.excluded))
+                            let label = if cell.value.is_none() {
+                                plan.get(&c)
+                                    .and_then(|step| formulas::warning(step, store, r))
+                            } else {
+                                None
+                            };
+                            row.push((
+                                label.map(str::to_owned).unwrap_or_else(|| display(&cell)),
+                                cell.excluded,
+                            ))
                         }
                     }
                     if copy {
@@ -1251,6 +1329,49 @@ impl Session {
                             .validate_axes_for(&next.table(source)?.schema)?;
                         changed = Some(vec![id]);
                     }
+                    Command::RemoveFormula { id, column } => {
+                        next.remove_formula(&id, &column)?;
+                        changed = Some(vec![id]);
+                    }
+                    Command::SetFormula {
+                        id,
+                        column,
+                        title,
+                        formula,
+                    } => {
+                        let node = next
+                            .doc
+                            .nodes
+                            .iter_mut()
+                            .find(|n| n.id == id)
+                            .ok_or("Unknown table")?;
+                        let Payload::Data { table } = &mut node.payload else {
+                            return Err("Select a data table.".into());
+                        };
+                        let TableSchema::MultipleVariables { columns } = &mut table.schema else {
+                            return Err("Select a Multiple Variables table.".into());
+                        };
+                        if let Some(key) = column {
+                            let target = columns.iter_mut()
+                                .find(|v| v.id == key && v.formula.is_some())
+                                .ok_or("Choose a calculated column. Source columns cannot be replaced.")?;
+                            target.formula = Some(formula);
+                        } else {
+                            let mut i = columns.len() + 1;
+                            while columns.iter().any(|v| v.id == format!("calc{i}")) {
+                                i += 1;
+                            }
+                            columns.push(Variable {
+                                id: format!("calc{i}"),
+                                title: name(title.ok_or("Enter a variable name.")?)?,
+                                role: VariableRole::Continuous,
+                                formula: Some(formula),
+                            });
+                        }
+                        table.schema.validate()?;
+                        formulas::refresh(&table.schema, next.stores.get_mut(&id).unwrap(), None)?;
+                        changed = Some(vec![id]);
+                    }
                     Command::Rename { id, title, column } => {
                         let n = next
                             .doc
@@ -1437,6 +1558,7 @@ impl Session {
                         let exclude = matches!(edit, Command::Exclude { .. });
                         let t = next.table(id)?;
                         rect.check(t)?;
+                        formulas::check_raw(&t.schema, rect.c..rect.c + rect.w)?;
                         let mut patch = Patch::default();
                         for r in rect.r..rect.r + rect.h {
                             for c in rect.c..rect.c + rect.w {
@@ -1457,6 +1579,7 @@ impl Session {
                             }
                         }
                         next.stores.get_mut(id).unwrap().patch(patch);
+                        next.recalculate(id, rect.r..rect.r + rect.h, rect.c..rect.c + rect.w)?;
                         changed = Some(vec![id.clone()]);
                     }
                     _ => unreachable!(),

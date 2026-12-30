@@ -1,6 +1,6 @@
 # Graphy handover
 
-Updated 30 December 2026 · Windows x64 only · 0.4.1 · Phase 4 in progress
+Updated 30 December 2026 · Windows x64 only · 0.4.2 · Phase 4 in progress
 
 ## Start here
 
@@ -8,13 +8,20 @@ Work in [laithsoub/Graphy](https://github.com/laithsoub/Graphy) on `main`. Read 
 
 Graphy is an offline scientific workspace for schema-constrained experiments. The long-term goal is functional parity with Prism 10. Every project connects Data Tables, Info Sheets, Results, Graphs and Layouts through a directed acyclic graph. Keep selection, focus, scroll, zoom and dialogs out of the serialized project. Preserve the staged delivery order. Finish and verify one working workflow before starting the next.
 
-**Next engineering task** — Add live calculated columns to Multiple Variables. Start with a ratio of two continuous columns referenced by stable ID. Keep inputs unchanged, propagate missingness and exclusions, flag zero denominators and reject cycles. Test recalculation through edits, undo, save/reopen, correlations and scatter plots. Continue with transforms, logistic/Poisson/Cox regression, Nested models and simulation. Preserve the [Office requirements](docs/architecture/office.md). Edit the repository directly when write access is available, run the tests and commit working changes.
+**Next engineering task** — Add binary logistic regression to Multiple Variables. Support a 0/1 response (including a calculated threshold), explicit predictors, reference levels, odds ratios, confidence intervals, case counts and separation diagnostics. Add numerical references, a live worker test and UI coverage. Continue with Poisson and Cox regression, Nested models, transformations and simulation. Preserve the [Office requirements](docs/architecture/office.md). Edit the repository directly when write access is available, run the tests and commit working changes.
+
+## Phase 4 checkpoint · 0.4.2
+
+- **Live calculated columns** are available under **Multiple Variables → Calculate**. See [the editor](apps/desktop/src/FormulaEditor.tsx), [formula graph](crates/document/src/formulas.rs), [evaluation](crates/engine/src/formulas.rs) and [file semantics](docs/architecture/model.md#live-calculated-columns). Nine operations support arithmetic, logs, normalization, sample z-scores and conditional values. Double-click calculated cells to edit. Remove unused columns from the editor. Source edits, exclusions, undo and redo recalculate dependent values.
+- **Try it** with [Graphy-Calculated-Columns.graphy](examples/Graphy-Calculated-Columns.graphy). Edit D1 from 5 to 2. Expect E1 to become 20 and G1 to become 1. Check the linked scatter plot and Pearson results. Enter zero in D1 and expect a division warning, seven valid points and seven complete cases. Undo twice to recover the original eight.
+- **Checks** cover [formula and project behavior](crates/engine/src/tests.rs), [real worker, graph and cache consistency](crates/compute/tests/worker_roundtrip.rs) and [UI workflows](tests/desktop/formulas_ui.py). The statistical worker stays at 0.4.1. Formulas run in Rust. Recheck the removal guard if new analysis families introduce other variable selectors.
+- Formula projects require Graphy 0.4.2 or newer. The editor offers fixed operations on continuous variables. Free-form expressions, cross-table references and changing raw types after creation remain outside this increment.
 
 ## Phase 4 checkpoint · 0.4.1
 
 - **Multiple Variables** is the seventh table type. Set up continuous, categorical and label columns in [VariableEditor](apps/desktop/src/VariableEditor.tsx). Header paste accepts one TSV row. Types are fixed at creation. Rename a header to change its title while retaining the ID. Scatter axes reference two distinct continuous IDs. Switching axes resets the displayed scale and range. Double-click a point to navigate to the correct Y cell.
 - **Analysis** now supports Pearson and Spearman matrices with two-sided P values, PCA with selectable standardization and multiple linear regression with categorical predictors. Read the [selection and output contract](docs/architecture/worker.md) and [implementation](sidecar/python/src/graphy_worker/stats/variables.py). The shared complete-case mask only includes selected variables. The [PCA result figures](apps/desktop/src/PcaPlot.tsx) export to SVG. The biplot shows up to 2,000 cases, with full scores available via Copy TSV.
-- **Remaining work** includes calculated variables, adding or changing column types after creation, more scatter aesthetics, additional regression families, Nested and the outstanding statistical and wrangling tasks. The file format remains v2. Earlier binaries cannot open projects containing the new schema.
+- **Remaining work at 0.4.1** included calculated variables, adding or changing column types after creation, more scatter aesthetics, additional regression families, Nested and the outstanding statistical and wrangling tasks. The file format remains v2. Earlier binaries cannot open projects containing the new schema.
 - **Checks** — [Worker numerical references](sidecar/python/tests/test_variables.py), [live case workflow](crates/compute/tests/worker_roundtrip.rs), [UI coverage](tests/desktop/variables_ui.py). The optional `GRAPHY_VARIABLE_DEMO` environment variable points at the synthetic battery endurance demo to exercise cached results and PCA SVG export.
 
 ## Phase 4 checkpoint · 0.4.0
@@ -42,7 +49,7 @@ This increment follows [f2f5e76](https://github.com/laithsoub/Graphy/commit/f2f5
 | UI & Settings | [Main window](apps/desktop/src/main.tsx), [Grid](apps/desktop/src/Grid.tsx), [AnalyzeModal](apps/desktop/src/AnalyzeModal.tsx), [ResultView](apps/desktop/src/ResultView.tsx), [SettingsModal](apps/desktop/src/SettingsModal.tsx) | React 19, strict TypeScript and Canvas2D. Data tables, Results and Graphs families are active in the Navigator; Settings & Updates modal configures GitHub repo/channel/fine-grained PAT and downloads/runs updates. |
 | Packaging & CI | [Windows workflow](.github/workflows/desktop.yml), [Worker bundler](scripts/bundle_windows_worker.py) | Runs `pytest`, live Rust↔Python `cargo test --locked`, `npm test`, bundles official embeddable Python 3.12 + locked `win_amd64` wheels into `apps/desktop/src-tauri/resources/worker/`, builds the Windows x64 NSIS installer and runs the `GRAPHY_VERIFY_STARTUP=1` launch check. |
 
-Info sheets and Layouts remain empty for Phases 4–5. The `.graphy` format is `fileVersion: 2` (storing `definitions`, `graphDefinitions`, `rowIndices` and validated `caches`) while retaining full backward-compatible loading of Phase 1 (`fileVersion: 1`) files. Never rename a Graphy file to a Prism extension.
+Info sheets and Layouts remain empty for Phases 4–5. The `.graphy` format uses v3 when formulas exist and otherwise writes v2 (storing `definitions`, `graphDefinitions`, `rowIndices` and validated `caches`) while retaining full backward-compatible loading of Phase 1 (`fileVersion: 1`) files. Never rename a Graphy file to a Prism extension.
 
 ## Reproduce the build
 
@@ -89,7 +96,7 @@ The installer lands under `target/x86_64-pc-windows-msvc/release/bundle/nsis/` a
   - `npm --prefix apps/desktop test`, `build`, `build:web`: **4 passed**, clean strict TypeScript check, Vite desktop bundle, and WASM web bundle.
   - Playwright browser tests (`smoke.py`, `analysis_ui.py`, `graph_ui.py`, `capacity.py`): **all 4 passed with 0 page errors** (verifying all 5 plot types, KDE violin polygons, log10 + Y-axis break `60..70`, significance brackets, point-to-row navigation via both Jump button and double-click, XY log10 non-positive point warnings, live DAG scalar hooks + stale invalidation, Settings modal, 16,777,216 sparse end cell, and 100k-cell paste in `0.11s`).
 - **Pending real Windows desktop checks**:
-  - Install `Graphy_0.4.1_x64-setup.exe` from its Windows CI run on a Windows x64 PC without system Python and test the new case analyses and graph controls, PZFX import, offline Column/Grouped/XY analyses, vector graph zoom/inspector/point-to-row navigation, Settings → fine-grained PAT storage & GitHub Actions update check/download, native Save/Open dialogs, Excel clipboard and 100%/125%/150% DPI scaling.
+  - Install `Graphy_0.4.2_x64-setup.exe` from its Windows CI run on a Windows x64 PC without system Python and test calculated columns, case analyses and graph controls, PZFX import, offline Column/Grouped/XY analyses, vector graph zoom/inspector/point-to-row navigation, Settings → fine-grained PAT storage & GitHub Actions update check/download, native Save/Open dialogs, Excel clipboard and 100%/125%/150% DPI scaling.
 - **Outstanding performance/model items carried forward**:
   - Recovery still passes a full JSON snapshot through the UI bridge; move recovery to background incremental journaling and record peak memory, scroll frame times and edit-to-paint p95 before claiming dense-project save performance.
   - Summary-entry table layouts (`meanSdN`, `meanSemN`, `meanUpperLower`) remain reserved for later phases.
@@ -99,7 +106,7 @@ The installer lands under `target/x86_64-pc-windows-msvc/release/bundle/nsis/` a
 1. **Phase 1 (Complete)** — Native shell, schema rules, DAG and virtualized grid. Keep Phase 1 tests passing.
 2. **Phase 2 (Complete; Windows CI run 52784589086 green)** — Private stdio worker protocol v1 (`J`/`B`/`E` + Arrow IPC), offline Python 3.12 packaging, lock-free immutable snapshots, session/generation/input/job rechecks, cancellation/timeout/restart/provenance, and all 9 statistical families with published-reference `pytest` suites.
 3. **Phase 3 (Complete, Windows build 0.3.1 passed)** — Custom selectable SVG vector graph scene (zero chart libraries) with zoom, linear/log10/log2 axes, multi-segment axis breaks, error bars, scatter/bar/bubble/violin/box plots, point-to-row navigation, inspector, live DAG scalar hooks, significance brackets, EMF-preserving physical-point geometry, and Settings menu GitHub updater with Windows DPAPI-encrypted fine-grained PAT support.
-4. **Phase 4 (In progress)** — Contingency, Survival, Parts of Whole and Multiple Variables are available. Complete Nested, additional tests and models, calculated columns, filtering, reshape, transforms and simulation.
+4. **Phase 4 (In progress)** — Contingency, Survival, Parts of Whole and Multiple Variables with calculated columns are available. Complete Nested, additional tests and models, filtering, reshape, transforms and simulation.
 5. **Phase 5** — Implement multi-graph layouts, style and pipeline copying, versioned project archives, XLSX and PZFX interchange, native vector clipboard, 1200 DPI publication outputs and [Windows Office interoperability](docs/architecture/office.md). Double-click editing in the supervisor's Prism is the success condition. A picture or an attached file alone does not pass.
 
 ## Office dependencies still needed

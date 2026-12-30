@@ -27,6 +27,7 @@ import {
   type Rect,
   type Session,
 } from "./model";
+import { expression } from "./FormulaEditor";
 import { rpc } from "./bridge";
 
 const palette = [
@@ -51,6 +52,7 @@ type Props = {
   change: (input: Record<string, unknown>) => Promise<boolean>;
   notify: (msg: string) => void;
   rename: (id: string, title: string) => void;
+  calculate: (index: number, row: number, editing: boolean) => void;
   jumpTarget?: { row: number; col: number; nonce: number } | null;
 };
 export function Grid({
@@ -59,6 +61,7 @@ export function Grid({
   change,
   notify,
   rename,
+  calculate,
   jumpTarget,
 }: Props) {
   const {
@@ -87,6 +90,11 @@ export function Grid({
   });
   const [ready, setReady] = useState(false);
   const rect = bounds(start, end);
+  const variables =
+    table.schema.kind === "multipleVariables"
+      ? table.schema.columns
+      : undefined;
+  const formula = variables?.[start.c]?.formula;
   const z = zoom / 100,
     side = Math.round(Math.max(51, 15 + String(rows).length * 8) * z),
     rh = Math.round(33 * z),
@@ -224,7 +232,9 @@ export function Grid({
             v,
             tx,
             b + rh / 2 + 1,
-            ex ? "#aa5450" : "#223047",
+            ex || (variables?.[c].formula && v.startsWith("#"))
+              ? "#aa5450"
+              : "#223047",
             c === 0 ? 550 : 440,
             label ? "left" : "right",
             13,
@@ -296,7 +306,11 @@ export function Grid({
         box(left(i), split, cw, head - split, on ? "#dcf3ed" : "#f8f9fb");
         const label =
           table.schema.kind === "multipleVariables"
-            ? letters(g.index) + " · " + table.schema.columns[i].role
+            ? letters(g.index) +
+              " · " +
+              (variables?.[i].formula
+                ? "ƒx " + variables[i].formula!.kind
+                : table.schema.columns[i].role)
             : g.index < 0
               ? "x" in table.schema
                 ? "X"
@@ -374,6 +388,10 @@ export function Grid({
     move(r, c, e.shiftKey);
   }
   function edit(value = get(start.r, start.c)[0], point = start) {
+    if (variables?.[point.c]?.formula) {
+      calculate(point.c, point.r, true);
+      return;
+    }
     cancel.current = false;
     setEditor({ value, point });
   }
@@ -517,6 +535,16 @@ export function Grid({
           <Trash2 />
           Clear
         </button>
+        {variables && (
+          <button
+            className="calculateBtn"
+            aria-label="Calculate"
+            disabled={!variables.some((v) => v.role === "continuous")}
+            onClick={() => calculate(start.c, start.r, false)}
+          >
+            <b>ƒx</b> Calculate
+          </button>
+        )}
         <button
           className="ml-auto"
           onClick={() => {
@@ -534,7 +562,8 @@ export function Grid({
           aria-label="Cell value"
           key={address + "-" + session.document.revision + "-" + value}
           defaultValue={value}
-          placeholder="Enter a value"
+          readOnly={!!formula}
+          placeholder={formula ? "Missing input" : "Enter a value"}
           onFocus={(e) => e.target.select()}
           onBlur={(e) => {
             const field = e.target;
@@ -557,6 +586,17 @@ export function Grid({
             }
           }}
         />
+        {formula && variables && (
+          <button
+            className="formulaInfo"
+            aria-label="Edit formula"
+            title={expression(formula, variables)}
+            onClick={() => calculate(start.c, start.r, true)}
+          >
+            <b>ƒx</b>
+            <small>{expression(formula, variables)}</small>Edit formula
+          </button>
+        )}
         {ex && <em>Excluded</em>}
       </div>
       <div className="viewport">

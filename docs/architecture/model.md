@@ -182,3 +182,13 @@ type ValueLayout =
 The proposed Graphy ZIP stores the manifest and edge lists in `document.json`, data and metadata in `data/*.csv` and `data/*.meta.json`, and definitions under `info/`, `analyses/`, `graphs/` and `layouts/`. Result tabs reference the analysis cache by tab ID. A reader must validate archive paths, size limits, IDs, schema versions and references before opening a session. Treat compatibility with third-party `.prism` projects as unverified until demonstrated with interchange fixtures.
 
 See the [example project](review.md) for a concrete graph and the [worker protocol](worker.md) for snapshot transfer.
+
+## Live calculated columns
+
+A Multiple Variables column may carry a tagged `formula` object. All referenced columns and outputs must be continuous and belong to this table. References use stable column IDs. A topological sort rejects cycles before publication. Sheet-level dependencies keep using the existing project DAG.
+
+- `setFormula` takes the table ID, a title for a new column or a calculated column ID for replacement, and the formula object. Rename through the existing header command. `removeFormula` refuses to remove any column used by a formula, analysis or scatter axis.
+- Each operation has a `source`. Binary operations also use `other` and preserve operand order. The threshold returns `below` if the input is strictly less than `cutoff`, and `otherwise` at or above the cutoff.
+- Normalize maps the included minimum and maximum to 0 and 100. Standardize uses the included mean and sample SD. Excluded values are evaluated against that same scale, retain their exclusion and can fall outside 0–100. The engine revisits affected rows for arithmetic and the populated table for a changed aggregate or its descendants.
+- Missing operands produce blanks. Division by zero, nonpositive logs, unusable scales and arithmetic overflow display `#DIV/0!`, `#DOMAIN!`, `#SCALE!` and `#NUM!` respectively. These annotations never enter storage, TSV or statistics. Downstream formulas see missing values. A valid output inherits exclusions from either operand.
+- In memory, derived cells use immutable numeric Arrow blocks alongside the measurements. The v3 project envelope stores definitions and raw cells only, rejects supplied values for calculated columns and rebuilds the derived blocks during open. Projects without calculations still save as v2. The inner document format stays at 1. Save excludes pending or stale analysis caches so reopen schedules fresh work.

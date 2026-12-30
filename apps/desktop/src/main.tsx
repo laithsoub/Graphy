@@ -50,6 +50,7 @@ import {
 import { native, rpc, download, recovery, subscribeSession } from "./bridge";
 import { Grid } from "./Grid";
 import { VariableEditor, initialVariables } from "./VariableEditor";
+import { FormulaEditor } from "./FormulaEditor";
 import { AnalyzeModal } from "./AnalyzeModal";
 import { ResultView } from "./ResultView";
 import { GraphView } from "./graphs/GraphView";
@@ -112,6 +113,11 @@ function App() {
   const [active, setActive] = useState("");
   const [modal, setModal] = useState<Modal>();
   const [showSettings, setShowSettings] = useState(false);
+  const [formulaState, setFormulaState] = useState<{
+    index: number;
+    row: number;
+    editing: boolean;
+  }>();
   const [analyzeState, setAnalyzeState] = useState<{
     source: DataNode;
     editing?: {
@@ -353,11 +359,18 @@ function App() {
       if (e.key === "Escape") {
         setModal(undefined);
         setAnalyzeState(null);
+        setFormulaState(undefined);
         setShowSettings(false);
         setMenu(false);
         return;
       }
-      if (modal || analyzeState || showSettings || !(e.ctrlKey || e.metaKey))
+      if (
+        modal ||
+        analyzeState ||
+        formulaState ||
+        showSettings ||
+        !(e.ctrlKey || e.metaKey)
+      )
         return;
       const k = e.key.toLowerCase();
       if (k === "s") {
@@ -761,6 +774,9 @@ function App() {
                 session={session}
                 change={change}
                 notify={notify}
+                calculate={(index, row, editing) =>
+                  setFormulaState({ index, row, editing })
+                }
                 jumpTarget={
                   jumpTarget && jumpTarget.tableId === activeDataNode.id
                     ? jumpTarget
@@ -838,6 +854,37 @@ function App() {
       {showSettings && (
         <SettingsModal onClose={() => setShowSettings(false)} notify={notify} />
       )}
+      {formulaState &&
+        activeDataNode?.payload.table.schema.kind === "multipleVariables" && (
+          <FormulaEditor
+            {...formulaState}
+            columns={activeDataNode.payload.table.schema.columns}
+            close={() => setFormulaState(undefined)}
+            save={async (formula, title) => {
+              const schema = activeDataNode.payload.table.schema;
+              if (schema.kind !== "multipleVariables") return false;
+              const { editing, index, row } = formulaState;
+              const id = activeDataNode.id;
+              const ok = await change({
+                op: formula ? "setFormula" : "removeFormula",
+                id,
+                column: editing ? schema.columns[index].id : undefined,
+                title,
+                formula,
+              });
+              if (ok) {
+                setFormulaState(undefined);
+                setJumpTarget({
+                  tableId: id,
+                  row,
+                  col: editing ? index : schema.columns.length,
+                  nonce: Date.now(),
+                });
+              }
+              return ok;
+            }}
+          />
+        )}
       {analyzeState && (
         <AnalyzeModal
           source={analyzeState.source}

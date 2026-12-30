@@ -570,3 +570,184 @@ fn variable_rename_keeps_graph_bindings_and_rejects_ambiguous_names() {
     assert_eq!(g["definition"]["yAxis"]["title"], "Custom");
     assert_eq!(g["series"][0]["title"], "New B");
 }
+
+fn cases() -> Session {
+    setup(json!({"kind":"multipleVariables","columns":[
+        {"id":"a","title":"A","role":"continuous"},
+        {"id":"b","title":"B","role":"continuous"},
+        {"id":"c","title":"C","role":"categorical"}]}))
+}
+fn calculate(s: &mut Session, title: &str, formula: Json) {
+    s.dispatch(json!({"op":"setFormula","id":"t1","title":title,"formula":formula}))
+        .unwrap();
+}
+fn derived(s: &mut Session, h: usize, w: usize) -> Json {
+    s.dispatch(json!({"op":"tile","id":"t1","rect":{"r":0,"c":3,"w":w,"h":h}}))
+        .unwrap()
+}
+#[test]
+fn formulas_recalculate_and_round_trip_only_raw_cells() {
+    let mut s = cases();
+    paste(&mut s, "100\t10\n8\t0\n3\t\n-2\t1").unwrap();
+    calculate(
+        &mut s,
+        "Ratio",
+        json!({"kind":"ratio","source":"a","other":"b"}),
+    );
+    calculate(&mut s, "Log", json!({"kind":"log10","source":"calc4"}));
+    assert_eq!(
+        derived(&mut s, 4, 2),
+        json!([
+            [["10", false], ["1", false]],
+            [["#DIV/0!", false], ["", false]],
+            [["", false], ["", false]],
+            [["-2", false], ["#DOMAIN!", false]]
+        ])
+    );
+    assert_eq!(
+        s.dispatch(json!({"op":"copy","id":"t1","rect":{"r":1,"c":3,"w":2,"h":1}}))
+            .unwrap(),
+        "\t"
+    );
+    s.dispatch(json!({"op":"rename","id":"t1","column":"b","title":"Mass"}))
+        .unwrap();
+    s.dispatch(json!({"op":"exclude","id":"t1","rect":{"r":0,"c":1,"w":1,"h":1}}))
+        .unwrap();
+    assert_eq!(derived(&mut s, 1, 2), json!([[["10", true], ["1", true]]]));
+    paste(&mut s, "1000").unwrap();
+    assert_eq!(derived(&mut s, 1, 2)[0][1], json!(["2", true]));
+    s.dispatch(json!({"op":"undo"})).unwrap();
+    assert_eq!(derived(&mut s, 1, 2)[0][1], json!(["1", true]));
+    s.dispatch(json!({"op":"redo"})).unwrap();
+    let saved = s.active.file().unwrap();
+    let mut file: Json = serde_json::from_str(&saved).unwrap();
+    assert_eq!(file["fileVersion"], 3);
+    assert_eq!(file["cells"]["t1"].as_array().unwrap().len(), 7);
+    s.dispatch(json!({"op":"open","text":saved})).unwrap();
+    assert_eq!(derived(&mut s, 1, 2)[0][1], json!(["2", true]));
+    file["fileVersion"] = json!(2);
+    assert!(Snapshot::open(&file.to_string()).is_err());
+    file["fileVersion"] = json!(3);
+    file["cells"]["t1"][0] = json!([0, 3, "99", false]);
+    assert!(Snapshot::open(&file.to_string()).is_err());
+    s.dispatch(json!({"op":"clear","id":"t1","rect":{"r":0,"c":0,"w":2,"h":1}}))
+        .unwrap();
+    assert_eq!(derived(&mut s, 1, 2), json!([[["", false], ["", false]]]));
+}
+
+#[test]
+fn aggregate_formulas_recompute_other_rows_and_follow_exclusions() {
+    let mut s = cases();
+    paste(&mut s, "1\n2\n3").unwrap();
+    calculate(&mut s, "Percent", json!({"kind":"normalize","source":"a"}));
+    calculate(&mut s, "Z", json!({"kind":"standardize","source":"a"}));
+    calculate(
+        &mut s,
+        "Flag",
+        json!({"kind":"threshold","source":"calc4","cutoff":50,"below":-1,"otherwise":1}),
+    );
+    let v = derived(&mut s, 3, 3);
+    assert_eq!(v[1][0][0], "50");
+    assert_eq!(v[1][2][0], "1");
+    for i in 0..3 {
+        assert!(
+            (v[i][1][0].as_str().unwrap().parse::<f64>().unwrap() - (i as f64 - 1.)).abs() < 1e-12
+        );
+    }
+    paste(&mut s, "2").unwrap();
+    assert_eq!(derived(&mut s, 3, 3)[1][2][0], "-1");
+    s.dispatch(json!({"op":"exclude","id":"t1","rect":{"r":2,"c":0,"w":1,"h":1}}))
+        .unwrap();
+    assert_eq!(derived(&mut s, 3, 3)[0][0][0], "#SCALE!");
+    paste(&mut s, "1").unwrap();
+    let v = derived(&mut s, 3, 3);
+    assert_eq!(v[1][0][0], "100");
+    assert_eq!(v[2][0], json!(["200", true]));
+    assert_eq!(v[2][2], json!(["1", true]));
+}
+
+#[test]
+fn calculation_edits_are_atomic_and_allow_forward_references() {
+    let mut s = cases();
+    paste(&mut s, "2\t3\tcat").unwrap();
+    calculate(
+        &mut s,
+        "Sum",
+        json!({"kind":"sum","source":"a","other":"b"}),
+    );
+    calculate(
+        &mut s,
+        "Product",
+        json!({"kind":"product","source":"a","other":"b"}),
+    );
+    s.dispatch(json!({"op":"setFormula","id":"t1","column":"calc4","formula":{"kind":"difference","source":"calc5","other":"a"}})).unwrap();
+    assert_eq!(derived(&mut s, 1, 2)[0][0][0], "4");
+    paste(&mut s, "4").unwrap();
+    assert_eq!(derived(&mut s, 1, 2)[0][0][0], "8");
+    let before = s.active.file().unwrap();
+    for (column, source) in [
+        ("calc5", "calc4"),
+        ("calc4", "calc4"),
+        ("a", "b"),
+        ("calc4", "unknown"),
+        ("calc4", "c"),
+    ] {
+        assert!(s.dispatch(json!({"op":"setFormula","id":"t1","column":column,"formula":{"kind":"ln","source":source}})).is_err());
+    }
+    for op in ["exclude", "clear"] {
+        assert!(s
+            .dispatch(json!({"op":op,"id":"t1","rect":{"r":0,"c":0,"w":4,"h":1}}))
+            .is_err());
+    }
+    assert!(paste(&mut s, "99\t22\tdog\t111").is_err());
+    assert_eq!(s.active.file().unwrap(), before);
+    paste(&mut s, "1e308").unwrap();
+    assert_eq!(derived(&mut s, 1, 2)[0][1][0], "#NUM!");
+}
+
+#[test]
+fn normalization_handles_extreme_ranges_and_tight_clusters() {
+    let mut s = cases();
+    paste(&mut s, "-1e308\n0\n1e308").unwrap();
+    calculate(&mut s, "Percent", json!({"kind":"normalize","source":"a"}));
+    calculate(&mut s, "Z", json!({"kind":"standardize","source":"a"}));
+    let v = derived(&mut s, 3, 2);
+    assert_eq!(v[1][0][0], "50");
+    assert_eq!(v[2][1][0], "1");
+    paste(
+        &mut s,
+        "10000000000000000\n10000000000000002\n10000000000000004",
+    )
+    .unwrap();
+    assert_eq!(derived(&mut s, 3, 2)[1][1][0], "0");
+}
+
+#[test]
+fn remove_only_unused_calculated_columns_and_preserve_ids() {
+    let mut s = cases();
+    paste(&mut s, "2\t3").unwrap();
+    calculate(
+        &mut s,
+        "Sum",
+        json!({"kind":"sum","source":"a","other":"b"}),
+    );
+    calculate(&mut s, "Log", json!({"kind":"ln","source":"calc4"}));
+    calculate(
+        &mut s,
+        "Area",
+        json!({"kind":"product","source":"a","other":"b"}),
+    );
+    let remove = |column: &str| json!({"op":"removeFormula","id":"t1","column":column});
+    assert!(s.dispatch(remove("a")).is_err());
+    assert!(s.dispatch(remove("calc4")).is_err());
+    s.dispatch(remove("calc5")).unwrap();
+    assert_eq!(derived(&mut s, 1, 2)[0][1][0], "6");
+    s.dispatch(json!({"op":"undo"})).unwrap();
+    assert_eq!(derived(&mut s, 1, 3)[0][2][0], "6");
+    s.dispatch(json!({"op":"redo"})).unwrap();
+    s.dispatch(json!({"op":"createAnalysis","source":"t1","title":"Relations","operation":"variables.correlation","options":{"columns":["a","calc6"],"method":"pearson"}})).unwrap();
+    assert!(s.dispatch(remove("calc6")).is_err());
+    s.dispatch(remove("calc4")).unwrap();
+    paste(&mut s, "3").unwrap();
+    assert_eq!(derived(&mut s, 1, 1)[0][0][0], "9");
+}

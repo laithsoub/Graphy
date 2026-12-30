@@ -1,4 +1,6 @@
 //! Serializable project metadata. Viewport, history and scheduling stay outside this tree.
+mod formulas;
+pub use formulas::{Formula, FormulaStep};
 pub mod graphs;
 pub mod operations;
 pub mod results;
@@ -98,6 +100,8 @@ pub struct Variable {
     pub id: String,
     pub title: String,
     pub role: VariableRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formula: Option<Formula>,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -227,6 +231,7 @@ impl TableSchema {
         }
         let count = match self {
             Self::MultipleVariables { columns } => {
+                self.formula_plan()?;
                 let mut titles = BTreeSet::new();
                 for column in columns {
                     check(&column.id, &column.title, 1)?;

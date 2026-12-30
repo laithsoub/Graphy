@@ -775,3 +775,86 @@ fn live_case_table_workflow() {
     }
     worker.shutdown();
 }
+
+#[test]
+fn live_calculated_scatter_and_correlation() {
+    use compute::{prepare_job_request, DEFAULT_MEMORY_BUDGET};
+    use engine::Session;
+    let mut s = Session::default();
+    s.dispatch(json!({"op":"new","title":"Synthetic study · Energy use"}))
+        .unwrap();
+    let schema = json!({"kind":"multipleVariables","columns":[
+        {"id":"trip","title":"Run","role":"label"},
+        {"id":"speed","title":"Speed (km/h)","role":"continuous"},
+        {"id":"energy","title":"Energy (Wh)","role":"continuous"},
+        {"id":"distance","title":"Distance (km)","role":"continuous"}
+    ]});
+    s.dispatch(json!({"op":"create","schema":schema,"title":"Test rides","rows":20}))
+        .unwrap();
+    s.dispatch(json!({"op":"paste","id":"t1","text":"A\t10\t40\t5\nB\t15\t80\t8\nC\t20\t72\t6\nD\t25\t140\t10\nE\t30\t112\t7\nF\t35\t90\t5\nG\t40\t120\t6\nH\t45\t220\t10","r":0,"c":0})).unwrap();
+    for (title, formula) in [
+        (
+            "Wh per km",
+            json!({"kind":"ratio","source":"energy","other":"distance"}),
+        ),
+        (
+            "Relative use (%)",
+            json!({"kind":"normalize","source":"calc5"}),
+        ),
+        (
+            "Over budget",
+            json!({"kind":"threshold","source":"calc5","cutoff":16,"below":0,"otherwise":1}),
+        ),
+    ] {
+        s.dispatch(json!({"op":"setFormula","id":"t1","title":title,"formula":formula}))
+            .unwrap();
+    }
+    let st = s
+        .dispatch(json!({"op":"createGraph","source":"t1","title":"Energy use by speed"}))
+        .unwrap();
+    let gid = &st["document"]["nodes"][1]["id"];
+    let graph = json!({"op":"getGraphData","id":gid});
+    let mut def = s.dispatch(graph.clone()).unwrap()["definition"].clone();
+    def["variableAxes"] = json!(["speed", "calc5"]);
+    def["yAxis"]["title"] = json!("Wh per km");
+    s.dispatch(json!({"op":"updateGraph","id":gid,"definition":def}))
+        .unwrap();
+    s.dispatch(json!({"op":"createAnalysis","source":"t1","title":"Energy use","operation":"variables.correlation","options":{"columns":["speed","calc5"],"method":"pearson"}})).unwrap();
+    let mut worker = WorkerSupervisor::new(discover_worker());
+    for iteration in 0..3 {
+        let points = s.dispatch(graph.clone()).unwrap()["series"][0]["points"].clone();
+        assert_eq!(points.as_array().unwrap().len(), 8);
+        assert_eq!(points[0]["y"], if iteration == 0 { 8. } else { 20. });
+        assert_eq!(points[0]["excluded"], iteration == 2);
+        let mut jobs = s.claim_analysis_jobs(1);
+        let job = jobs.pop().unwrap();
+        let req = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
+        let out = worker
+            .execute_job(&req, &CancelToken::new(), |_| {})
+            .unwrap();
+        let tab = &out.tabs[0];
+        assert_eq!(tab.scalars["n"], if iteration == 2 { 7 } else { 8 });
+        let r = tab.scalars["pairs"]["calc5"]["speed"].as_f64().unwrap();
+        if iteration == 1 {
+            assert!(r < 0.9)
+        } else {
+            assert!((1. - r).abs() < 1e-12)
+        }
+        assert!(s.publish_job_success(&job.receipt, out.tabs, out.warnings, out.provenance));
+        let saved = s.dispatch(json!({"op":"save"})).unwrap();
+        s.dispatch(json!({"op":"open","text":saved})).unwrap();
+        assert!(s.claim_analysis_jobs(1).is_empty());
+        if iteration == 0 {
+            s.dispatch(json!({"op":"edit","id":"t1","r":0,"c":3,"text":"2"}))
+                .unwrap();
+            let pending = s.dispatch(json!({"op":"save"})).unwrap();
+            let file: serde_json::Value = serde_json::from_str(pending.as_str().unwrap()).unwrap();
+            assert!(file.get("caches").is_none());
+            s.dispatch(json!({"op":"open","text":pending})).unwrap();
+        } else if iteration == 1 {
+            s.dispatch(json!({"op":"exclude","id":"t1","rect":{"r":0,"c":2,"w":1,"h":1}}))
+                .unwrap();
+        }
+    }
+    worker.shutdown();
+}

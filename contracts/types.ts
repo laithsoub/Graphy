@@ -10,7 +10,13 @@ export type ValueLayout =
 
 export type Series = NamedColumn & { values: ValueLayout };
 
+export type Formula =
+  | { kind: "sum" | "difference" | "ratio" | "product"; source: Id; other: Id }
+  | { kind: "log10" | "ln" | "normalize" | "standardize"; source: Id }
+  | { kind: "threshold"; source: Id; cutoff: number; below: number; otherwise: number };
+
 export type Variable = NamedColumn & {
+  formula?: Formula;
   role: "continuous" | "categorical" | "label";
 };
 
