@@ -207,7 +207,7 @@ export function SettingsModal({ onClose, notify }: Props) {
 
         <div className="versionBanner">
           <div>
-            <strong>Graphy {settings?.currentVersion ?? "0.3.1"}</strong>
+            <strong>Graphy {settings?.currentVersion ?? "0.4.0"}</strong>
             <span>
               Build commit:{" "}
               <code>{settings?.currentShortCommit ?? "…"}</code>

@@ -41,7 +41,7 @@ impl Block {
     }
     fn from_cells(kind: Field, cells: &[Cell]) -> Self {
         let values = match kind {
-            Field::Number => Values::Numbers(
+            Field::Number | Field::Count | Field::Nonnegative | Field::Status => Values::Numbers(
                 cells
                     .iter()
                     .map(|c| match c.value {

@@ -275,12 +275,23 @@ fn read_value(s: &str, field: Field) -> Fallible<Option<Value>> {
             }
             Value::Date((d - epoch()).num_days() as i32)
         }
-        Field::Number => Value::Number(
-            s.parse::<f64>()
+        Field::Number | Field::Count | Field::Nonnegative | Field::Status => {
+            let v = s
+                .parse::<f64>()
                 .ok()
                 .filter(|v| v.is_finite())
-                .ok_or("Expected a finite number")?,
-        ),
+                .ok_or("Expected a finite number")?;
+            match field {
+                Field::Count if !(0.0..=2147483647.0).contains(&v) || v.fract() != 0.0 => {
+                    return Err("Enter a whole count from 0 to 2,147,483,647".into())
+                }
+                Field::Nonnegative if v < 0.0 => return Err("Enter a nonnegative value".into()),
+                Field::Status if v != 0.0 && v != 1.0 => {
+                    return Err("Enter 1 for an event or 0 for censoring".into())
+                }
+                _ => Value::Number(v),
+            }
+        }
     }))
 }
 

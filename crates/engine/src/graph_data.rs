@@ -295,7 +295,9 @@ pub fn resolve_graph_payload(
                 }));
             }
         }
-        TableSchema::Grouped { groups, .. } => {
+        TableSchema::Grouped { groups, .. }
+        | TableSchema::Contingency { groups, .. }
+        | TableSchema::PartsOfWhole { groups, .. } => {
             for (idx, &r) in active_rows.iter().enumerate() {
                 let lbl = match store.get(r, 0).value {
                     Some(Value::Text(s)) if !s.trim().is_empty() => s,
@@ -350,7 +352,7 @@ pub fn resolve_graph_payload(
                 }));
             }
         }
-        TableSchema::Xy { y: y_series, .. } => {
+        TableSchema::Xy { y: y_series, .. } | TableSchema::Survival { y: y_series, .. } => {
             let mut phys_col = 1usize;
             for s in y_series {
                 let reps = s.width();
@@ -361,6 +363,16 @@ pub fn resolve_graph_payload(
                     let x_val = match x_cell.value {
                         Some(Value::Number(v)) if v.is_finite() => v,
                         Some(Value::Date(d)) => d as f64,
+                        _ if matches!(table.schema, TableSchema::Survival { .. }) => {
+                            let status = store.get(r, phys_col);
+                            if status.value.is_some() && !status.excluded {
+                                return Err(format!(
+                                    "Enter an elapsed time in row {} before plotting.",
+                                    r + 1
+                                ));
+                            }
+                            continue;
+                        }
                         _ => continue,
                     };
                     let rid = row_index.row_id(r).unwrap_or_else(|| format!("r{}", r + 1));
@@ -388,7 +400,9 @@ pub fn resolve_graph_payload(
                             }
                         }
                     }
-                    if !included_vals.is_empty() {
+                    if !included_vals.is_empty()
+                        && !matches!(table.schema, TableSchema::Survival { .. })
+                    {
                         x_groups.push(json!({
                             "categoryIndex": 0,
                             "x": x_val,
@@ -642,7 +656,7 @@ pub fn resolve_graph_payload(
     }
 
     let x_scale_kind = match &table.schema {
-        TableSchema::Xy { x, .. } => Some(x.scale),
+        TableSchema::Xy { x, .. } | TableSchema::Survival { x, .. } => Some(x.scale),
         _ => None,
     };
     let graph_status = scheduler.status(&graph_node.id).unwrap_or(Status::Clean);

@@ -242,7 +242,14 @@ export type Rect = Point & { h: number; w: number };
 export type Cell = [string, boolean];
 export type Band = NamedColumn & { start: number; count: number; index: number };
 export type Kind = TableSchema["kind"];
-export const kinds = { xy: "XY", column: "Column", grouped: "Grouped" };
+export const kinds = {
+  xy: "XY",
+  column: "Column",
+  grouped: "Grouped",
+  contingency: "Contingency",
+  survival: "Survival",
+  partsOfWhole: "Parts of whole",
+};
 
 export type AnalysisCatalogItem = {
   operation: string;
@@ -254,6 +261,33 @@ export type AnalysisCatalogItem = {
 };
 
 export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
+  {
+    operation: "contingency.independence",
+    version: 1,
+    schema: "contingency",
+    title: "Contingency analysis",
+    summary:
+      "Pearson χ² and expected counts. For 2 × 2 tables, also compute two-sided Fisher, relative risk, odds ratio and diagnostic proportions. First row = positive test or exposure, first column = positive outcome.",
+    defaultOptions: {},
+  },
+  {
+    operation: "survival.kaplan_meier",
+    version: 1,
+    schema: "survival",
+    title: "Kaplan–Meier survival",
+    summary:
+      "Estimate survival and median time by group. Compare groups with log-rank and Gehan–Breslow tests. Enter 1 for an event and 0 for censoring.",
+    defaultOptions: {},
+  },
+  {
+    operation: "partsOfWhole.shares",
+    version: 1,
+    schema: "partsOfWhole",
+    title: "Parts of whole",
+    summary:
+      "Normalize the included values to fractions and percentages. Blank or excluded parts are omitted.",
+    defaultOptions: {},
+  },
   {
     operation: "column.describe",
     version: 1,
@@ -343,7 +377,7 @@ export function bands(s: TableSchema): Band[] {
   const series =
     s.kind === "column"
       ? s.columns
-      : s.kind === "xy"
+      : "x" in s
         ? [s.x, ...s.y]
         : [s.rowFactor, ...s.groups];
   let offset = 0;
@@ -376,9 +410,18 @@ export function schema(
   scale: XScale,
   names?: string[],
 ): TableSchema {
+  if (kind === "partsOfWhole") count = 1;
+  if (kind === "contingency" || kind === "survival" || kind === "partsOfWhole")
+    reps = 1;
   const cols = Array.from({ length: count }, (_, i) => ({
     id: "c" + i,
-    title: names?.[i] ?? "Group " + letters(i),
+    title:
+      names?.[i] ??
+      (kind === "partsOfWhole"
+        ? "Value"
+        : kind === "contingency"
+          ? "Outcome " + letters(i)
+          : "Group " + letters(i)),
   }));
   if (kind === "column") return { kind, columns: cols };
   const groups: Series[] = cols.map((s) => ({
@@ -386,6 +429,21 @@ export function schema(
     values:
       reps === 1 ? { mode: "single" } : { mode: "replicates", count: reps },
   }));
+  if (kind === "survival")
+    return {
+      kind,
+      x: { id: "x", title: "Elapsed time", scale: "elapsed" },
+      y: groups,
+    };
+  if (kind === "partsOfWhole" || kind === "contingency")
+    return {
+      kind,
+      rowFactor: {
+        id: "row",
+        title: kind === "partsOfWhole" ? "Part" : "Group",
+      },
+      groups,
+    };
   return kind === "grouped"
     ? { kind, rowFactor: { id: "row", title: "Row title" }, groups }
     : {

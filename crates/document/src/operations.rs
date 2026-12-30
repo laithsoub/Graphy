@@ -8,11 +8,18 @@ pub enum SchemaKind {
     Xy,
     Column,
     Grouped,
+    Contingency,
+    Survival,
+    PartsOfWhole,
 }
 
 impl TableSchema {
     pub fn kind(&self) -> SchemaKind {
         match self {
+            TableSchema::Contingency { .. } => SchemaKind::Contingency,
+            TableSchema::Survival { .. } => SchemaKind::Survival,
+            TableSchema::PartsOfWhole { .. } => SchemaKind::PartsOfWhole,
+
             TableSchema::Xy { .. } => SchemaKind::Xy,
             TableSchema::Column { .. } => SchemaKind::Column,
             TableSchema::Grouped { .. } => SchemaKind::Grouped,
@@ -39,6 +46,36 @@ pub struct OperationSpec {
 }
 
 pub const OPERATIONS: &[OperationSpec] = &[
+    OperationSpec {
+        id: "contingency.independence",
+        version: 1,
+        title: "Contingency analysis",
+        schema: SchemaKind::Contingency,
+        input_slot: "sample",
+        attachment_role: "contingency.v1",
+        tabs: &[
+            ("summary", "Tests & estimates"),
+            ("cells", "Observed & expected"),
+        ],
+    },
+    OperationSpec {
+        id: "survival.kaplan_meier",
+        version: 1,
+        title: "Kaplan–Meier survival",
+        schema: SchemaKind::Survival,
+        input_slot: "sample",
+        attachment_role: "survival.v1",
+        tabs: &[("summary", "Survival summary"), ("curve", "Life table")],
+    },
+    OperationSpec {
+        id: "partsOfWhole.shares",
+        version: 1,
+        title: "Parts of whole",
+        schema: SchemaKind::PartsOfWhole,
+        input_slot: "sample",
+        attachment_role: "partsOfWhole.v1",
+        tabs: &[("summary", "Shares")],
+    },
     OperationSpec {
         id: "column.describe",
         version: 1,

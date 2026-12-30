@@ -454,7 +454,8 @@ select {
   font-weight: 440;
 }
 .types {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 .types button {

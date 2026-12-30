@@ -118,7 +118,7 @@ fn build_schema_and_descriptor(
                 tab_id: None,
             }
         }
-        TableSchema::Xy { x, y } => {
+        TableSchema::Xy { x, y } | TableSchema::Survival { x, y } => {
             let x_type = match x.scale {
                 XScale::Date => DataType::Date32,
                 XScale::Number | XScale::Elapsed => DataType::Float64,
@@ -153,7 +153,12 @@ fn build_schema_and_descriptor(
             };
             AttachmentDescriptor {
                 id: attachment_id.to_owned(),
-                role: "xy.v1".into(),
+                role: if matches!(table.schema, TableSchema::Survival { .. }) {
+                    "survival.v1"
+                } else {
+                    "xy.v1"
+                }
+                .into(),
                 rows: n_rows,
                 columns: None,
                 titles: None,
@@ -170,7 +175,9 @@ fn build_schema_and_descriptor(
                 tab_id: None,
             }
         }
-        TableSchema::Grouped { row_factor, groups } => {
+        TableSchema::Grouped { row_factor, groups }
+        | TableSchema::Contingency { row_factor, groups }
+        | TableSchema::PartsOfWhole { row_factor, groups } => {
             fields.push(ArrowField::new("rowLabel", DataType::Utf8, true));
             let mut group_desc = Vec::with_capacity(groups.len());
             for (i, g) in groups.iter().enumerate() {
@@ -195,7 +202,12 @@ fn build_schema_and_descriptor(
             }
             AttachmentDescriptor {
                 id: attachment_id.to_owned(),
-                role: "grouped.v1".into(),
+                role: match table.schema {
+                    TableSchema::Contingency { .. } => "contingency.v1",
+                    TableSchema::PartsOfWhole { .. } => "partsOfWhole.v1",
+                    _ => "grouped.v1",
+                }
+                .into(),
                 rows: n_rows,
                 columns: None,
                 titles: None,
@@ -241,7 +253,7 @@ fn build_batch(
                 push_numeric_pair(&mut arrays, store, rows, c);
             }
         }
-        TableSchema::Xy { x, y } => {
+        TableSchema::Xy { x, y } | TableSchema::Survival { x, y } => {
             match x.scale {
                 XScale::Date => {
                     let vals: Date32Array = rows
@@ -276,7 +288,9 @@ fn build_batch(
                 }
             }
         }
-        TableSchema::Grouped { groups, .. } => {
+        TableSchema::Grouped { groups, .. }
+        | TableSchema::Contingency { groups, .. }
+        | TableSchema::PartsOfWhole { groups, .. } => {
             let labels: StringArray = rows
                 .iter()
                 .map(|&r| match store.get(r, 0).value {

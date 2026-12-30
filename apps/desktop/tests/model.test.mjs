@@ -12,7 +12,7 @@ import {
   sample,
   schema,
 } from "../src/model.ts";
-import { buildVectorScene, sceneToSvgString } from "../src/graphs/scene.ts";
+import { buildVectorScene, sceneToSvgString, survivalSteps } from "../src/graphs/scene.ts";
 
 test("headers stay compact when a group has 512 replicates", () => {
   const groups = bands(schema("grouped", 2048, 512, "number"));
@@ -226,3 +226,27 @@ test("Phase 3 vector scene builds all 5 plot types, log axes, breaks, hooks, bra
   }
 });
 
+
+test("Phase 4 layouts reject replicates and bind the right operation", () => {
+  for (const [kind, operation, width] of [
+    ["contingency", "contingency.independence", 3],
+    ["partsOfWhole", "partsOfWhole.shares", 2],
+    ["survival", "survival.kaplan_meier", 3],
+  ]) {
+    const table = schema(kind, 2, 4, "date");
+    assert.equal(bands(table).length, width);
+    assert.ok(bands(table).every((b) => b.count === 1));
+    if (kind === "survival") assert.equal(table.x.scale, "elapsed");
+    assert.ok(ANALYSIS_CATALOG.some(a => a.schema === kind && a.operation === operation));
+  }
+});
+
+test("Kaplan–Meier graph matches SciPy ecdf fanbelt example and handles tied censoring", () => {
+  const times = [77, 47, 81, 56, 80, 62, 60, 43, 71, 37];
+  const points = times.map((x, i) => ({ x, y: i < 5 ? 1 : 0 }));
+  assert.deepEqual(survivalSteps(points).map(s => s.probability),
+    [1, 1, 0.875, 0.75, 0.75, 0.75, 0.75, 0.5, 0.25, 0]);
+  const censor = {x: 1, y: 0, row: 3};
+  assert.deepEqual(survivalSteps([censor, {x:1,y:1}, {x:0,y:1,excluded:true}]),
+    [{time:1,probability:0.5,censored:[censor]}]);
+});

@@ -20,6 +20,8 @@ import {
   Check,
   ChartScatter,
   ChartColumn,
+  ChartPie,
+  ChartNoAxesGantt,
   Columns3,
   Folder,
   CloudOff,
@@ -77,7 +79,14 @@ const titles: Record<Modal, string> = {
   new: "New project",
   help: "Keyboard shortcuts",
 };
-const icons = { xy: ChartScatter, column: ChartColumn, grouped: Columns3 };
+const icons = {
+  xy: ChartScatter,
+  column: ChartColumn,
+  grouped: Columns3,
+  contingency: Table2,
+  survival: ChartNoAxesGantt,
+  partsOfWhole: ChartPie,
+};
 const emptyFamilies = [
   ["Info sheets", FileText],
   ["Layouts", PanelsTopLeft],
@@ -697,6 +706,7 @@ function App() {
                       {repeat.count} replicates
                     </>
                   )}
+                  {shape.kind === "survival" && " · 1 event / 0 censored"}
                   {shape.kind === "xy" &&
                     shape.x.scale === "date" &&
                     " · YYYY-MM-DD"}
@@ -884,7 +894,7 @@ function App() {
             {modal === "create" && (
               <>
                 <div className="types">
-                  {(["xy", "column", "grouped"] as const).map((k) => {
+                  {(Object.keys(kinds) as Kind[]).map((k) => {
                     const I = icons[k];
                     return (
                       <button
@@ -905,6 +915,12 @@ function App() {
                     {
                       xy: "One X column with one or more Y data sets.",
                       column: "One numeric column for each independent group.",
+                      contingency:
+                        "One row per group. Enter whole counts by outcome. Use 0 for an observed zero and leave no gaps.",
+                      survival:
+                        "Enter elapsed time and a status for each observed group. Use 1 for an event, 0 for censoring and blanks for other groups.",
+                      partsOfWhole:
+                        "Enter a part name and one nonnegative count or fraction per row.",
                       grouped:
                         "Row titles and groups with optional replicate measurements.",
                     }[kind]
@@ -922,18 +938,27 @@ function App() {
                       max="16777216"
                     />
                   </label>
-                  <label>
-                    {kind === "xy" ? "Y data sets" : "Groups"}
-                    <input
-                      required
-                      name="groups"
-                      type="number"
-                      min="1"
-                      max="2048"
-                      defaultValue="3"
-                    />
-                  </label>
-                  {kind !== "column" && (
+                  {kind !== "partsOfWhole" && (
+                    <label>
+                      {kind === "xy"
+                        ? "Y data sets"
+                        : kind === "contingency"
+                          ? "Outcomes"
+                          : "Groups"}
+                      <input
+                        required
+                        key={kind}
+                        name="groups"
+                        type="number"
+                        min={kind === "contingency" ? 2 : 1}
+                        max="2048"
+                        defaultValue={
+                          kind === "contingency" || kind === "survival" ? 2 : 3
+                        }
+                      />
+                    </label>
+                  )}
+                  {(kind === "xy" || kind === "grouped") && (
                     <label>
                       Replicates
                       <input

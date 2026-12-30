@@ -73,6 +73,18 @@ pub enum TableSchema {
     Column {
         columns: Vec<NamedColumn>,
     },
+    Survival {
+        x: XColumn,
+        y: Vec<Series>,
+    },
+    Contingency {
+        row_factor: NamedColumn,
+        groups: Vec<Series>,
+    },
+    PartsOfWhole {
+        row_factor: NamedColumn,
+        groups: Vec<Series>,
+    },
     Grouped {
         row_factor: NamedColumn,
         groups: Vec<Series>,
@@ -119,6 +131,9 @@ impl Series {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Field {
     Number,
+    Count,
+    Nonnegative,
+    Status,
     Date,
     Label,
 }
@@ -126,14 +141,21 @@ impl TableSchema {
     pub fn width(&self) -> usize {
         match self {
             Self::Column { columns } => columns.len(),
-            Self::Xy { y, .. } | Self::Grouped { groups: y, .. } => {
-                1 + y.iter().map(Series::width).sum::<usize>()
-            }
+            Self::Xy { y, .. }
+            | Self::Survival { y, .. }
+            | Self::Contingency { groups: y, .. }
+            | Self::PartsOfWhole { groups: y, .. }
+            | Self::Grouped { groups: y, .. } => 1 + y.iter().map(Series::width).sum::<usize>(),
         }
     }
     pub fn field(&self, c: usize) -> Field {
         match (self, c) {
-            (Self::Grouped { .. }, 0) => Field::Label,
+            (Self::Grouped { .. } | Self::Contingency { .. } | Self::PartsOfWhole { .. }, 0) => {
+                Field::Label
+            }
+            (Self::Contingency { .. }, _) => Field::Count,
+            (Self::PartsOfWhole { .. }, _) | (Self::Survival { .. }, 0) => Field::Nonnegative,
+            (Self::Survival { .. }, _) => Field::Status,
             (
                 Self::Xy {
                     x:
@@ -161,6 +183,25 @@ impl TableSchema {
             }
             Ok(())
         };
+        match self {
+            Self::Survival { x, .. } if x.scale != XScale::Elapsed => {
+                return Err("Survival requires elapsed time.".into())
+            }
+            Self::Contingency { groups, .. } if groups.len() < 2 => {
+                return Err("Contingency requires at least two outcomes.".into())
+            }
+            Self::PartsOfWhole { groups, .. } if groups.len() != 1 => {
+                return Err("Parts of whole requires exactly one value column.".into())
+            }
+            Self::Survival { y: groups, .. }
+            | Self::Contingency { groups, .. }
+            | Self::PartsOfWhole { groups, .. }
+                if groups.iter().any(|g| g.values != ValueLayout::Single) =>
+            {
+                return Err("This table does not accept replicate subcolumns.".into())
+            }
+            _ => {}
+        }
         let count = match self {
             Self::Column { columns } => {
                 for c in columns {
@@ -168,14 +209,16 @@ impl TableSchema {
                 }
                 columns.len()
             }
-            Self::Xy { x, y } => {
+            Self::Xy { x, y } | Self::Survival { x, y } => {
                 check(&x.id, &x.title, 1)?;
                 for s in y {
                     check(&s.id, &s.title, s.width())?
                 }
                 y.len()
             }
-            Self::Grouped { row_factor, groups } => {
+            Self::Grouped { row_factor, groups }
+            | Self::Contingency { row_factor, groups }
+            | Self::PartsOfWhole { row_factor, groups } => {
                 check(&row_factor.id, &row_factor.title, 1)?;
                 for s in groups {
                     check(&s.id, &s.title, s.width())?
@@ -198,15 +241,23 @@ impl TableSchema {
                     }
                 }
             }
-            Self::Xy { x, .. } if x.id == id => {
+            Self::Xy { x, .. } | Self::Survival { x, .. } if x.id == id => {
                 x.title = name;
                 return Ok(());
             }
-            Self::Grouped { row_factor, .. } if row_factor.id == id => {
+            Self::Grouped { row_factor, .. }
+            | Self::Contingency { row_factor, .. }
+            | Self::PartsOfWhole { row_factor, .. }
+                if row_factor.id == id =>
+            {
                 row_factor.title = name;
                 return Ok(());
             }
-            Self::Xy { y, .. } | Self::Grouped { groups: y, .. } => {
+            Self::Xy { y, .. }
+            | Self::Survival { y, .. }
+            | Self::Contingency { groups: y, .. }
+            | Self::PartsOfWhole { groups: y, .. }
+            | Self::Grouped { groups: y, .. } => {
                 for c in y {
                     if c.id == id {
                         c.title = name;

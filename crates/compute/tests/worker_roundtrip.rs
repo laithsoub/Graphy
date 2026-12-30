@@ -595,3 +595,92 @@ fn live_xy_and_grouped_arrow_roundtrip_with_response_attachments() {
 
     sup.shutdown();
 }
+
+#[test]
+fn phase_four_tables_validate_paste_recompute_and_restore_results() {
+    use compute::{prepare_job_request, DEFAULT_MEMORY_BUDGET};
+    use engine::Session;
+    let mut worker = WorkerSupervisor::new(discover_worker());
+    let groups = json!([
+        {"id":"a","title":"A","values":{"mode":"single"}},
+        {"id":"b","title":"B","values":{"mode":"single"}}
+    ]);
+    let row = json!({"id":"row","title":"Group"});
+    let long_series = (1..=300)
+        .map(|i| format!("Part {i}\t1"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (schema, op, valid, bad, path, expected) in [
+        (
+            json!({"kind":"contingency","rowFactor":row,"groups":groups}),
+            "contingency.independence",
+            "X\t6\t2\nY\t1\t4",
+            "Z\t2\t1.5",
+            "/oddsRatio",
+            12.,
+        ),
+        (
+            json!({"kind":"survival","x":{"id":"time","title":"Time","scale":"elapsed"},"y":groups}),
+            "survival.kaplan_meier",
+            "1\t0\t1\n2\t1\t0\n3\t1\t",
+            "3\t1\t2",
+            "/a/median",
+            2.,
+        ),
+        (
+            json!({"kind":"partsOfWhole","rowFactor":row,"groups":[groups[0]]}),
+            "partsOfWhole.shares",
+            long_series.as_str(),
+            "Z\t-0.1",
+            "/total",
+            300.,
+        ),
+    ] {
+        let mut s = Session::default();
+        s.dispatch(json!({"op":"create","title":"Study","rows":2,"schema":schema}))
+            .unwrap();
+        s.dispatch(json!({"op":"paste","id":"t1","r":0,"c":0,"text":valid}))
+            .unwrap();
+        let save = json!({"op":"save"});
+        let before = s.dispatch(save.clone()).unwrap();
+        assert!(s
+            .dispatch(json!({"op":"paste","id":"t1","r":0,"c":0,"text":bad}))
+            .is_err());
+        assert_eq!(before, s.dispatch(save.clone()).unwrap());
+        s.dispatch(json!({"op":"createAnalysis","source":"t1","operation":op,"options":{}}))
+            .unwrap();
+        let job = s.claim_analysis_jobs(1).remove(0);
+        let req = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
+        let out = worker
+            .execute_job(&req, &CancelToken::new(), |_| {})
+            .unwrap();
+        assert_eq!(
+            json!(out.tabs[0].scalars).pointer(path).unwrap().as_f64(),
+            Some(expected)
+        );
+        if op == "partsOfWhole.shares" {
+            assert_eq!(out.tabs[0].tables[0].rows.len(), 300);
+        }
+        assert!(s.publish_job_success(&job.receipt, out.tabs, out.warnings, out.provenance));
+        let saved = s.dispatch(save).unwrap();
+        s.dispatch(json!({"op":"open","text":saved})).unwrap();
+        let state = s.state();
+        let id = &state["document"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["payload"]["kind"] == "analysis")
+            .unwrap()["id"];
+        let result = s.dispatch(json!({"op":"getResult","id":id})).unwrap();
+        assert_eq!(
+            result["cache"]["tabs"][0]["scalars"]
+                .pointer(path)
+                .unwrap()
+                .as_f64(),
+            Some(expected)
+        );
+        s.dispatch(json!({"op":"paste","id":"t1","r":0,"c":1,"text":if op=="partsOfWhole.shares" {"2"} else {"1"}})).unwrap();
+        assert_eq!(s.claim_analysis_jobs(1).len(), 1);
+    }
+    worker.shutdown();
+}

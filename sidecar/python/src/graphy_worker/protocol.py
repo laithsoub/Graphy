@@ -194,11 +194,13 @@ def validate_attachment_table(descriptor: dict[str, Any], table: pa.Table) -> No
             if not pa.types.is_boolean(table.schema.field(f"excluded{i}").type) or ex_col.null_count != 0:
                 raise InvalidInputError(f"Field excluded{i} must be non-null Boolean.")
 
-    elif role == "xy.v1":
+    elif role in ("xy.v1", "survival.v1"):
         x_desc = descriptor.get("x")
         series = descriptor.get("series")
         if not isinstance(x_desc, dict) or not isinstance(series, list) or len(series) == 0:
             raise InvalidInputError("xy.v1 attachment requires 'x' and non-empty 'series'.")
+        if role == "survival.v1" and (x_desc.get("scale") != "elapsed" or any(s.get("replicates") != 1 for s in series)):
+            raise InvalidInputError("Survival requires elapsed time and one status per group.")
         expected_names = ["rowId", "x", "xExcluded"]
         for i, s in enumerate(series):
             reps = s.get("replicates", 1)
@@ -207,6 +209,8 @@ def validate_attachment_table(descriptor: dict[str, Any], table: pa.Table) -> No
         if table.column_names != expected_names:
             raise InvalidInputError("xy.v1 Arrow field names do not match descriptor.")
         x_type = table.schema.field("x").type
+        if role == "survival.v1" and not pa.types.is_float64(x_type):
+            raise InvalidInputError("Survival time must be numeric.")
         if not (pa.types.is_float64(x_type) or pa.types.is_date32(x_type)):
             raise InvalidInputError("xy.v1 'x' column must be Float64 or Date32.")
         if not pa.types.is_boolean(table.schema.field("xExcluded").type) or table.column("xExcluded").null_count != 0:
@@ -219,11 +223,15 @@ def validate_attachment_table(descriptor: dict[str, Any], table: pa.Table) -> No
                 if not pa.types.is_boolean(table.schema.field(ex_name).type) or table.column(ex_name).null_count != 0:
                     raise InvalidInputError(f"Field {ex_name} must be non-null Boolean.")
 
-    elif role == "grouped.v1":
+    elif role in ("grouped.v1", "contingency.v1", "partsOfWhole.v1"):
         rf = descriptor.get("rowFactor")
         groups = descriptor.get("groups")
         if not isinstance(rf, dict) or not isinstance(groups, list) or len(groups) == 0:
             raise InvalidInputError("grouped.v1 attachment requires 'rowFactor' and non-empty 'groups'.")
+        if role != "grouped.v1" and any(g.get("replicates") != 1 for g in groups):
+            raise InvalidInputError("Expected one value per group.")
+        if role == "partsOfWhole.v1" and len(groups) != 1:
+            raise InvalidInputError("Parts of whole requires one column.")
         expected_names = ["rowId", "rowLabel"]
         for i, g in enumerate(groups):
             reps = g.get("replicates", 1)

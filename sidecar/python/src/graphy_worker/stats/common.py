@@ -11,7 +11,7 @@ import numpy as np
 import pyarrow as pa
 
 from ..errors import CancelledError, InvalidInputError
-from ..protocol import sanitize_float
+from ..protocol import encode_result_table_arrow, sanitize_float
 
 
 @dataclass
@@ -161,3 +161,26 @@ def make_table(
         "columns": col_defs,
         "rows": cleaned_rows,
     }
+
+
+def sample(inputs, role):
+    if "sample" not in inputs or inputs["sample"][0].get("role") != role:
+        raise InvalidInputError(f"Expected a {role} table.")
+    return inputs["sample"]
+
+
+def detail_tab(ctx, key, title, columns, rows, scalars=None):
+    """Send long or text-heavy results outside the JSON control frame."""
+    tab = {"id": key, "title": title, "scalars": scalars or {}, "tables": []}
+    if (
+        len(rows) > 256
+        or sum(len(s) for row in rows for s in row if isinstance(s, str)) > 100000
+    ):
+        fields = [{"key": k, "title": t, "type": kind} for k, t, kind in columns]
+        tab["attachment"] = key + "_att"
+        ctx.attachments.append(
+            encode_result_table_arrow(tab["attachment"], key, key, title, fields, rows)
+        )
+    else:
+        tab["tables"].append(make_table(key, title, columns, rows))
+    return tab

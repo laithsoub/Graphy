@@ -215,7 +215,7 @@ export function Grid({
               : "#fff",
         );
         if (v) {
-          const label = c === 0 && table.schema.kind === "grouped";
+          const label = c === 0 && "rowFactor" in table.schema;
           const tx = label ? a + 11 : a + cw - 14;
           text(
             v,
@@ -293,7 +293,7 @@ export function Grid({
         box(left(i), split, cw, head - split, on ? "#dcf3ed" : "#f8f9fb");
         const label =
           g.index < 0
-            ? table.schema.kind === "xy"
+            ? "x" in table.schema
               ? "X"
               : "Row"
             : g.count === 1

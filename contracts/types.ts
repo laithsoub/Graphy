@@ -12,6 +12,12 @@ export type ValueLayout =
 export type Series = NamedColumn & { values: ValueLayout };
 
 export type TableSchema =
+  | { kind: "survival"; x: XColumn & { scale: "elapsed" }; y: Series[] }
+  | {
+      kind: "contingency" | "partsOfWhole";
+      rowFactor: NamedColumn;
+      groups: Series[];
+    }
   | { kind: "xy"; x: XColumn; y: Series[] }
   | { kind: "column"; columns: NamedColumn[] }
   | { kind: "grouped"; rowFactor: NamedColumn; groups: Series[] };

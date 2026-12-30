@@ -1,4 +1,4 @@
-"""Registry of all Phase 2 versioned scientific operations implemented in the Python worker."""
+"""Registry of versioned scientific operations implemented in the Python worker."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ from typing import Any, Callable
 import pyarrow as pa
 
 from .common import AnalysisContext
+from .frequencies import run_contingency, run_shares
+from .survival import run_survival
 from .compare_models import run_xy_compare_models
 from .describe import run_column_describe
 from .linear_regression import run_xy_linear_regression
@@ -23,6 +25,9 @@ OperationFn = Callable[
 ]
 
 OPERATIONS: dict[str, tuple[int, OperationFn]] = {
+    "contingency.independence": (1, run_contingency),
+    "partsOfWhole.shares": (1, run_shares),
+    "survival.kaplan_meier": (1, run_survival),
     "column.describe": (1, run_column_describe),
     "column.ttest": (1, run_column_ttest),
     "column.one_way_anova": (1, run_column_one_way_anova),

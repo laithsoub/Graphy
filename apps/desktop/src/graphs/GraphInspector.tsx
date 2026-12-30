@@ -72,13 +72,19 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
 
   // Local draft inputs for adding manual brackets
   const [brGroupA, setBrGroupA] = useState(0);
-  const [brGroupB, setBrGroupB] = useState(Math.min(1, Math.max(0, data.categories.length - 1)));
+  const [brGroupB, setBrGroupB] = useState(
+    Math.min(1, Math.max(0, data.categories.length - 1)),
+  );
   const [brLabel, setBrLabel] = useState("***");
 
   useEffect(() => {
     if (!selected) return;
     if (selected.kind === "xAxis" || selected.kind === "yAxis") setTab("axes");
-    else if (selected.kind === "series" || selected.kind === "point" || selected.kind === "legend")
+    else if (
+      selected.kind === "series" ||
+      selected.kind === "point" ||
+      selected.kind === "legend"
+    )
       setTab("series");
     else if (selected.kind === "hook" || selected.kind === "bracket")
       setTab("annotations");
@@ -105,18 +111,27 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
     if (nextAxis.scale !== "linear") {
       if (nextAxis.min != null && nextAxis.min <= 0) nextAxis.min = null;
       if (nextAxis.max != null && nextAxis.max <= 0) nextAxis.max = null;
-      nextAxis.breaks = nextAxis.breaks.filter((b) => b.start > 0 && b.end > b.start);
+      nextAxis.breaks = nextAxis.breaks.filter(
+        (b) => b.start > 0 && b.end > b.start,
+      );
     }
     commitDef({ [which]: nextAxis });
   };
 
-  const addBreak = (which: "xAxis" | "yAxis", startRaw: string, endRaw: string) => {
+  const addBreak = (
+    which: "xAxis" | "yAxis",
+    startRaw: string,
+    endRaw: string,
+  ) => {
     const s = Number(startRaw);
     const e = Number(endRaw);
     if (!Number.isFinite(s) || !Number.isFinite(e) || s >= e) return;
     const axis = def[which];
     if (axis.scale !== "linear" && s <= 0) return;
-    const nextBreaks: AxisBreak[] = [...axis.breaks, { start: s, end: e, gapPt: 10 }];
+    const nextBreaks: AxisBreak[] = [
+      ...axis.breaks,
+      { start: s, end: e, gapPt: 10 },
+    ];
     updateAxis(which, { breaks: nextBreaks });
     if (which === "yAxis") {
       setYBreakStart("");
@@ -132,7 +147,11 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
     updateAxis(which, { breaks: nextBreaks });
   };
 
-  const updateSeriesStyle = (seriesId: string, idx: number, patch: Partial<SeriesStyle>) => {
+  const updateSeriesStyle = (
+    seriesId: string,
+    idx: number,
+    patch: Partial<SeriesStyle>,
+  ) => {
     const cur: SeriesStyle = def.seriesStyles[seriesId] ?? {
       color: PALETTE[idx % PALETTE.length],
       shape: "circle",
@@ -149,14 +168,17 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
     });
   };
 
-  const activeResultEntry = data.availableResults.find((r) => r.id === hookResultId);
+  const activeResultEntry = data.availableResults.find(
+    (r) => r.id === hookResultId,
+  );
   const chosenScalarPath = activeResultEntry?.scalarPaths[hookPathIdx];
 
   const addScalarHook = () => {
     if (!activeResultEntry || !chosenScalarPath) return;
     const id = "h" + Date.now().toString(36).slice(-5);
     const slot = "hook_" + id;
-    const leaf = chosenScalarPath.path[chosenScalarPath.path.length - 1] ?? "value";
+    const leaf =
+      chosenScalarPath.path[chosenScalarPath.path.length - 1] ?? "value";
     const prefix = hookPrefix.trim() ? hookPrefix : `${leaf} = `;
     const nextHook: ScalarHookSpec = {
       id,
@@ -185,7 +207,9 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
   };
 
   const updateScalarHook = (id: string, patch: Partial<ScalarHookSpec>) => {
-    const nextHooks = def.scalarHooks.map((h) => (h.id === id ? { ...h, ...patch } : h));
+    const nextHooks = def.scalarHooks.map((h) =>
+      h.id === id ? { ...h, ...patch } : h,
+    );
     commitDef({ scalarHooks: nextHooks });
   };
 
@@ -210,7 +234,9 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
     nameB?: string | null,
   ) => {
     const idxA = nameA ? data.categories.findIndex((c) => c === nameA) : 0;
-    const idxB = nameB ? data.categories.findIndex((c) => c === nameB) : Math.min(1, data.categories.length - 1);
+    const idxB = nameB
+      ? data.categories.findIndex((c) => c === nameB)
+      : Math.min(1, data.categories.length - 1);
     const a = idxA >= 0 ? idxA : 0;
     const b = idxB >= 0 && idxB !== a ? idxB : a === 0 ? 1 : 0;
     const id = "br" + Date.now().toString(36).slice(-5);
@@ -239,7 +265,10 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
     commitDef({ brackets: nextBrackets }, nextInputs);
   };
 
-  const updateBracket = (id: string, patch: Partial<SignificanceBracketSpec>) => {
+  const updateBracket = (
+    id: string,
+    patch: Partial<SignificanceBracketSpec>,
+  ) => {
     commitDef({
       brackets: def.brackets.map((b) => (b.id === id ? { ...b, ...patch } : b)),
     });
@@ -285,36 +314,48 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
       <div className="inspBody">
         {tab === "plot" && (
           <div className="inspSection">
-            <label>
-              Plot type
-              <select
-                aria-label="Plot type"
-                value={def.plotType}
-                onChange={(e) => commitDef({ plotType: e.target.value as PlotType })}
-              >
-                <option value="bar">Bar plot</option>
-                <option value="box">Box &amp; whisker plot</option>
-                <option value="violin">Violin plot (KDE)</option>
-                <option value="scatter">Scatter / XY plot</option>
-                <option value="bubble">Bubble plot</option>
-              </select>
-            </label>
+            {data.schemaKind === "survival" ? (
+              <p>
+                Kaplan–Meier curve. Each vertical tick marks a censored
+                observation.
+              </p>
+            ) : (
+              <>
+                <label>
+                  Plot type
+                  <select
+                    aria-label="Plot type"
+                    value={def.plotType}
+                    onChange={(e) =>
+                      commitDef({ plotType: e.target.value as PlotType })
+                    }
+                  >
+                    <option value="bar">Bar plot</option>
+                    <option value="box">Box &amp; whisker plot</option>
+                    <option value="violin">Violin plot (KDE)</option>
+                    <option value="scatter">Scatter / XY plot</option>
+                    <option value="bubble">Bubble plot</option>
+                  </select>
+                </label>
 
-            <label>
-              Error bars
-              <select
-                aria-label="Error bars"
-                value={def.errorBars}
-                onChange={(e) => commitDef({ errorBars: e.target.value as ErrorBarMode })}
-              >
-                <option value="none">None</option>
-                <option value="sd">Mean ± SD</option>
-                <option value="sem">Mean ± SEM</option>
-                <option value="ci95">Mean ± 95% CI</option>
-                <option value="range">Min–Max range</option>
-              </select>
-            </label>
-
+                <label>
+                  Error bars
+                  <select
+                    aria-label="Error bars"
+                    value={def.errorBars}
+                    onChange={(e) =>
+                      commitDef({ errorBars: e.target.value as ErrorBarMode })
+                    }
+                  >
+                    <option value="none">None</option>
+                    <option value="sd">Mean ± SD</option>
+                    <option value="sem">Mean ± SEM</option>
+                    <option value="ci95">Mean ± 95% CI</option>
+                    <option value="range">Min–Max range</option>
+                  </select>
+                </label>
+              </>
+            )}
             <label>
               Graph title
               <input
@@ -330,7 +371,9 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                 checked={def.showPoints}
                 onChange={(e) => commitDef({ showPoints: e.target.checked })}
               />
-              Overlay individual data points
+              {data.schemaKind === "survival"
+                ? "Show censor ticks"
+                : "Overlay individual data points"}
             </label>
 
             {data.schemaKind === "xy" && (
@@ -411,98 +454,109 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                 onChange={(e) => updateAxis("yAxis", { title: e.target.value })}
               />
             </label>
-            <label>
-              Y Scale
-              <select
-                aria-label="Y Scale"
-                value={def.yAxis.scale}
-                onChange={(e) =>
-                  updateAxis("yAxis", { scale: e.target.value as AxisScale })
-                }
-              >
-                <option value="linear">Linear</option>
-                <option value="log10">Log 10</option>
-                <option value="log2">Log 2</option>
-              </select>
-            </label>
-            <div className="inspRow2">
-              <label>
-                Min
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="Auto"
-                  value={def.yAxis.min ?? ""}
-                  onChange={(e) =>
-                    updateAxis("yAxis", { min: parseOptionalNumber(e.target.value) })
-                  }
-                />
-              </label>
-              <label>
-                Max
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="Auto"
-                  value={def.yAxis.max ?? ""}
-                  onChange={(e) =>
-                    updateAxis("yAxis", { max: parseOptionalNumber(e.target.value) })
-                  }
-                />
-              </label>
-            </div>
-            <label className="checkRow">
-              <input
-                type="checkbox"
-                checked={def.yAxis.showGrid}
-                onChange={(e) => updateAxis("yAxis", { showGrid: e.target.checked })}
-              />
-              Show Y gridlines
-            </label>
-
-            <div className="breakBox">
-              <span className="subLabel">Y Axis breaks</span>
-              {def.yAxis.breaks.map((b, idx) => (
-                <div key={idx} className="breakChip">
-                  <span>
-                    {b.start} ∥ {b.end}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Remove Y break"
-                    onClick={() => removeBreak("yAxis", idx)}
+            {data.schemaKind !== "survival" && (
+              <>
+                <label>
+                  Y Scale
+                  <select
+                    aria-label="Y Scale"
+                    value={def.yAxis.scale}
+                    onChange={(e) =>
+                      updateAxis("yAxis", {
+                        scale: e.target.value as AxisScale,
+                      })
+                    }
                   >
-                    <Trash2 />
-                  </button>
+                    <option value="linear">Linear</option>
+                    <option value="log10">Log 10</option>
+                    <option value="log2">Log 2</option>
+                  </select>
+                </label>
+                <div className="inspRow2">
+                  <label>
+                    Min
+                    <input
+                      type="number"
+                      step="any"
+                      placeholder="Auto"
+                      value={def.yAxis.min ?? ""}
+                      onChange={(e) =>
+                        updateAxis("yAxis", {
+                          min: parseOptionalNumber(e.target.value),
+                        })
+                      }
+                    />
+                  </label>
+                  <label>
+                    Max
+                    <input
+                      type="number"
+                      step="any"
+                      placeholder="Auto"
+                      value={def.yAxis.max ?? ""}
+                      onChange={(e) =>
+                        updateAxis("yAxis", {
+                          max: parseOptionalNumber(e.target.value),
+                        })
+                      }
+                    />
+                  </label>
                 </div>
-              ))}
-              <div className="breakAdd">
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="Start"
-                  aria-label="Y break start"
-                  value={yBreakStart}
-                  onChange={(e) => setYBreakStart(e.target.value)}
-                />
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="End"
-                  aria-label="Y break end"
-                  value={yBreakEnd}
-                  onChange={(e) => setYBreakEnd(e.target.value)}
-                />
-                <button
-                  type="button"
-                  aria-label="Add Y break"
-                  onClick={() => addBreak("yAxis", yBreakStart, yBreakEnd)}
-                >
-                  <Plus />
-                </button>
-              </div>
-            </div>
+                <label className="checkRow">
+                  <input
+                    type="checkbox"
+                    checked={def.yAxis.showGrid}
+                    onChange={(e) =>
+                      updateAxis("yAxis", { showGrid: e.target.checked })
+                    }
+                  />
+                  Show Y gridlines
+                </label>
 
+                <div className="breakBox">
+                  <span className="subLabel">Y Axis breaks</span>
+                  {def.yAxis.breaks.map((b, idx) => (
+                    <div key={idx} className="breakChip">
+                      <span>
+                        {b.start} ∥ {b.end}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Remove Y break"
+                        onClick={() => removeBreak("yAxis", idx)}
+                      >
+                        <Trash2 />
+                      </button>
+                    </div>
+                  ))}
+                  <div className="breakAdd">
+                    <input
+                      type="number"
+                      step="any"
+                      placeholder="Start"
+                      aria-label="Y break start"
+                      value={yBreakStart}
+                      onChange={(e) => setYBreakStart(e.target.value)}
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      placeholder="End"
+                      aria-label="Y break end"
+                      value={yBreakEnd}
+                      onChange={(e) => setYBreakEnd(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      aria-label="Add Y break"
+                      onClick={() => addBreak("yAxis", yBreakStart, yBreakEnd)}
+                    >
+                      <Plus />
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
             <div className="inspDivider">X Axis</div>
             <label>
               X Axis title
@@ -519,7 +573,9 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                     aria-label="X Scale"
                     value={def.xAxis.scale}
                     onChange={(e) =>
-                      updateAxis("xAxis", { scale: e.target.value as AxisScale })
+                      updateAxis("xAxis", {
+                        scale: e.target.value as AxisScale,
+                      })
                     }
                   >
                     <option value="linear">Linear</option>
@@ -536,7 +592,9 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                       placeholder="Auto"
                       value={def.xAxis.min ?? ""}
                       onChange={(e) =>
-                        updateAxis("xAxis", { min: parseOptionalNumber(e.target.value) })
+                        updateAxis("xAxis", {
+                          min: parseOptionalNumber(e.target.value),
+                        })
                       }
                     />
                   </label>
@@ -548,7 +606,9 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                       placeholder="Auto"
                       value={def.xAxis.max ?? ""}
                       onChange={(e) =>
-                        updateAxis("xAxis", { max: parseOptionalNumber(e.target.value) })
+                        updateAxis("xAxis", {
+                          max: parseOptionalNumber(e.target.value),
+                        })
                       }
                     />
                   </label>
@@ -725,7 +785,9 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                       {hook.labelPrefix}
                       {resolved?.formattedValue ?? "—"}
                     </strong>
-                    {resolved?.stale && <span className="badge stale">stale</span>}
+                    {resolved?.stale && (
+                      <span className="badge stale">stale</span>
+                    )}
                     <button
                       type="button"
                       className="ml-auto"
@@ -740,7 +802,9 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                     <input
                       value={hook.labelPrefix}
                       onChange={(e) =>
-                        updateScalarHook(hook.id, { labelPrefix: e.target.value })
+                        updateScalarHook(hook.id, {
+                          labelPrefix: e.target.value,
+                        })
                       }
                     />
                   </label>
@@ -754,7 +818,9 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                         step={0.02}
                         value={hook.xFrac}
                         onChange={(e) =>
-                          updateScalarHook(hook.id, { xFrac: Number(e.target.value) })
+                          updateScalarHook(hook.id, {
+                            xFrac: Number(e.target.value),
+                          })
                         }
                       />
                     </label>
@@ -767,7 +833,9 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                         step={0.02}
                         value={hook.yFrac}
                         onChange={(e) =>
-                          updateScalarHook(hook.id, { yFrac: Number(e.target.value) })
+                          updateScalarHook(hook.id, {
+                            yFrac: Number(e.target.value),
+                          })
                         }
                       />
                     </label>
@@ -793,7 +861,8 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                     </option>
                   ))}
                 </select>
-                {activeResultEntry && activeResultEntry.scalarPaths.length > 0 ? (
+                {activeResultEntry &&
+                activeResultEntry.scalarPaths.length > 0 ? (
                   <>
                     <select
                       aria-label="Hook scalar path"
@@ -828,13 +897,16 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
               </div>
             ) : (
               <p className="mutedHint">
-                Run an analysis on this project to bind live DAG scalar callouts.
+                Run an analysis on this project to bind live DAG scalar
+                callouts.
               </p>
             )}
 
             <div className="inspDivider">Significance Brackets</div>
             {def.brackets.map((br) => {
-              const resolved = data.resolvedBrackets.find((b) => b.id === br.id);
+              const resolved = data.resolvedBrackets.find(
+                (b) => b.id === br.id,
+              );
               return (
                 <div
                   key={br.id}
@@ -842,7 +914,8 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                 >
                   <div className="seriesCardHead">
                     <strong className="truncate">
-                      {data.categories[br.groupA] ?? `Group ${br.groupA + 1}`} vs{" "}
+                      {data.categories[br.groupA] ?? `Group ${br.groupA + 1}`}{" "}
+                      vs{" "}
                       {data.categories[br.groupB] ?? `Group ${br.groupB + 1}`} ·{" "}
                       {resolved?.label ?? br.label}
                     </strong>
@@ -875,7 +948,9 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                       step={2}
                       value={br.yOffsetPt}
                       onChange={(e) =>
-                        updateBracket(br.id, { yOffsetPt: Number(e.target.value) })
+                        updateBracket(br.id, {
+                          yOffsetPt: Number(e.target.value),
+                        })
                       }
                     />
                   </label>
@@ -885,7 +960,9 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
 
             {data.availableResults.some((r) => r.comparisons.length > 0) && (
               <div className="breakBox">
-                <span className="subLabel">Quick-link from statistical results</span>
+                <span className="subLabel">
+                  Quick-link from statistical results
+                </span>
                 {data.availableResults.flatMap((r) =>
                   r.comparisons.slice(0, 6).map((c) => (
                     <button
@@ -893,7 +970,13 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                       type="button"
                       className="quickCompareBtn"
                       onClick={() =>
-                        addBoundBracket(r.id, c.key, c.stars, c.groupA, c.groupB)
+                        addBoundBracket(
+                          r.id,
+                          c.key,
+                          c.stars,
+                          c.groupA,
+                          c.groupB,
+                        )
                       }
                     >
                       <Plus />

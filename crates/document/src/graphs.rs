@@ -239,13 +239,20 @@ impl GraphDefinition {
         plot_type: Option<PlotType>,
     ) -> Self {
         let chosen_type = plot_type.unwrap_or(match schema {
-            TableSchema::Xy { .. } => PlotType::Scatter,
-            TableSchema::Column { .. } | TableSchema::Grouped { .. } => PlotType::Bar,
+            TableSchema::Xy { .. } | TableSchema::Survival { .. } => PlotType::Scatter,
+            TableSchema::Column { .. }
+            | TableSchema::Grouped { .. }
+            | TableSchema::Contingency { .. }
+            | TableSchema::PartsOfWhole { .. } => PlotType::Bar,
         });
         let (x_title, y_title, series_ids): (String, String, Vec<String>) = match schema {
-            TableSchema::Xy { x, y } => (
+            TableSchema::Xy { x, y } | TableSchema::Survival { x, y } => (
                 x.title.clone(),
-                "Response".into(),
+                if matches!(schema, TableSchema::Survival { .. }) {
+                    "Survival probability".into()
+                } else {
+                    "Response".into()
+                },
                 y.iter().map(|s| s.id.clone()).collect(),
             ),
             TableSchema::Column { columns } => (
@@ -253,7 +260,9 @@ impl GraphDefinition {
                 "Value".into(),
                 columns.iter().map(|c| c.id.clone()).collect(),
             ),
-            TableSchema::Grouped { row_factor, groups } => (
+            TableSchema::Grouped { row_factor, groups }
+            | TableSchema::Contingency { row_factor, groups }
+            | TableSchema::PartsOfWhole { row_factor, groups } => (
                 row_factor.title.clone(),
                 "Value".into(),
                 groups.iter().map(|g| g.id.clone()).collect(),
@@ -269,7 +278,11 @@ impl GraphDefinition {
                     size_pt: 4.5,
                     line_width_pt: 1.75,
                     fill_opacity: 0.78,
-                    show_line: matches!(chosen_type, PlotType::Scatter) && matches!(schema, TableSchema::Xy { .. }),
+                    show_line: matches!(chosen_type, PlotType::Scatter)
+                        && matches!(
+                            schema,
+                            TableSchema::Xy { .. } | TableSchema::Survival { .. }
+                        ),
                 },
             );
         }
@@ -277,7 +290,16 @@ impl GraphDefinition {
             id,
             config_version: 1,
             plot_type: chosen_type,
-            error_bars: ErrorBarMode::Sd,
+            error_bars: if matches!(
+                schema,
+                TableSchema::Contingency { .. }
+                    | TableSchema::Survival { .. }
+                    | TableSchema::PartsOfWhole { .. }
+            ) {
+                ErrorBarMode::None
+            } else {
+                ErrorBarMode::Sd
+            },
             show_points: true,
             show_curve: true,
             width_pt: default_width_pt(),
@@ -292,7 +314,10 @@ impl GraphDefinition {
                 min: None,
                 max: None,
                 breaks: vec![],
-                show_grid: matches!(schema, TableSchema::Xy { .. }),
+                show_grid: matches!(
+                    schema,
+                    TableSchema::Xy { .. } | TableSchema::Survival { .. }
+                ),
             },
             y_axis: AxisSpec {
                 title: y_title,

@@ -74,6 +74,7 @@ export type VectorPrimitive =
       strokeDasharray?: string;
       objectId?: string;
       objectKind?: ObjectKind;
+      rowRef?: RowRef;
       clip?: boolean;
     }
   | {
@@ -582,6 +583,28 @@ function addMarker(
   }
 }
 
+// Events at a time share the risk set with observations censored at that time.
+export function survivalSteps(points: GraphPoint[]) {
+  const sorted = points.filter((p) => !p.excluded).sort((a, b) => a.x - b.x);
+  const steps: { time: number; probability: number; censored: GraphPoint[] }[] =
+    [];
+  let probability = 1;
+  for (let i = 0; i < sorted.length;) {
+    const time = sorted[i].x;
+    const atRisk = sorted.length - i;
+    const censored: GraphPoint[] = [];
+    let events = 0;
+    while (i < sorted.length && sorted[i].x === time) {
+      const pt = sorted[i++];
+      if (pt.y === 1) events++;
+      else censored.push(pt);
+    }
+    probability *= (atRisk - events) / atRisk;
+    steps.push({ time, probability, censored });
+  }
+  return steps;
+}
+
 export function buildVectorScene(
   data: GraphDataPayload,
   def: GraphDefinition = data.definition,
@@ -592,7 +615,16 @@ export function buildVectorScene(
   const fontSize = def.fontSizePt || 11;
   const warnings: string[] = [];
 
-  const isXyNumeric = data.schemaKind === "xy";
+  const survival = data.schemaKind === "survival";
+  if (survival) {
+    // The Kaplan–Meier view has fixed probability bounds and a continuous time axis.
+    def = {
+      ...def,
+      xAxis: { ...def.xAxis, scale: "linear", min: 0, max: null, breaks: [] },
+      yAxis: { ...def.yAxis, scale: "linear", min: 0, max: 1, breaks: [] },
+    };
+  }
+  const isXyNumeric = data.schemaKind === "xy" || survival;
   const isDateX = isXyNumeric && data.xScaleKind === "date";
   const hasLegend = def.showLegend && data.series.length > 1;
   const hasBrackets = (data.resolvedBrackets?.length ?? 0) > 0;
@@ -630,6 +662,7 @@ export function buildVectorScene(
 
   for (const s of data.series) {
     for (const pt of s.points) {
+      if (survival && pt.excluded) continue;
       if (isXyNumeric) {
         if (def.xAxis.scale !== "linear" && pt.x <= 0) nonPositiveXSkipped++;
         else xVals.push(pt.x);
@@ -676,9 +709,17 @@ export function buildVectorScene(
 
   // Y Domain
   let yMin =
-    yVals.length > 0 ? Math.min(...yVals) : def.yAxis.scale === "linear" ? 0 : 1;
+    yVals.length > 0
+      ? yVals.reduce((a, b) => Math.min(a, b))
+      : def.yAxis.scale === "linear"
+        ? 0
+        : 1;
   let yMax =
-    yVals.length > 0 ? Math.max(...yVals) : def.yAxis.scale === "linear" ? 10 : 100;
+    yVals.length > 0
+      ? yVals.reduce((a, b) => Math.max(a, b))
+      : def.yAxis.scale === "linear"
+        ? 10
+        : 100;
 
   if (def.plotType === "bar" && def.yAxis.scale === "linear") {
     yMin = Math.min(0, yMin);
@@ -714,9 +755,17 @@ export function buildVectorScene(
   let xAxis: AxisMapper | null = null;
   if (isXyNumeric) {
     let xMin =
-      xVals.length > 0 ? Math.min(...xVals) : def.xAxis.scale === "linear" ? 0 : 1;
+      xVals.length > 0
+        ? xVals.reduce((a, b) => Math.min(a, b))
+        : def.xAxis.scale === "linear"
+          ? 0
+          : 1;
     let xMax =
-      xVals.length > 0 ? Math.max(...xVals) : def.xAxis.scale === "linear" ? 10 : 100;
+      xVals.length > 0
+        ? xVals.reduce((a, b) => Math.max(a, b))
+        : def.xAxis.scale === "linear"
+          ? 10
+          : 100;
     if (def.xAxis.scale === "linear") {
       const pad = (xMax - xMin || Math.abs(xMax) || 1) * 0.06;
       xMin -= pad;
@@ -945,8 +994,11 @@ export function buildVectorScene(
 
   // Render data series
   const seriesCount = Math.max(1, data.series.length);
-  const groupedOffset = (catIdx: number, sIdx: number): { cx: number; slotW: number } => {
-    if (data.schemaKind === "grouped") {
+  const groupedOffset = (
+    catIdx: number,
+    sIdx: number,
+  ): { cx: number; slotW: number } => {
+    if (data.schemaKind === "grouped" || data.schemaKind === "contingency") {
       const clusterW = Math.min(categorySlotWidth * 0.78, 120);
       const subW = clusterW / seriesCount;
       const left = categoryCenter(catIdx) - clusterW / 2;
@@ -979,7 +1031,67 @@ export function buildVectorScene(
       maxBy = Math.max(maxBy, y + pad);
     };
 
-    if (isXyNumeric && xAxis) {
+    if (survival && xAxis) {
+      const steps = survivalSteps(s.points);
+      if (!steps.length) {
+        warnings.push(`${s.title} has no included observations.`);
+        continue;
+      }
+      const startX = xAxis.map(0)!;
+      const startY = yAxis.map(1)!;
+      trackSeriesBox(startX, startY);
+      let d = `M${startX},${startY}`;
+      for (const step of steps) {
+        const x = xAxis.map(step.time)!;
+        const y = yAxis.map(step.probability)!;
+        d += ` H${x.toFixed(3)} V${y.toFixed(3)}`;
+        trackSeriesBox(x, y);
+        if (!def.showPoints) continue;
+        for (const pt of step.censored) {
+          const id = `pt:${data.sourceId}:${pt.row}:${pt.col}`;
+          const rowRef: RowRef = {
+            tableId: data.sourceId,
+            row: pt.row,
+            col: pt.col,
+            rowId: pt.rowId,
+            seriesTitle: s.title,
+            xLabel: String(pt.x),
+            yValue: pt.y,
+            excluded: false,
+          };
+          primitives.push({
+            kind: "line",
+            x1: x,
+            x2: x,
+            y1: y - style.sizePt,
+            y2: y + style.sizePt,
+            stroke: style.color,
+            strokeWidth: 1.6,
+            objectId: id,
+            objectKind: "point",
+            rowRef,
+          });
+          objects.push({
+            id,
+            kind: "point",
+            seriesId: s.id,
+            rowRef,
+            label: `${s.title} · Censored at ${pt.x} · Row ${pt.row + 1}`,
+            bbox: { x: x - 4, y: y - 6, w: 8, h: 12 },
+          });
+        }
+      }
+      primitives.push({
+        kind: "path",
+        d,
+        fill: "none",
+        stroke: style.color,
+        strokeWidth: style.lineWidthPt,
+        objectId: seriesObjId,
+        objectKind: "series",
+        clip: true,
+      });
+    } else if (isXyNumeric && xAxis) {
       // XY plots: Scatter, Bubble, Bar (binned/sticks), Box/Violin fallback on replicate X
       if (def.plotType === "bar") {
         const barW = Math.max(
