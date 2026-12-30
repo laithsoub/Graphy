@@ -1,0 +1,69 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import Compute from "./compute?worker&inline";
+declare const __WASM__: string;
+export const native = isTauri();
+let worker: Worker,
+  seq = 0;
+const waiting = new Map<
+  number,
+  { ok: (data: unknown) => void; fail: (reason: string) => void }
+>();
+export function rpc<T>(input: Record<string, unknown>): Promise<T> {
+  if (native) return invoke<T>("request", { input });
+  if (!__WASM__)
+    return Promise.reject("Run npm run build:web to use Graphy outside Tauri.");
+  if (!worker) {
+    worker = new Compute();
+    worker.onmessage = ({ data }) => {
+      const p = waiting.get(data.id);
+      if (data.Err) p?.fail(data.Err);
+      else p?.ok(data.Ok);
+      waiting.delete(data.id);
+    };
+    worker.onerror = (e) => {
+      for (const p of waiting.values())
+        p.fail(e.message || "Worker unavailable");
+      waiting.clear();
+    };
+  }
+  return new Promise<T>((resolve, fail) => {
+    const id = ++seq;
+    waiting.set(id, { ok: resolve as (data: unknown) => void, fail });
+    worker.postMessage({ id, input, wasm: id === 1 ? __WASM__ : undefined });
+  });
+}
+export function download(text: string, name: string) {
+  const url = URL.createObjectURL(
+    new Blob([text], { type: "application/json" }),
+  );
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+export function recovery(text?: string) {
+  return new Promise<string | undefined>((resolve, reject) => {
+    const req = indexedDB.open("graphy", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("session");
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction(
+        "session",
+        text === undefined ? "readonly" : "readwrite",
+      );
+      const store = tx.objectStore("session");
+      const op =
+        text === undefined ? store.get("current") : store.put(text, "current");
+      tx.oncomplete = () => {
+        db.close();
+        resolve(text === undefined ? op.result : undefined);
+      };
+      tx.onabort = () => {
+        db.close();
+        reject(tx.error);
+      };
+    };
+  });
+}

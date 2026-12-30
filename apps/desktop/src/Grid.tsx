@@ -1,0 +1,636 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useMemo,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
+import {
+  ArrowDownToLine,
+  Clipboard,
+  Copy,
+  Strikethrough,
+  Trash2,
+  Undo2,
+  Redo2,
+  Minus,
+  Plus,
+} from "lucide-react";
+import {
+  bands,
+  letters,
+  type Cell,
+  type DAGNode,
+  type Point,
+  type Rect,
+  type Session,
+} from "./model";
+import { rpc } from "./bridge";
+
+const palette = [
+  ["#ebf2ff", "#315fbe"],
+  ["#f1edfc", "#7752b7"],
+  ["#fdf1e6", "#ab5d20"],
+  ["#e3f6f0", "#147662"],
+];
+const clamp = (v: number, lo: number, hi: number) =>
+  Math.max(lo, Math.min(v, hi));
+function bounds(a: Point, b: Point): Rect {
+  return {
+    r: Math.min(a.r, b.r),
+    c: Math.min(a.c, b.c),
+    h: Math.abs(a.r - b.r) + 1,
+    w: Math.abs(a.c - b.c) + 1,
+  };
+}
+type Props = {
+  node: DAGNode;
+  session: Session;
+  change: (input: Record<string, unknown>) => Promise<boolean>;
+  notify: (msg: string) => void;
+  rename: (id: string, title: string) => void;
+};
+export function Grid({ node, session, change, notify, rename }: Props) {
+  const {
+    id,
+    payload: { table },
+  } = node;
+  const groups = useMemo(() => bands(table.schema), [table.schema]);
+  const rows = table.rowCount,
+    cols = groups.reduce((n, g) => n + g.count, 0);
+  const host = useRef<HTMLDivElement>(null),
+    canvas = useRef<HTMLCanvasElement>(null);
+  const dragging = useRef(false),
+    cancel = useRef(false);
+  const [size, setSize] = useState({ w: 800, h: 500 });
+  const [zoom, setZoom] = useState(100);
+  const [scroll, setScroll] = useState({ x: 0, y: 0 });
+  const [start, setStart] = useState<Point>({ r: 0, c: 0 }),
+    [end, setEnd] = useState<Point>({ r: 0, c: 0 });
+  const [editor, setEditor] = useState<{ point: Point; value: string } | null>(
+    null,
+  );
+  const [tile, setTile] = useState<{ r: number; c: number; cells: Cell[][] }>({
+    r: 0,
+    c: 0,
+    cells: [],
+  });
+  const [ready, setReady] = useState(false);
+  const rect = bounds(start, end);
+  const z = zoom / 100,
+    side = Math.round(51 * z),
+    rh = Math.round(33 * z),
+    head = Math.round(70 * z);
+  const cw = Math.max(
+    Math.round(100 * z),
+    Math.min(Math.floor((size.w - side) / cols), Math.round(174 * z)),
+  );
+  const fullW = side + cols * cw,
+    fullH = head + rows * rh;
+  const scrollW = Math.min(fullW, 8_000_000),
+    scrollH = Math.min(fullH, 8_000_000);
+  const scaleX = Math.max(1, (fullW - size.w) / Math.max(1, scrollW - size.w)),
+    scaleY = Math.max(1, (fullH - size.h) / Math.max(1, scrollH - size.h));
+  const x = Math.round(scroll.x * scaleX),
+    y = Math.round(scroll.y * scaleY);
+  const r0 = clamp(Math.floor(y / rh), 0, rows - 1),
+    c0 = clamp(Math.floor(x / cw), 0, cols - 1);
+  const r1 = Math.min(rows, r0 + Math.ceil((size.h - head) / rh) + 2),
+    c1 = Math.min(cols, c0 + Math.ceil((size.w - side) / cw) + 2);
+  const R = Math.max(0, Math.floor(r0 / 16) * 16 - 8),
+    C = Math.max(0, Math.floor(c0 / 8) * 8 - 4);
+  const H = Math.min(rows - R, Math.ceil(size.h / rh) + 50),
+    W = Math.min(cols - C, Math.ceil(size.w / cw) + 24);
+  function get(r: number, c: number): Cell {
+    return tile.cells[r - tile.r]?.[c - tile.c] ?? ["", false];
+  }
+  function focus() {
+    host.current?.focus({ preventScroll: true });
+  }
+  useLayoutEffect(() => {
+    const el = host.current!;
+    const resize = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    const observer = new ResizeObserver(resize);
+    observer.observe(el);
+    resize();
+    focus();
+    document.fonts.ready.then(() => setReady(true));
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    let live = true;
+    rpc<Cell[][]>({ op: "tile", id, rect: { r: R, c: C, h: H, w: W } })
+      .then((cells) => {
+        if (live) setTile({ r: R, c: C, cells });
+      })
+      .catch((e) => {
+        if (live) notify(String(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [id, session.document.revision, R, C, H, W]);
+  useLayoutEffect(() => {
+    if (start.r >= rows || end.r >= rows || start.c >= cols || end.c >= cols) {
+      const p = {
+        r: Math.min(start.r, rows - 1),
+        c: Math.min(start.c, cols - 1),
+      };
+      setStart(p);
+      setEnd(p);
+    }
+  }, [rows, cols]);
+  useLayoutEffect(() => {
+    const cv = canvas.current!,
+      ctx = cv.getContext("2d")!,
+      dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(size.w * dpr);
+    cv.height = Math.round(size.h * dpr);
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, size.w, size.h);
+    function box(left: number, top: number, w: number, h: number, bg: string) {
+      ctx.fillStyle = bg;
+      ctx.fillRect(left, top, w, h);
+      ctx.strokeStyle = "#e3e7ed";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(left + 0.5, top + 0.5, w, h);
+    }
+    function text(
+      s: string,
+      px: number,
+      py: number,
+      color: string,
+      weight = 450,
+      align: CanvasTextAlign = "center",
+      fs = 13,
+      limit = cw - 12,
+    ) {
+      ctx.font = weight + " " + fs * z + 'px "Inter Variable", sans-serif';
+      ctx.fillStyle = color;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = align;
+      if (s.length > Math.ceil(limit / 4))
+        s = s.slice(0, Math.ceil(limit / 4)) + "…";
+      if (ctx.measureText(s).width > limit) {
+        while (s.length > 1 && ctx.measureText(s + "…").width > limit)
+          s = s.slice(0, -1);
+        s += "…";
+      }
+      ctx.fillText(s, px, py);
+    }
+    const left = (c: number) => side + c * cw - x,
+      top = (r: number) => head + r * rh - y;
+    const picked = (r: number, c: number) =>
+      r >= rect.r && r < rect.r + rect.h && c >= rect.c && c < rect.c + rect.w;
+    const split = Math.round(head * 0.55);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(side, head, size.w - side, size.h - head);
+    ctx.clip();
+    for (let r = r0; r < r1; r++)
+      for (let c = c0; c < c1; c++) {
+        const a = left(c),
+          b = top(r),
+          [v, ex] = get(r, c);
+        box(
+          a,
+          b,
+          cw,
+          rh,
+          picked(r, c)
+            ? "#e0f3ee"
+            : c === 0 && table.schema.kind !== "column"
+              ? "#f8fafc"
+              : "#fff",
+        );
+        if (v) {
+          const label = c === 0 && table.schema.kind === "grouped";
+          const tx = label ? a + 11 : a + cw - 14;
+          text(
+            v,
+            tx,
+            b + rh / 2 + 1,
+            ex ? "#aa5450" : "#223047",
+            c === 0 ? 550 : 440,
+            label ? "left" : "right",
+            13,
+            cw - 22,
+          );
+          if (ex) {
+            const width = Math.min(cw - 16, ctx.measureText(v).width + 5);
+            ctx.fillStyle = "#b05855";
+            ctx.fillRect(tx - width + 2, b + rh / 2, width, 1.5);
+          }
+        }
+      }
+    ctx.strokeStyle = "#008574";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(
+      left(rect.c) + 1,
+      top(rect.r) + 1,
+      rect.w * cw - 1,
+      rect.h * rh - 1,
+    );
+    ctx.fillStyle = "#008574";
+    ctx.fillRect(left(rect.c + rect.w) - 3, top(rect.r + rect.h) - 3, 6, 6);
+    ctx.restore();
+    for (let r = r0; r < r1; r++) {
+      const selected = r >= rect.r && r < rect.r + rect.h;
+      box(0, top(r), side, rh, selected ? "#d8f1ea" : "#f6f8fa");
+      text(
+        String(r + 1),
+        side / 2,
+        top(r) + rh / 2 + 1,
+        selected ? "#087666" : "#798393",
+        550,
+        "center",
+        11,
+        side - 4,
+      );
+    }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(side, 0, size.w - side, head + 1);
+    ctx.clip();
+    for (const g of groups) {
+      if (g.start + g.count <= c0 || g.start >= c1) continue;
+      const a = left(g.start),
+        w = g.count * cw;
+      const [bg, fg] =
+        g.index < 0
+          ? ["#edf1f6", "#40506a"]
+          : palette[g.index % palette.length];
+      box(a, 0, w, split, bg);
+      const l = Math.max(a, side),
+        right = Math.min(size.w, a + w);
+      text(
+        g.title,
+        (l + right) / 2,
+        split / 2 + 1,
+        fg,
+        650,
+        "center",
+        13,
+        Math.max(10, right - l - 12),
+      );
+      for (
+        let i = Math.max(g.start, c0);
+        i < Math.min(g.start + g.count, c1);
+        i++
+      ) {
+        const on = i >= rect.c && i < rect.c + rect.w;
+        box(left(i), split, cw, head - split, on ? "#dcf3ed" : "#f8f9fb");
+        const label =
+          g.index < 0
+            ? table.schema.kind === "xy"
+              ? "X"
+              : "Row"
+            : g.count === 1
+              ? letters(g.index)
+              : letters(g.index) + ":" + (i - g.start + 1);
+        text(
+          label,
+          left(i) + cw / 2,
+          split + (head - split) / 2 + 1,
+          on ? "#067767" : "#667286",
+          600,
+          "center",
+          11,
+        );
+      }
+    }
+    ctx.restore();
+    box(0, 0, side, head, "#f3f5f8");
+    text("#", side / 2, head / 2, "#9099a8", 600);
+  }, [size, scroll, zoom, tile, groups, start, end, ready]);
+  function move(r: number, c: number, extend = false) {
+    const p = { r: clamp(r, 0, rows - 1), c: clamp(c, 0, cols - 1) };
+    if (!extend) setStart(p);
+    setEnd(p);
+    const el = host.current!;
+    if (p.c * cw < x) el.scrollLeft = Math.floor((p.c * cw) / scaleX);
+    else if ((p.c + 1) * cw + side > x + size.w)
+      el.scrollLeft = Math.ceil(((p.c + 1) * cw + side - size.w) / scaleX);
+    if (p.r * rh < y) el.scrollTop = Math.floor((p.r * rh) / scaleY);
+    else if ((p.r + 1) * rh + head > y + size.h)
+      el.scrollTop = Math.ceil(((p.r + 1) * rh + head - size.h) / scaleY);
+  }
+  function hit(
+    e: PointerEvent<HTMLDivElement> | React.MouseEvent<HTMLDivElement>,
+  ) {
+    const b = host.current!.getBoundingClientRect(),
+      px = e.clientX - b.left,
+      py = e.clientY - b.top;
+    return {
+      r: py < head ? -1 : Math.floor((py - head + y) / rh),
+      c: px < side ? -1 : Math.floor((px - side + x) / cw),
+      py,
+    };
+  }
+  function down(e: PointerEvent<HTMLDivElement>) {
+    if (e.button !== 0) return;
+    const { r, c, py } = hit(e);
+    if (c >= cols || r >= rows) return;
+    focus();
+    if (r < 0 || c < 0) {
+      const band = groups.find((g) => c >= g.start && c < g.start + g.count);
+      const entire = py < head * 0.55 && band;
+      setStart({ r: Math.max(0, r), c: entire ? band.start : Math.max(0, c) });
+      setEnd({
+        r: r < 0 ? rows - 1 : r,
+        c: c < 0 ? cols - 1 : entire ? band.start + band.count - 1 : c,
+      });
+      return;
+    }
+    dragging.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    move(r, c, e.shiftKey);
+  }
+  function edit(value = get(start.r, start.c)[0], point = start) {
+    cancel.current = false;
+    setEditor({ value, point });
+  }
+  function commit(value: string, dr = 0, dc = 0) {
+    if (!editor || cancel.current) return;
+    cancel.current = true;
+    const point = editor.point;
+    setEditor(null);
+    if (value !== get(point.r, point.c)[0])
+      void change({ op: "edit", id, ...point, text: value });
+    if (dr || dc) {
+      focus();
+      move(point.r + dr, point.c + dc);
+    }
+  }
+  function paste(text: string) {
+    void change({ op: "paste", id, r: rect.r, c: rect.c, text });
+    focus();
+  }
+  async function copy() {
+    try {
+      const t = await rpc<string>({ op: "copy", id, rect });
+      await navigator.clipboard.writeText(t);
+      notify("Copied " + rect.w * rect.h + " cells");
+    } catch (e) {
+      notify(String(e));
+    }
+    focus();
+  }
+  function action(op: string) {
+    void change({ op, id, rect });
+    focus();
+  }
+  function key(e: KeyboardEvent<HTMLDivElement>) {
+    const ctrl = e.ctrlKey || e.metaKey,
+      k = e.key.toLowerCase(),
+      { r, c } = end;
+    if (ctrl) {
+      if (k === "c") {
+        e.preventDefault();
+        void copy();
+      }
+      if (k === "a") {
+        e.preventDefault();
+        setStart({ r: 0, c: 0 });
+        setEnd({ r: rows - 1, c: cols - 1 });
+      }
+      if (k === "e") {
+        e.preventDefault();
+        action("exclude");
+      }
+      if (k === "end" || k === "home") {
+        e.preventDefault();
+        move(
+          k === "end" ? rows - 1 : 0,
+          k === "end" ? cols - 1 : 0,
+          e.shiftKey,
+        );
+      }
+      return;
+    }
+    const keys: Record<string, number[]> = {
+      arrowup: [-1, 0],
+      arrowdown: [1, 0],
+      arrowleft: [0, -1],
+      arrowright: [0, 1],
+      enter: [e.shiftKey ? -1 : 1, 0],
+      tab: [0, e.shiftKey ? -1 : 1],
+      pageup: [-Math.max(1, r1 - r0 - 3), 0],
+      pagedown: [Math.max(1, r1 - r0 - 3), 0],
+      home: [0, -c],
+      end: [0, cols - 1 - c],
+    };
+    if (keys[k]) {
+      e.preventDefault();
+      move(
+        r + keys[k][0],
+        c + keys[k][1],
+        e.shiftKey && k !== "tab" && k !== "enter",
+      );
+    } else if (k === "delete" || k === "backspace") {
+      e.preventDefault();
+      action("clear");
+    } else if (k === "f2") {
+      e.preventDefault();
+      edit();
+    } else if (!e.altKey && e.key.length === 1) {
+      e.preventDefault();
+      edit(e.key);
+    }
+  }
+  const [value, ex] = get(start.r, start.c);
+  const address = letters(start.c) + (start.r + 1);
+  return (
+    <>
+      <div className="tools flex items-center">
+        <button
+          aria-label="Undo"
+          title="Undo · Ctrl+Z"
+          disabled={!session.canUndo}
+          onClick={() => action("undo")}
+        >
+          <Undo2 />
+        </button>
+        <button
+          aria-label="Redo"
+          title="Redo · Ctrl+Y"
+          disabled={!session.canRedo}
+          onClick={() => action("redo")}
+        >
+          <Redo2 />
+        </button>
+        <i />
+        <button onClick={() => void copy()}>
+          <Copy />
+          Copy
+        </button>
+        <button
+          onClick={() =>
+            navigator.clipboard
+              .readText()
+              .then(paste)
+              .catch(() => notify("Select a cell and use Ctrl+V to paste."))
+          }
+        >
+          <Clipboard />
+          Paste
+        </button>
+        <i />
+        <button
+          title="Toggle exclusion · Ctrl+E"
+          onClick={() => action("exclude")}
+        >
+          <Strikethrough />
+          {ex ? "Include" : "Exclude"}
+        </button>
+        <button
+          title="Clear selection · Delete"
+          onClick={() => action("clear")}
+        >
+          <Trash2 />
+          Clear
+        </button>
+        <button
+          className="ml-auto"
+          onClick={() => {
+            void change({ op: "extend", id, rows: 20 });
+            focus();
+          }}
+        >
+          <ArrowDownToLine />
+          Add 20 rows
+        </button>
+      </div>
+      <div className="entry flex items-center">
+        <span>{address}</span>
+        <input
+          aria-label="Cell value"
+          key={address + "-" + session.document.revision + "-" + value}
+          defaultValue={value}
+          placeholder="Enter a value"
+          onFocus={(e) => e.target.select()}
+          onBlur={(e) => {
+            if (e.target.value !== value)
+              void change({ op: "edit", id, ...start, text: e.target.value });
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.currentTarget.value = value;
+              focus();
+            }
+            if (e.key === "Enter") {
+              focus();
+              move(start.r + 1, start.c);
+            }
+          }}
+        />
+        {ex && <em>Excluded</em>}
+      </div>
+      <div className="viewport">
+        <div
+          role="grid"
+          aria-label={
+            node.title + ", " + address + " " + value + (ex ? " excluded" : "")
+          }
+          aria-rowcount={rows}
+          aria-colcount={cols}
+          ref={host}
+          tabIndex={0}
+          className="scroll"
+          onScroll={(e) =>
+            setScroll({
+              x: e.currentTarget.scrollLeft,
+              y: e.currentTarget.scrollTop,
+            })
+          }
+          onKeyDown={key}
+          onPaste={(e) => {
+            e.preventDefault();
+            paste(e.clipboardData.getData("text/plain"));
+          }}
+          onPointerDown={down}
+          onPointerMove={(e) => {
+            if (dragging.current && e.buttons === 1) {
+              const { r, c } = hit(e);
+              move(r < 0 ? r0 - 1 : r, c < 0 ? c0 - 1 : c, true);
+            }
+          }}
+          onPointerUp={() => (dragging.current = false)}
+          onLostPointerCapture={() => (dragging.current = false)}
+          onDoubleClick={(e) => {
+            const { r, c } = hit(e);
+            if (c < 0 || c >= cols || r >= rows) return;
+            if (r < 0) {
+              const g = groups.find(
+                (g) => c >= g.start && c < g.start + g.count,
+              )!;
+              rename(g.id, g.title);
+            } else edit(get(r, c)[0], { r, c });
+          }}
+        >
+          <div style={{ width: scrollW, height: scrollH }} />
+        </div>
+        <canvas ref={canvas} style={{ width: size.w, height: size.h }} />
+        {editor && (
+          <input
+            className="editor"
+            aria-label="Edit cell"
+            autoFocus
+            defaultValue={editor.value}
+            style={{
+              left: side + editor.point.c * cw - x,
+              top: head + editor.point.r * rh - y,
+              width: cw + 1,
+              height: rh + 1,
+              fontSize: 13 * z,
+            }}
+            onBlur={(e) => commit(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                cancel.current = true;
+                setEditor(null);
+                focus();
+              }
+              if (e.key === "Enter" || e.key === "Tab") {
+                e.preventDefault();
+                const step = e.shiftKey ? -1 : 1;
+                commit(
+                  e.currentTarget.value,
+                  e.key === "Enter" ? step : 0,
+                  e.key === "Tab" ? step : 0,
+                );
+              }
+            }}
+          />
+        )}
+      </div>
+      <div className="foot flex items-center">
+        <span>{rows.toLocaleString()} rows</span>
+        <b>·</b>
+        <span>{cols.toLocaleString()} columns</span>
+        <i />
+        <span>{(rect.w * rect.h).toLocaleString()} selected</span>
+        <div className="ml-auto flex items-center">
+          <button
+            aria-label="Zoom out"
+            disabled={zoom <= 70}
+            onClick={() => setZoom(zoom - 10)}
+          >
+            <Minus />
+          </button>
+          <button onClick={() => setZoom(100)}>{zoom}%</button>
+          <button
+            aria-label="Zoom in"
+            disabled={zoom >= 150}
+            onClick={() => setZoom(zoom + 10)}
+          >
+            <Plus />
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,31 @@
+{
+  "name": "graphy-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 1420 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "test": "node --experimental-strip-types --test tests/model.test.mjs",
+    "build:web": "cargo build -p engine --target wasm32-unknown-unknown --release && tsc --noEmit && vite build --mode web --outDir web-dist",
+    "pretauri": "tauri icon graphy.svg"
+  },
+  "dependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "lucide-react": "^0.544.0",
+    "@tauri-apps/api": "^2.8.0",
+    "@fontsource-variable/inter": "^5.2.5"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.8.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "typescript": "~5.9.2",
+    "vite": "^6.3.5",
+    "vite-plugin-singlefile": "^2.3.0",
+    "@tailwindcss/vite": "^4.1.13",
+    "tailwindcss": "^4.1.13"
+  }
+}

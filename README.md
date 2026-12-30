@@ -1,20 +1,53 @@
 # Graphy
 
-Graphy is a proposed offline scientific desktop workspace for Windows x64 and macOS Universal. A project connects typed data tables, experiment notes, statistical results, graphs and publication layouts.
+Graphy is an offline scientific table editor built with Tauri 2, React 19, TypeScript, Tailwind CSS and Rust. The first release covers Phase 1 of the [architecture plan](docs/architecture/workspace.md).
 
-**Status · Design review** — This repository contains the architecture proposal. Implementation starts after Phase 1 approval. There is no runnable build yet.
+## Try it
 
-## Start here
+The first launch opens a synthetic inhibition study. Switch between **Dose response**, **Cell viability** and **Time course** to see XY, Column and Grouped tables. Click **New table** to enter your own data or use the new project icon next to **Open** to start with a blank workspace.
 
-| Review question | Design |
-| --- | --- |
-| Which component owns edits, data and scheduling? | [Repository and runtime](docs/architecture/workspace.md) |
-| What crosses the Rust and TypeScript boundary? | [ProjectDocument, DAGNode and DataTable](docs/architecture/model.md) |
-| How does Python receive data and return results? | [Worker protocol](docs/architecture/worker.md) |
-| What should happen when a scientist excludes a value? | [Worked example and acceptance checks](docs/architecture/review.md) |
+- Paste a rectangle of tab-separated measurements from Excel, including empty cells. Invalid numeric fields reject the entire paste. Paste into existing columns, with up to 1,048,576 cells per operation. Rows expand as needed.
+- Drag or Shift+arrow to select. Press **Ctrl+E** to exclude or reinclude values without erasing them. Plain-text copy includes the raw values, without exclusion flags.
+- Double-click a column header to rename it. Edit a cell by typing, double-clicking or pressing F2. Use **Ctrl+Z** and **Ctrl+Y** for undo and redo.
+- **Save project** writes a versioned Graphy JSON file with the extension `.graphy`. **Open** restores the table schemas, data and exclusions. The local recovery snapshot is a convenience for the last workspace. Save a separate project file for durable storage.
 
-## Proposed first slice
+This build supports raw observations and replicate subcolumns. Info sheets, statistical results, graphs and layouts are reserved in the Navigator for later stages. Prism files, Python statistics and publication exports are outside this build.
 
-Create a Column table, paste measurements from Excel, exclude a point with **Ctrl+E**, then undo and redo the change. The grid must retain the measurement and its exclusion separately. The same edit path must support XY and Grouped tables with replicates.
+## Run the desktop app
 
-Phase 1 covers the Tauri shell, Navigator, Rust dependency graph, Arrow storage, history and virtualized grid. The Python worker, analyses, plots, additional schemas and publishing tools follow in separately verified phases.
+Install stable Rust, Node.js 22.18+ and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/). From the repository root run the following.
+
+```sh
+cd apps/desktop
+npm ci
+npm run tauri -- dev
+```
+
+The npm pre-script generates icons from the repository SVG. Use `npm run tauri -- build --bundles nsis` on Windows. On macOS add both Apple targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin` and run `npm run tauri -- build --target universal-apple-darwin --bundles dmg`. Builds are unsigned unless you supply signing credentials.
+
+## Offline browser build
+
+From `apps/desktop`, run `rustup target add wasm32-unknown-unknown` then `npm run build:web`. Open `web-dist/index.html` in a recent desktop browser. This single file embeds the same Rust engine in a Web Worker. Clipboard and recovery availability depend on browser permissions. Standard keyboard paste works without granting programmatic clipboard access.
+
+## Tests
+
+Run from the repository root after installing the frontend dependencies.
+
+```sh
+cargo test --locked
+cargo test -p store dense_capacity -- --ignored
+npm --prefix apps/desktop test
+npm --prefix apps/desktop run build:web
+python -m pip install playwright
+python -m playwright install chromium
+python tests/desktop/smoke.py
+```
+
+The capacity test exercises 16,777,216 populated cells in the store. A separate sparse test checks the last cell at 2,048 groups × 512 replicates. These tests do not measure end-to-end rendering or save times. The desktop smoke test exercises the UI against the WebAssembly build. Native launch and system dialogs need separate OS testing.
+
+## Architecture notes
+
+- [Workspace and runtime](docs/architecture/workspace.md)
+- [Data model](docs/architecture/model.md)
+- [Planned Python worker](docs/architecture/worker.md)
+- [Design examples and acceptance checks](docs/architecture/review.md)
