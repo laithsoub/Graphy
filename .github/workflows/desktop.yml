@@ -39,7 +39,6 @@ jobs:
         run: |
           $env:GRAPHY_PYTHON = (Get-Command python).Source
           cargo test --locked
-          cargo test -p graphy --locked
       - run: npm ci
         working-directory: apps/desktop
       - run: npm test
@@ -48,6 +47,8 @@ jobs:
         run: python scripts/bundle_windows_worker.py
       - run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis
         working-directory: apps/desktop
+      - name: Run Windows desktop updater (Schannel TLS & DPAPI) unit tests
+        run: cargo test -p graphy --locked
       - name: Launch native app and verify a populated grid
         env:
           GRAPHY_VERIFY_STARTUP: "1"
