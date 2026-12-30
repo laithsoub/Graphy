@@ -41,9 +41,10 @@ npm --prefix apps/desktop run build:web
 python -m pip install playwright
 python -m playwright install chromium
 python tests/desktop/smoke.py
+python tests/desktop/capacity.py
 ```
 
-The capacity test exercises 16,777,216 populated cells in the store. A separate sparse test checks the last cell at 2,048 groups × 512 replicates. These tests do not measure end-to-end rendering or save times. The desktop smoke test exercises the UI against the WebAssembly build. Native launch and system dialogs need separate OS testing.
+The capacity test exercises 16,777,216 populated cells in the store. A separate sparse test checks the last cell at 2,048 groups × 512 replicates. These tests do not measure end-to-end rendering or save times. The browser tests exercise the UI against the WebAssembly build, including the last address of a maximum-size sparse table and a 100,000-cell paste. Packaging CI also launches the native app and checks that the grid displays a value. Native file dialogs need separate manual testing.
 
 ## Architecture notes
 

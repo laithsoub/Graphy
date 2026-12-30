@@ -80,7 +80,7 @@ export function Grid({ node, session, change, notify, rename }: Props) {
   const [ready, setReady] = useState(false);
   const rect = bounds(start, end);
   const z = zoom / 100,
-    side = Math.round(51 * z),
+    side = Math.round(Math.max(51, 15 + String(rows).length * 8) * z),
     rh = Math.round(33 * z),
     head = Math.round(70 * z);
   const cw = Math.max(
@@ -311,12 +311,18 @@ export function Grid({ node, session, change, notify, rename }: Props) {
     if (!extend) setStart(p);
     setEnd(p);
     const el = host.current!;
-    if (p.c * cw < x) el.scrollLeft = Math.floor((p.c * cw) / scaleX);
-    else if ((p.c + 1) * cw + side > x + size.w)
+    // Key repeats can arrive before the browser posts its previous scroll event.
+    // Read the live offsets so a Home → End jump always requests the selected tile.
+    const currentX = Math.round(el.scrollLeft * scaleX);
+    const currentY = Math.round(el.scrollTop * scaleY);
+    if (p.c * cw < currentX) el.scrollLeft = Math.floor((p.c * cw) / scaleX);
+    else if ((p.c + 1) * cw + side > currentX + size.w)
       el.scrollLeft = Math.ceil(((p.c + 1) * cw + side - size.w) / scaleX);
-    if (p.r * rh < y) el.scrollTop = Math.floor((p.r * rh) / scaleY);
-    else if ((p.r + 1) * rh + head > y + size.h)
+    if (p.r * rh < currentY) el.scrollTop = Math.floor((p.r * rh) / scaleY);
+    else if ((p.r + 1) * rh + head > currentY + size.h)
       el.scrollTop = Math.ceil(((p.r + 1) * rh + head - size.h) / scaleY);
+    if (el.scrollLeft !== scroll.x || el.scrollTop !== scroll.y)
+      setScroll({ x: el.scrollLeft, y: el.scrollTop });
   }
   function hit(
     e: PointerEvent<HTMLDivElement> | React.MouseEvent<HTMLDivElement>,
