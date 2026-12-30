@@ -127,7 +127,7 @@ Run these checks before opening the next implementation phase. They describe fut
 
 | Area | Pass condition |
 | --- | --- |
-| Native shell | Launch offline on Windows x64, macOS Intel and macOS Apple Silicon. Show all five Navigator families and create XY, Column and Grouped tables. |
+| Native shell | Launch offline on Windows x64. Show all five Navigator families and create XY, Column and Grouped tables. |
 | Contract | Round-trip all three examples through Rust and the strict TypeScript client. Reject unsupported modes, duplicate IDs, dangling inputs and a staged cycle without changing state. |
 | Grid | Navigate across offscreen cells with the keyboard. Paste and copy rectangular TSV including blanks, trailing fields, CRLF and decimal zeros. A bad field reports its location and leaves the entire destination unchanged. |
 | History | Ctrl+E toggles an observation while retaining the number. Undo and redo restore data, flags and any rows added by a paste in one operation. Plain TSV copies the raw values without exclusion metadata. |

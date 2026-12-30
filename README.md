@@ -1,6 +1,6 @@
 # Graphy
 
-Graphy is an offline scientific table editor built with Tauri 2, React 19, TypeScript, Tailwind CSS and Rust. The first release covers Phase 1 of the [architecture plan](docs/architecture/workspace.md).
+Graphy is an offline scientific table editor for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS and Rust. The first release covers Phase 1 of the [architecture plan](docs/architecture/workspace.md).
 
 ## Try it
 
@@ -23,7 +23,7 @@ npm ci
 npm run tauri -- dev
 ```
 
-The npm pre-script generates icons from the repository SVG. Use `npm run tauri -- build --bundles nsis` on Windows. On macOS add both Apple targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin` and run `npm run tauri -- build --target universal-apple-darwin --bundles dmg`. Builds are unsigned unless you supply signing credentials.
+The npm pre-script generates icons from the repository SVG. Use `npm run tauri -- build --bundles nsis` on Windows. Builds are unsigned unless you supply signing credentials.
 
 ## Offline browser build
 

@@ -1,25 +1,17 @@
-name: Graphy desktop
+name: Graphy Windows
 on:
   push:
     branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: graphy-windows-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   desktop:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            format: nsis
-            artifact: Graphy-Windows-x64
-          - os: macos-latest
-            target: universal-apple-darwin
-            format: dmg
-            artifact: Graphy-macOS-Universal
-    runs-on: ${{ matrix.os }}
+    name: Windows x64
+    runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -33,14 +25,12 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
-      - if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: cargo test --locked
       - run: npm ci
         working-directory: apps/desktop
       - run: npm test
         working-directory: apps/desktop
-      - run: npm run tauri -- build --target ${{ matrix.target }} --bundles ${{ matrix.format }}
+      - run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis
         working-directory: apps/desktop
       - name: Launch native app and verify a populated grid
         env:
@@ -48,15 +38,12 @@ jobs:
         shell: bash
         run: |
           python - <<'PYTHON'
-          import pathlib, subprocess, sys
-          target = pathlib.Path("target/${{ matrix.target }}/release")
-          executable = "graphy.exe" if sys.platform == "win32" else "graphy"
-          subprocess.run([str((target / executable).resolve())], check=True, timeout=90)
+          import pathlib, subprocess
+          exe = pathlib.Path("target/x86_64-pc-windows-msvc/release/graphy.exe")
+          subprocess.run([str(exe.resolve())], check=True, timeout=90)
           PYTHON
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: Graphy-Windows-x64
           if-no-files-found: error
-          path: |
-            target/${{ matrix.target }}/release/bundle/nsis/*.exe
-            target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe

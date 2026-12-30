@@ -18,7 +18,7 @@ The paths below are a plan. Create each component when its first workflow needs 
 | `crates/store/` | Row index, Arrow blocks, sparse exclusions and viewport reads | 1 |
 | `crates/engine/` | Session coordinator, cycle checks, invalidation and scheduling | 1 |
 | `contracts/` | Generated TypeScript declarations, serialized fixtures and compatibility checks | 1 |
-| `tests/desktop/` | Keyboard, clipboard and end-to-end project tests on both target platforms | 1 |
+| `tests/desktop/` | Keyboard, clipboard and end-to-end project tests on Windows x64 | 1 |
 | `crates/compute/` | Worker supervision, protocol negotiation, framing and cancellation | 2 |
 | `sidecar/python/{pyproject.toml,src/graphy_worker/,tests/}` | Locked Python 3.12 environment, transport adapter, pure analyses and pytest references | 2 |
 | `apps/desktop/src/graphs/` | Selectable SVG objects, Canvas2D viewport, inspector and constant bindings | 3 |
@@ -41,7 +41,7 @@ flowchart TD
     Shell -->|Window scoped updates| UI
 ```
 
-The document crate has no Tauri or Python dependency. The engine consumes a compute interface. Phase 1 tests can use a controllable fake executor, so no interpreter is needed to validate scheduling. Later, the Rust adapter launches only the bundled executable. Ship the runtime, native dependencies and locked scientific packages for Windows x64 and both macOS architectures. Test signed bundles offline on each architecture, including Apple Silicon and Intel. See [Tauri's sidecar packaging guide](https://v2.tauri.app/develop/sidecar/).
+The document crate has no Tauri or Python dependency. The engine consumes a compute interface. Phase 1 tests can use a controllable fake executor, so no interpreter is needed to validate scheduling. Later, the Rust adapter launches only the bundled executable. Ship the runtime, native dependencies and locked scientific packages for Windows x64. Test signed bundles offline on Windows. See [Tauri's sidecar packaging guide](https://v2.tauri.app/develop/sidecar/).
 
 ### Window boundary
 
