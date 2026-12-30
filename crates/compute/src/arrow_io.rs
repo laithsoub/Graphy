@@ -257,6 +257,44 @@ fn build_schema_and_descriptor(
                 tab_id: None,
             }
         }
+        TableSchema::Nested { groups } => {
+            let mut group_desc = Vec::with_capacity(groups.len());
+            for (i, g) in groups.iter().enumerate() {
+                let subs = g.width();
+                for j in 0..subs {
+                    fields.push(ArrowField::new(
+                        format!("g{i}_s{j}"),
+                        DataType::Float64,
+                        true,
+                    ));
+                    fields.push(ArrowField::new(
+                        format!("g{i}_s{j}_excluded"),
+                        DataType::Boolean,
+                        false,
+                    ));
+                }
+                group_desc.push(SeriesDescriptor {
+                    id: g.id.clone(),
+                    title: g.title.clone(),
+                    replicates: subs,
+                });
+            }
+            AttachmentDescriptor {
+                id: attachment_id.to_owned(),
+                role: "nested.v1".into(),
+                variables: None,
+                rows: n_rows,
+                columns: None,
+                titles: None,
+                x: None,
+                row_factor: None,
+                series: None,
+                groups: Some(group_desc),
+                table_id: None,
+                table_title: None,
+                tab_id: None,
+            }
+        }
     };
     Ok((descriptor, Arc::new(ArrowSchema::new(fields))))
 }
@@ -354,6 +392,15 @@ fn build_batch(
             arrays.push(Arc::new(labels));
 
             let mut phys = 1usize;
+            for g in groups {
+                for _ in 0..g.width() {
+                    push_numeric_pair(&mut arrays, store, rows, phys);
+                    phys += 1;
+                }
+            }
+        }
+        TableSchema::Nested { groups } => {
+            let mut phys = 0usize;
             for g in groups {
                 for _ in 0..g.width() {
                     push_numeric_pair(&mut arrays, store, rows, phys);

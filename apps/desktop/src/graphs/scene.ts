@@ -114,6 +114,7 @@ export type VectorPrimitive =
       strokeDasharray?: string;
       objectId?: string;
       objectKind?: ObjectKind;
+      rowRef?: RowRef;
       clip?: boolean;
     }
   | {
@@ -626,7 +627,8 @@ export function buildVectorScene(
   }
   const isXyNumeric = data.schemaKind === "xy" || data.schemaKind === "multipleVariables" || survival;
   const isDateX = isXyNumeric && data.xScaleKind === "date";
-  const hasLegend = def.showLegend && data.series.length > 1;
+  const hasLegend =
+    def.showLegend && (data.series.length > 1 || def.plotType === "pie");
   const hasBrackets = (data.resolvedBrackets?.length ?? 0) > 0;
 
   const marginTop = (def.title.trim() ? 36 : 18) + (hasBrackets ? 36 : 0);
@@ -654,11 +656,228 @@ export function buildVectorScene(
     fill: "#ffffff",
   });
 
+  // Dedicated Pie chart renderer (Parts of whole or any categorical table switched to pie)
+  if (def.plotType === "pie") {
+    const sliceSource = data.series[0];
+    const slices = (sliceSource?.points ?? []).filter(
+      (p) => !p.excluded && Number.isFinite(p.y) && p.y > 0,
+    );
+    const total = slices.reduce((acc, p) => acc + p.y, 0);
+    const pieMarginTop = def.title.trim() ? 42 : 20;
+    const piePlot: BBox = {
+      x: 20,
+      y: pieMarginTop,
+      w: Math.max(80, widthPt - (hasLegend ? 136 : 40)),
+      h: Math.max(80, heightPt - pieMarginTop - 22),
+    };
+    const cx = piePlot.x + piePlot.w / 2;
+    const cy = piePlot.y + piePlot.h / 2;
+    const radius = Math.max(28, Math.min(piePlot.w, piePlot.h) * 0.42);
+
+    if (def.title.trim()) {
+      primitives.push({
+        kind: "text",
+        x: widthPt / 2,
+        y: 20,
+        text: def.title,
+        fontFamily,
+        fontSize: fontSize + 3,
+        fontWeight: 680,
+        fill: "#0f172a",
+        anchor: "middle",
+        baseline: "middle",
+        objectId: "title",
+        objectKind: "title",
+      });
+      objects.push({
+        id: "title",
+        kind: "title",
+        label: `Title: ${def.title}`,
+        bbox: { x: widthPt * 0.15, y: 6, w: widthPt * 0.7, h: 26 },
+      });
+    }
+
+    if (total > 0) {
+      let angle = -Math.PI / 2;
+      for (let i = 0; i < slices.length; i++) {
+        const pt = slices[i];
+        const frac = pt.y / total;
+        const sweep = frac * Math.PI * 2;
+        const endAngle = angle + sweep;
+        const color = FALLBACK_PALETTE[i % FALLBACK_PALETTE.length];
+        const ptId = `pt:${data.sourceId}:${pt.row}:${pt.col}`;
+        const rowRef: RowRef = {
+          tableId: data.sourceId,
+          row: pt.row,
+          col: pt.col,
+          rowId: pt.rowId,
+          seriesTitle: pt.label,
+          xLabel: pt.label,
+          yValue: pt.y,
+          excluded: pt.excluded,
+        };
+        if (slices.length === 1 || frac >= 0.9999) {
+          primitives.push({
+            kind: "circle",
+            cx,
+            cy,
+            r: radius,
+            fill: color,
+            fillOpacity: 0.88,
+            stroke: "#ffffff",
+            strokeWidth: 1.5,
+            objectId: ptId,
+            objectKind: "point",
+            rowRef,
+          });
+        } else {
+          const x1 = cx + radius * Math.cos(angle);
+          const y1 = cy + radius * Math.sin(angle);
+          const x2 = cx + radius * Math.cos(endAngle);
+          const y2 = cy + radius * Math.sin(endAngle);
+          const largeArc = sweep > Math.PI ? 1 : 0;
+          const d = `M${cx.toFixed(2)},${cy.toFixed(2)} L${x1.toFixed(2)},${y1.toFixed(2)} A${radius.toFixed(2)},${radius.toFixed(2)} 0 ${largeArc},1 ${x2.toFixed(2)},${y2.toFixed(2)} Z`;
+          primitives.push({
+            kind: "path",
+            d,
+            fill: color,
+            fillOpacity: 0.88,
+            stroke: "#ffffff",
+            strokeWidth: 1.5,
+            objectId: ptId,
+            objectKind: "point",
+            rowRef,
+          });
+        }
+        const mid = angle + sweep / 2;
+        const lx = cx + radius * 0.65 * Math.cos(mid);
+        const ly = cy + radius * 0.65 * Math.sin(mid);
+        if (frac >= 0.05) {
+          primitives.push({
+            kind: "text",
+            x: lx,
+            y: ly,
+            text: `${(frac * 100).toFixed(1)}%`,
+            fontFamily,
+            fontSize: Math.max(8.5, fontSize - 1),
+            fontWeight: 650,
+            fill: "#ffffff",
+            anchor: "middle",
+            baseline: "middle",
+            objectId: ptId,
+            objectKind: "point",
+          });
+        }
+        objects.push({
+          id: ptId,
+          kind: "point",
+          label: `${pt.label} · ${pt.y} (${(frac * 100).toFixed(1)}%)`,
+          bbox: { x: lx - 14, y: ly - 10, w: 28, h: 20 },
+          rowRef,
+        });
+        angle = endAngle;
+      }
+
+      if (hasLegend) {
+        const legX = widthPt - 116;
+        const legY = piePlot.y + 6;
+        const rowH = 18;
+        for (let i = 0; i < slices.length; i++) {
+          const pt = slices[i];
+          const color = FALLBACK_PALETTE[i % FALLBACK_PALETTE.length];
+          const y = legY + 10 + i * rowH;
+          primitives.push(
+            {
+              kind: "rect",
+              x: legX,
+              y: y - 5,
+              w: 10,
+              h: 10,
+              rx: 2,
+              fill: color,
+              fillOpacity: 0.88,
+            },
+            {
+              kind: "text",
+              x: legX + 15,
+              y,
+              text: `${pt.label.slice(0, 11)} (${((pt.y / total) * 100).toFixed(0)}%)`,
+              fontFamily,
+              fontSize: Math.max(8.5, fontSize - 1),
+              fill: "#1e293b",
+              anchor: "start",
+              baseline: "middle",
+            },
+          );
+        }
+      }
+    } else {
+      warnings.push("Enter positive slice values to draw a pie chart.");
+    }
+
+    for (const hook of data.resolvedHooks ?? []) {
+      const hx = piePlot.x + hook.xFrac * piePlot.w;
+      const hy = piePlot.y + hook.yFrac * piePlot.h;
+      const textStr = `${hook.labelPrefix}${hook.formattedValue}`;
+      const estW = Math.max(54, textStr.length * (fontSize * 0.56) + 16);
+      const boxH = fontSize + 10;
+      const hookObjId = `hook:${hook.id}`;
+      primitives.push(
+        {
+          kind: "rect",
+          x: hx - estW / 2,
+          y: hy - boxH / 2,
+          w: estW,
+          h: boxH,
+          rx: 4,
+          fill: "#f0fdfa",
+          stroke: "#0f766e",
+          strokeWidth: 1,
+          objectId: hookObjId,
+          objectKind: "hook",
+        },
+        {
+          kind: "text",
+          x: hx,
+          y: hy,
+          text: textStr,
+          fontFamily,
+          fontSize: Math.max(8.5, fontSize - 1),
+          fontWeight: 600,
+          fill: "#115e59",
+          anchor: "middle",
+          baseline: "middle",
+          objectId: hookObjId,
+          objectKind: "hook",
+        },
+      );
+      objects.push({
+        id: hookObjId,
+        kind: "hook",
+        hookId: hook.id,
+        label: `DAG scalar hook: ${textStr}`,
+        bbox: { x: hx - estW / 2, y: hy - boxH / 2, w: estW, h: boxH },
+      });
+    }
+
+    return {
+      widthPt,
+      heightPt,
+      plotRect: piePlot,
+      primitives,
+      objects,
+      xAxisSegments: [],
+      yAxisSegments: [],
+      warnings,
+    };
+  }
+
   // Compute data domains
   let xVals: number[] = [];
   let yVals: number[] = [];
   let nonPositiveXSkipped = 0;
   let nonPositiveYSkipped = 0;
+  const stackedTotals: Record<number, number> = {};
 
   for (const s of data.series) {
     for (const pt of s.points) {
@@ -672,6 +891,10 @@ export function buildVectorScene(
     }
     for (const g of s.groups) {
       if (!g.summary) continue;
+      if (def.plotType === "stackedBar") {
+        stackedTotals[g.categoryIndex] =
+          (stackedTotals[g.categoryIndex] ?? 0) + Math.max(0, g.summary.mean);
+      }
       const err = errorDelta(g.summary, def.errorBars);
       const candidates = [g.summary.mean, g.summary.min, g.summary.max];
       if (err) candidates.push(err[0], err[1]);
@@ -685,6 +908,11 @@ export function buildVectorScene(
           if (def.yAxis.scale === "linear" || ky > 0) yVals.push(ky);
         }
       }
+    }
+  }
+  if (def.plotType === "stackedBar") {
+    for (const tot of Object.values(stackedTotals)) {
+      if (def.yAxis.scale === "linear" || tot > 0) yVals.push(tot);
     }
   }
   if (def.showCurve && isXyNumeric) {
@@ -721,13 +949,19 @@ export function buildVectorScene(
         ? 10
         : 100;
 
-  if (def.plotType === "bar" && def.yAxis.scale === "linear") {
+  if (
+    (def.plotType === "bar" || def.plotType === "stackedBar") &&
+    def.yAxis.scale === "linear"
+  ) {
     yMin = Math.min(0, yMin);
     yMax = Math.max(0, yMax);
   }
   if (def.yAxis.scale === "linear") {
     const pad = (yMax - yMin || Math.abs(yMax) || 1) * 0.1;
-    if (def.plotType === "bar" && yMin === 0) {
+    if (
+      (def.plotType === "bar" || def.plotType === "stackedBar") &&
+      yMin === 0
+    ) {
       yMax += pad;
     } else {
       yMin -= pad;
@@ -998,7 +1232,10 @@ export function buildVectorScene(
     catIdx: number,
     sIdx: number,
   ): { cx: number; slotW: number } => {
-    if (data.schemaKind === "grouped" || data.schemaKind === "contingency") {
+    if (
+      (data.schemaKind === "grouped" || data.schemaKind === "contingency") &&
+      def.plotType !== "stackedBar"
+    ) {
       const clusterW = Math.min(categorySlotWidth * 0.78, 120);
       const subW = clusterW / seriesCount;
       const left = categoryCenter(catIdx) - clusterW / 2;
@@ -1015,6 +1252,7 @@ export function buildVectorScene(
       ? Math.max(yAxis.domainMin, Math.min(yAxis.domainMax, 0))
       : yAxis.domainMin;
   const baselinePy = yAxis.map(baselineVal) ?? plotRect.y + plotRect.h;
+  const stackedAccum: Record<number, number> = {};
 
   for (let sIdx = 0; sIdx < data.series.length; sIdx++) {
     const s = data.series[sIdx];
@@ -1277,7 +1515,48 @@ export function buildVectorScene(
         const summary = g.summary;
 
         if (summary) {
-          if (def.plotType === "bar") {
+          if (def.plotType === "stackedBar") {
+            const val = Math.max(0, summary.mean);
+            const prevAcc = stackedAccum[g.categoryIndex] ?? 0;
+            const nextAcc = prevAcc + val;
+            stackedAccum[g.categoryIndex] = nextAcc;
+            const py0 = yAxis.map(prevAcc);
+            const py1 = yAxis.map(nextAcc);
+            if (py0 !== null && py1 !== null && val > 0) {
+              const top = Math.min(py0, py1);
+              const h = Math.max(1, Math.abs(py0 - py1));
+              const pt = s.points.find((p) => p.categoryIndex === g.categoryIndex);
+              const rowRef: RowRef | undefined = pt
+                ? {
+                    tableId: data.sourceId,
+                    row: pt.row,
+                    col: pt.col,
+                    rowId: pt.rowId,
+                    seriesTitle: s.title,
+                    xLabel: g.label,
+                    yValue: pt.y,
+                    excluded: pt.excluded,
+                  }
+                : undefined;
+              primitives.push({
+                kind: "rect",
+                x: cx - slotW / 2,
+                y: top,
+                w: slotW,
+                h,
+                fill: style.color,
+                fillOpacity: style.fillOpacity,
+                stroke: "#ffffff",
+                strokeWidth: 1,
+                objectId: pt ? `pt:${data.sourceId}:${pt.row}:${pt.col}` : seriesObjId,
+                objectKind: rowRef ? "point" : "series",
+                rowRef,
+                clip: true,
+              });
+              bumpPeak(g.categoryIndex, top);
+              trackSeriesBox(cx, top, slotW / 2);
+            }
+          } else if (def.plotType === "bar") {
             const py = yAxis.map(summary.mean);
             if (py !== null) {
               const top = Math.min(py, baselinePy);
@@ -1553,7 +1832,8 @@ export function buildVectorScene(
           .filter((p) => p.categoryIndex === g.categoryIndex)
           .sort((a, b) => a.y - b.y || a.row - b.row);
         const showOverlayPoints =
-          def.showPoints || def.plotType === "scatter";
+          def.plotType !== "stackedBar" &&
+          (def.showPoints || def.plotType === "scatter");
         const jitterW = Math.min(slotW * 0.42, 24);
         for (let pIdx = 0; pIdx < catPoints.length; pIdx++) {
           const pt = catPoints[pIdx];
@@ -1578,13 +1858,19 @@ export function buildVectorScene(
             yValue: pt.y,
             excluded: pt.excluded,
           };
+          const ptColor =
+            data.schemaKind === "nested"
+              ? FALLBACK_PALETTE[pt.replicateIndex % FALLBACK_PALETTE.length]
+              : def.plotType === "bar"
+                ? "#1e293b"
+                : style.color;
           addMarker(
             primitives,
             px,
             cy,
             def.plotType === "bar" ? Math.min(style.sizePt, 3.6) : style.sizePt,
             style.shape,
-            def.plotType === "bar" ? "#1e293b" : style.color,
+            ptColor,
             def.plotType === "bar" ? 0.85 : style.fillOpacity,
             pt.excluded,
             ptId,

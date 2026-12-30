@@ -458,18 +458,225 @@ pub fn import_pzfx(text: &str, project_title: Option<&str>) -> Fallible<Snapshot
         let mut patch = Patch::default();
         let mut max_row: usize = 0;
 
-        let is_xy = table_type.eq_ignore_ascii_case("XY")
-            || (x_col.is_some() && !x_format.eq_ignore_ascii_case("none"));
+        let is_survival = table_type.eq_ignore_ascii_case("Survival");
+        let is_contingency = table_type.eq_ignore_ascii_case("Contingency");
+        let is_parts = table_type.eq_ignore_ascii_case("PartsOfWhole");
+        let is_nested = table_type.eq_ignore_ascii_case("Nested");
+        let is_xy = !is_survival
+            && (table_type.eq_ignore_ascii_case("XY")
+                || (x_col.is_some() && !x_format.eq_ignore_ascii_case("none")));
         let has_multi_subcols = y_cols
             .iter()
             .any(|yc| extract_subcolumns(yc).len() > 1);
         let is_grouped = !is_xy
+            && !is_survival
+            && !is_contingency
+            && !is_parts
+            && !is_nested
             && (table_type.eq_ignore_ascii_case("TwoWay")
-                || table_type.eq_ignore_ascii_case("Contingency")
                 || row_titles_col.is_some()
                 || has_multi_subcols);
 
-        let schema = if is_xy {
+        let schema = if is_survival {
+            let x_title = x_col
+                .and_then(|xc| xc.first_child("Title"))
+                .map(XmlElem::text_content)
+                .unwrap_or_default();
+            if let Some(xc) = x_col {
+                if let Some(first_sc) = extract_subcolumns(xc).first() {
+                    for (r, d_el) in first_sc.iter().enumerate() {
+                        if r >= MAX_ROWS {
+                            break;
+                        }
+                        if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
+                            if let Some(Value::Number(v)) = cell.value {
+                                if v >= 0.0 {
+                                    patch.put(r, 0, Field::Nonnegative, cell);
+                                    max_row = max_row.max(r + 1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let mut series = Vec::new();
+            for (yi, yc) in y_cols.iter().take(MAX_GROUPS).enumerate() {
+                let stitle = sanitize_title(
+                    &yc.first_child("Title")
+                        .map(XmlElem::text_content)
+                        .unwrap_or_default(),
+                    format!("Group {}", col_letters(yi)),
+                );
+                if let Some(first_sc) = extract_subcolumns(yc).first() {
+                    for (r, d_el) in first_sc.iter().enumerate() {
+                        if r >= MAX_ROWS {
+                            break;
+                        }
+                        if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
+                            if let Some(Value::Number(v)) = cell.value {
+                                if v == 0.0 || v == 1.0 {
+                                    patch.put(r, 1 + yi, Field::Status, cell);
+                                    max_row = max_row.max(r + 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                series.push(Series {
+                    id: format!("c{yi}"),
+                    title: stitle,
+                    values: ValueLayout::Single,
+                });
+            }
+            TableSchema::Survival {
+                x: XColumn {
+                    id: "x".into(),
+                    title: sanitize_title(&x_title, "Elapsed time".into()),
+                    scale: XScale::Elapsed,
+                },
+                y: series,
+            }
+        } else if is_contingency && y_cols.len() >= 2 {
+            let rf_title = row_titles_col
+                .and_then(|rc| rc.first_child("Title"))
+                .map(XmlElem::text_content)
+                .unwrap_or_default();
+            if let Some(rc) = row_titles_col {
+                if let Some(first_sc) = extract_subcolumns(rc).first() {
+                    for (r, d_el) in first_sc.iter().enumerate() {
+                        if r >= MAX_ROWS {
+                            break;
+                        }
+                        if let Some(cell) = parse_label_cell(d_el) {
+                            patch.put(r, 0, Field::Label, cell);
+                            max_row = max_row.max(r + 1);
+                        }
+                    }
+                }
+            }
+            let mut groups = Vec::new();
+            for (yi, yc) in y_cols.iter().take(MAX_GROUPS).enumerate() {
+                let gtitle = sanitize_title(
+                    &yc.first_child("Title")
+                        .map(XmlElem::text_content)
+                        .unwrap_or_default(),
+                    format!("Outcome {}", col_letters(yi)),
+                );
+                if let Some(first_sc) = extract_subcolumns(yc).first() {
+                    for (r, d_el) in first_sc.iter().enumerate() {
+                        if r >= MAX_ROWS {
+                            break;
+                        }
+                        if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
+                            if let Some(Value::Number(v)) = cell.value {
+                                if (0.0..=2147483647.0).contains(&v) && v.fract() == 0.0 {
+                                    patch.put(r, 1 + yi, Field::Count, cell);
+                                    max_row = max_row.max(r + 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                groups.push(Series {
+                    id: format!("c{yi}"),
+                    title: gtitle,
+                    values: ValueLayout::Single,
+                });
+            }
+            TableSchema::Contingency {
+                row_factor: NamedColumn {
+                    id: "row".into(),
+                    title: sanitize_title(&rf_title, "Row".into()),
+                },
+                groups,
+            }
+        } else if is_parts {
+            let rf_title = row_titles_col
+                .and_then(|rc| rc.first_child("Title"))
+                .map(XmlElem::text_content)
+                .unwrap_or_default();
+            if let Some(rc) = row_titles_col {
+                if let Some(first_sc) = extract_subcolumns(rc).first() {
+                    for (r, d_el) in first_sc.iter().enumerate() {
+                        if r >= MAX_ROWS {
+                            break;
+                        }
+                        if let Some(cell) = parse_label_cell(d_el) {
+                            patch.put(r, 0, Field::Label, cell);
+                            max_row = max_row.max(r + 1);
+                        }
+                    }
+                }
+            }
+            let yc = y_cols[0];
+            let gtitle = sanitize_title(
+                &yc.first_child("Title")
+                    .map(XmlElem::text_content)
+                    .unwrap_or_default(),
+                "Value".into(),
+            );
+            if let Some(first_sc) = extract_subcolumns(yc).first() {
+                for (r, d_el) in first_sc.iter().enumerate() {
+                    if r >= MAX_ROWS {
+                        break;
+                    }
+                    if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
+                        if let Some(Value::Number(v)) = cell.value {
+                            if v >= 0.0 {
+                                patch.put(r, 1, Field::Nonnegative, cell);
+                                max_row = max_row.max(r + 1);
+                            }
+                        }
+                    }
+                }
+            }
+            TableSchema::PartsOfWhole {
+                row_factor: NamedColumn {
+                    id: "row".into(),
+                    title: sanitize_title(&rf_title, "Category".into()),
+                },
+                groups: vec![Series {
+                    id: "c0".into(),
+                    title: gtitle,
+                    values: ValueLayout::Single,
+                }],
+            }
+        } else if is_nested {
+            let mut groups = Vec::new();
+            let mut phys_c = 0usize;
+            for (yi, yc) in y_cols.iter().take(MAX_GROUPS).enumerate() {
+                let gtitle = sanitize_title(
+                    &yc.first_child("Title")
+                        .map(XmlElem::text_content)
+                        .unwrap_or_default(),
+                    format!("Group {}", col_letters(yi)),
+                );
+                let subs = extract_subcolumns(yc);
+                let rep_count = subs.len().clamp(1, 512);
+                for (si, sc) in subs.iter().take(rep_count).enumerate() {
+                    for (r, d_el) in sc.iter().enumerate() {
+                        if r >= MAX_ROWS {
+                            break;
+                        }
+                        if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
+                            patch.put(r, phys_c + si, Field::Number, cell);
+                            max_row = max_row.max(r + 1);
+                        }
+                    }
+                }
+                phys_c += rep_count;
+                groups.push(Series {
+                    id: format!("c{yi}"),
+                    title: gtitle,
+                    values: if rep_count == 1 {
+                        ValueLayout::Single
+                    } else {
+                        ValueLayout::Replicates { count: rep_count }
+                    },
+                });
+            }
+            TableSchema::Nested { groups }
+        } else if is_xy {
             let x_title = x_col
                 .and_then(|xc| xc.first_child("Title"))
                 .map(XmlElem::text_content)

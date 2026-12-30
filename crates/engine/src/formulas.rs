@@ -185,6 +185,8 @@ impl Snapshot {
                 Payload::Analysis { definition } => {
                     let opts = &self.definitions[definition].options;
                     opts["response"] == key
+                        || opts["time"] == key
+                        || opts["event"] == key
                         || opts["columns"]
                             .as_array()
                             .is_none_or(|cols| cols.iter().any(|v| v == key))

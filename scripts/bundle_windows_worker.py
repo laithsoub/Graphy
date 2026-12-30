@@ -69,8 +69,18 @@ def verify_windows_handshake(python_exe: Path) -> None:
         assert "column.describe" in res["operations"]
         assert "xy.nonlinear_regression" in res["operations"]
         for operation in (
-            "contingency.independence", "survival.kaplan_meier", "partsOfWhole.shares",
-            "variables.correlation", "variables.pca", "variables.linear",
+            "contingency.independence",
+            "survival.kaplan_meier",
+            "partsOfWhole.shares",
+            "variables.correlation",
+            "variables.pca",
+            "variables.linear",
+            "variables.logistic",
+            "variables.poisson",
+            "variables.cox",
+            "nested.analyze",
+            "column.roc",
+            "xy.area_under_curve",
         ):
             assert res["operations"].get(operation) == 1
         print(

@@ -1,8 +1,10 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Calculator, Check, X } from "lucide-react";
+import { rpc } from "./bridge";
 import {
   ANALYSIS_CATALOG,
   type AnalysisDefinition,
+  type Cell,
   type DataNode,
 } from "./model";
 
@@ -42,6 +44,25 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
   const [response, setResponse] = useState(
     String(initOpts.response ?? numeric[0]?.id ?? ""),
   );
+  const [coxTime, setCoxTime] = useState(
+    String(initOpts.time ?? numeric[0]?.id ?? ""),
+  );
+  const [coxEvent, setCoxEvent] = useState(
+    String(initOpts.event ?? numeric[1]?.id ?? numeric[0]?.id ?? ""),
+  );
+  const [cutoff, setCutoff] = useState(String(initOpts.cutoff ?? 0.5));
+  const [references, setReferences] = useState<Record<string, string>>(() => {
+    const raw = initOpts.references;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof v === "string" && v) out[k] = v;
+      }
+      return out;
+    }
+    return {};
+  });
+  const [catLevels, setCatLevels] = useState<Record<string, string[]>>({});
   const [method, setMethod] = useState(String(initOpts.method ?? "pearson"));
   const [standardize, setStandardize] = useState(
     initOpts.standardize !== false,
@@ -51,20 +72,76 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
       ? initOpts.columns.map(String)
       : numeric.map((v) => v.id),
   );
+
+  // Discover distinct levels for categorical variables so users can pick explicit reference levels.
+  useEffect(() => {
+    if (schema.kind !== "multipleVariables") return;
+    const catEntries = schema.columns
+      .map((v, idx) => ({ v, idx }))
+      .filter(({ v }) => v.role === "categorical");
+    if (!catEntries.length) return;
+    let live = true;
+    const h = Math.min(source.payload.table.rowCount, 512);
+    if (h <= 0) return;
+    rpc<Cell[][]>({
+      op: "tile",
+      id: source.id,
+      rect: { r: 0, c: 0, h, w: schema.columns.length },
+    })
+      .then((rows) => {
+        if (!live) return;
+        const found: Record<string, string[]> = {};
+        for (const { v, idx } of catEntries) {
+          const vals = new Set<string>();
+          for (const row of rows) {
+            const cell = row[idx];
+            if (cell && !cell[1] && cell[0]?.trim()) {
+              vals.add(cell[0].trim());
+            }
+          }
+          found[v.id] = Array.from(vals).sort();
+        }
+        setCatLevels(found);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [source.id, schema]);
+
   const isLinear = operation === "variables.linear";
-  const choices = isLinear
-    ? variables.filter((v) => v.role !== "label" && v.id !== response)
-    : numeric;
+  const isLogistic = operation === "variables.logistic";
+  const isPoisson = operation === "variables.poisson";
+  const isCox = operation === "variables.cox";
+  const isSingleResponseReg = isLinear || isLogistic || isPoisson;
+  const isRegression = isSingleResponseReg || isCox;
+
+  const choices = isCox
+    ? variables.filter(
+        (v) => v.role !== "label" && v.id !== coxTime && v.id !== coxEvent,
+      )
+    : isSingleResponseReg
+      ? variables.filter((v) => v.role !== "label" && v.id !== response)
+      : numeric;
   const chosen = choices
     .filter((v) => selection.includes(v.id))
     .map((v) => v.id);
+  const chosenCategorical = choices.filter(
+    (v) => v.role === "categorical" && chosen.includes(v.id),
+  );
   const invalidVariables =
     schema.kind === "multipleVariables" &&
-    (isLinear
-      ? !response || chosen.length < 1 || chosen.length > 127
-      : chosen.length < 2 || chosen.length > 128);
+    (isCox
+      ? !coxTime ||
+        !coxEvent ||
+        coxTime === coxEvent ||
+        chosen.length < 1 ||
+        chosen.length > 126
+      : isSingleResponseReg
+        ? !response || chosen.length < 1 || chosen.length > 127
+        : chosen.length < 2 || chosen.length > 128);
 
-  // Column t-test options
+  // Column t-test & ROC options
   const colList = schema.kind === "column" ? schema.columns : [];
   const initCols = Array.isArray(initOpts.columns)
     ? (initOpts.columns as string[])
@@ -78,8 +155,17 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
     initCols[1] ?? colList[1]?.id ?? colList[0]?.id ?? "",
   );
   const [mu0, setMu0] = useState(String(initOpts.hypotheticalMean ?? 0));
+  const [rocCtrlIdx, setRocCtrlIdx] = useState(
+    Number(initOpts.controlColumn ?? 0),
+  );
+  const [rocPatIdx, setRocPatIdx] = useState(
+    Number(initOpts.patientColumn ?? Math.min(1, Math.max(0, colList.length - 1))),
+  );
+  const [rocDirection, setRocDirection] = useState(
+    String(initOpts.direction ?? "higher"),
+  );
 
-  // One-way / two-way ANOVA options
+  // One-way / two-way / nested ANOVA options
   const [anovaModel, setAnovaModel] = useState(
     String(initOpts.model ?? "ordinary"),
   );
@@ -105,7 +191,7 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
   );
   const [qPercent, setQPercent] = useState(String(initOpts.qPercent ?? 1.0));
 
-  // XY linear / nonlinear / compare options
+  // XY linear / nonlinear / compare / AUC options
   const [replicatesMode, setReplicatesMode] = useState(
     String(initOpts.replicatesMode ?? "individual"),
   );
@@ -134,6 +220,12 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
   const [compareModelA, setCompareModelA] = useState("fourPL_hill1");
   const [compareModelB, setCompareModelB] = useState("fourPL");
   const [sharedParam, setSharedParam] = useState("EC50");
+  const [aucBaseline, setAucBaseline] = useState(
+    String(initOpts.baseline ?? 0),
+  );
+  const [aucIgnorePct, setAucIgnorePct] = useState(
+    String(Number(initOpts.ignorePeaksBelow ?? 0) * 100),
+  );
 
   function pickOperation(op: string) {
     setOperation(op);
@@ -141,7 +233,11 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
     if (next && !editing) {
       setTitle(`${next.title} of ${source.title}`);
     }
-    if (op === "column.one_way_anova" || op === "grouped.two_way_anova") {
+    if (
+      op === "column.one_way_anova" ||
+      op === "grouped.two_way_anova" ||
+      op === "nested.analyze"
+    ) {
       setAnovaModel("ordinary");
       setMcMethod("tukey");
     }
@@ -150,16 +246,54 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
     }
   }
 
+  function activeReferences(): Record<string, string> | undefined {
+    const filtered: Record<string, string> = {};
+    for (const v of chosenCategorical) {
+      const ref = references[v.id]?.trim();
+      if (ref) filtered[v.id] = ref;
+    }
+    return Object.keys(filtered).length > 0 ? filtered : undefined;
+  }
+
   function buildOptions(): Record<string, unknown> {
     const conf = Number(confidence) || 0.95;
     const alp = Number(alpha) || 0.05;
+    const refs = activeReferences();
     switch (operation) {
       case "variables.correlation":
         return { columns: chosen, method };
       case "variables.pca":
         return { columns: chosen, standardize };
       case "variables.linear":
-        return { columns: chosen, response };
+        return { columns: chosen, response, ...(refs ? { references: refs } : {}) };
+      case "variables.logistic":
+        return {
+          columns: chosen,
+          response,
+          cutoff: Number(cutoff) || 0.5,
+          confidenceLevel: conf,
+          ...(refs ? { references: refs } : {}),
+        };
+      case "variables.poisson":
+        return {
+          columns: chosen,
+          response,
+          confidenceLevel: conf,
+          ...(refs ? { references: refs } : {}),
+        };
+      case "variables.cox":
+        return {
+          time: coxTime,
+          event: coxEvent,
+          columns: chosen,
+          confidenceLevel: conf,
+          ...(refs ? { references: refs } : {}),
+        };
+      case "nested.analyze":
+        return {
+          multipleComparisons: mcMethod,
+          confidenceLevel: conf,
+        };
       case "column.describe":
         return { confidenceLevel: conf, quartileMethod: "weibull" };
       case "column.ttest":
@@ -185,6 +319,13 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
           method: routMethod,
           qPercent: Number(qPercent) || 1.0,
           alpha: alp,
+        };
+      case "column.roc":
+        return {
+          controlColumn: rocCtrlIdx,
+          patientColumn: rocPatIdx,
+          direction: rocDirection,
+          confidenceLevel: conf,
         };
       case "grouped.two_way_anova":
         return {
@@ -249,6 +390,11 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
           modelB: preset(compareModelB),
         };
       }
+      case "xy.area_under_curve":
+        return {
+          baseline: Number(aucBaseline) || 0,
+          ignorePeaksBelow: Math.max(0, Math.min(0.99, (Number(aucIgnorePct) || 0) / 100)),
+        };
       default:
         return {};
     }
@@ -353,9 +499,13 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
                 Standardize variables to unit variance
               </label>
             )}
-            {isLinear && (
+            {isSingleResponseReg && (
               <label>
-                Response variable
+                {isLogistic
+                  ? "Response variable (0/1)"
+                  : isPoisson
+                    ? "Count response variable"
+                    : "Response variable"}
                 <select
                   value={response}
                   onChange={(e) => {
@@ -376,9 +526,78 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
                 </select>
               </label>
             )}
+            {isCox && (
+              <div className="flex gap-3">
+                <label>
+                  Time variable
+                  <select
+                    value={coxTime}
+                    onChange={(e) => setCoxTime(e.target.value)}
+                  >
+                    {numeric.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Event variable (1 = event, 0 = censored)
+                  <select
+                    value={coxEvent}
+                    onChange={(e) => setCoxEvent(e.target.value)}
+                  >
+                    {numeric.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
+            {isLogistic && (
+              <div className="flex gap-3">
+                <label>
+                  Classification cutoff
+                  <input
+                    type="number"
+                    min="0.01"
+                    max="0.99"
+                    step="any"
+                    value={cutoff}
+                    onChange={(e) => setCutoff(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Confidence level
+                  <select
+                    value={confidence}
+                    onChange={(e) => setConfidence(e.target.value)}
+                  >
+                    <option value="0.9">90%</option>
+                    <option value="0.95">95%</option>
+                    <option value="0.99">99%</option>
+                  </select>
+                </label>
+              </div>
+            )}
+            {(isPoisson || isCox) && (
+              <label>
+                Confidence level
+                <select
+                  value={confidence}
+                  onChange={(e) => setConfidence(e.target.value)}
+                >
+                  <option value="0.9">90%</option>
+                  <option value="0.95">95%</option>
+                  <option value="0.99">99%</option>
+                </select>
+              </label>
+            )}
             <fieldset>
               <legend>
-                {isLinear ? "Predictors" : "Continuous variables"} ·{" "}
+                {isRegression ? "Predictors" : "Continuous variables"} ·{" "}
                 {chosen.length} selected
               </legend>
               <div className="variableChoice">
@@ -401,14 +620,158 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
                 ))}
               </div>
             </fieldset>
+            {isRegression && chosenCategorical.length > 0 && (
+              <fieldset>
+                <legend>Categorical reference levels</legend>
+                <div className="flex flex-col gap-2">
+                  {chosenCategorical.map((v) => {
+                    const levels = catLevels[v.id] ?? [];
+                    return (
+                      <label key={v.id}>
+                        Reference level for {v.title}
+                        <select
+                          aria-label={`Reference level for ${v.title}`}
+                          value={references[v.id] ?? ""}
+                          onChange={(e) =>
+                            setReferences((prev) => ({
+                              ...prev,
+                              [v.id]: e.target.value,
+                            }))
+                          }
+                        >
+                          <option value="">
+                            Auto ({levels[0] ?? "first alphabetically"})
+                          </option>
+                          {levels.map((lv) => (
+                            <option key={lv} value={lv}>
+                              {lv}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            )}
             <p>
               {invalidVariables
-                ? isLinear
-                  ? "Choose a numeric response and 1–127 predictors."
-                  : "Choose 2–128 continuous variables."
+                ? isCox
+                  ? "Choose distinct Time and Event (0/1) variables and 1–126 predictors."
+                  : isSingleResponseReg
+                    ? "Choose a numeric response and 1–127 predictors."
+                    : "Choose 2–128 continuous variables."
                 : "Only rows with complete, included values for the selected variables will be analyzed."}
             </p>
           </>
+        )}
+
+        {operation === "nested.analyze" && (
+          <div className="flex gap-3">
+            <label>
+              Multiple comparisons
+              <select
+                value={mcMethod}
+                onChange={(e) => setMcMethod(e.target.value)}
+              >
+                <option value="tukey">Tukey (all pairs)</option>
+                <option value="sidak">Šídák</option>
+                <option value="none">None</option>
+              </select>
+            </label>
+            <label>
+              Confidence level
+              <select
+                value={confidence}
+                onChange={(e) => setConfidence(e.target.value)}
+              >
+                <option value="0.9">90%</option>
+                <option value="0.95">95%</option>
+                <option value="0.99">99%</option>
+              </select>
+            </label>
+          </div>
+        )}
+
+        {operation === "column.roc" && (
+          <>
+            <div className="flex gap-3">
+              <label>
+                Control column
+                <select
+                  value={rocCtrlIdx}
+                  onChange={(e) => setRocCtrlIdx(Number(e.target.value))}
+                >
+                  {colList.map((c, idx) => (
+                    <option key={c.id} value={idx}>
+                      {c.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Patient column
+                <select
+                  value={rocPatIdx}
+                  onChange={(e) => setRocPatIdx(Number(e.target.value))}
+                >
+                  {colList.map((c, idx) => (
+                    <option key={c.id} value={idx}>
+                      {c.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="flex gap-3">
+              <label>
+                Signal direction
+                <select
+                  value={rocDirection}
+                  onChange={(e) => setRocDirection(e.target.value)}
+                >
+                  <option value="higher">Higher values indicate patient</option>
+                  <option value="lower">Lower values indicate patient</option>
+                </select>
+              </label>
+              <label>
+                Confidence level
+                <select
+                  value={confidence}
+                  onChange={(e) => setConfidence(e.target.value)}
+                >
+                  <option value="0.9">90%</option>
+                  <option value="0.95">95%</option>
+                  <option value="0.99">99%</option>
+                </select>
+              </label>
+            </div>
+          </>
+        )}
+
+        {operation === "xy.area_under_curve" && (
+          <div className="flex gap-3">
+            <label>
+              Baseline Y
+              <input
+                type="number"
+                step="any"
+                value={aucBaseline}
+                onChange={(e) => setAucBaseline(e.target.value)}
+              />
+            </label>
+            <label>
+              Ignore peaks below (% of max)
+              <input
+                type="number"
+                min="0"
+                max="99"
+                step="1"
+                value={aucIgnorePct}
+                onChange={(e) => setAucIgnorePct(e.target.value)}
+              />
+            </label>
+          </div>
         )}
 
         {operation === "column.describe" && (

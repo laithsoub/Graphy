@@ -258,6 +258,80 @@ test("Multiple Variables headers use physical order and stable roles", () => {
   assert.deepEqual(bands(cases).map(b => [b.start, b.index, b.count]), [
     [0, 0, 1], [1, 1, 1], [2, 2, 1],
   ]);
-  assert.deepEqual(ANALYSIS_CATALOG.filter(op => op.schema === cases.kind).map(op => op.operation),
-    ["variables.correlation", "variables.pca", "variables.linear"]);
+  assert.deepEqual(
+    ANALYSIS_CATALOG.filter(op => op.schema === cases.kind).map(op => op.operation),
+    [
+      "variables.correlation",
+      "variables.pca",
+      "variables.linear",
+      "variables.logistic",
+      "variables.poisson",
+      "variables.cox",
+    ],
+  );
 });
+
+test("Nested schema, Pie, StackedBar, ROC, and AUC are wired cleanly", () => {
+  const nested = schema("nested", 3, 4, "number", ["Ctrl", "Low", "High"]);
+  assert.equal(nested.kind, "nested");
+  assert.deepEqual(
+    bands(nested).map((b) => [b.start, b.index, b.count]),
+    [
+      [0, 0, 4],
+      [4, 1, 4],
+      [8, 2, 4],
+    ],
+  );
+  const ops = new Set(ANALYSIS_CATALOG.map((a) => a.operation));
+  for (const op of ["nested.analyze", "column.roc", "xy.area_under_curve"]) {
+    assert.ok(ops.has(op), `missing catalog entry for ${op}`);
+  }
+  const piePayload = {
+    graphId: "gp1",
+    title: "Shares",
+    status: "clean",
+    sourceId: "t1",
+    sourceTitle: "Parts",
+    schemaKind: "partsOfWhole",
+    xScaleKind: null,
+    inputs: [{ slot: "points", source: "t1", output: [] }],
+    categories: ["A", "B"],
+    series: [
+      {
+        id: "c0",
+        title: "Value",
+        points: [
+          { row: 0, col: 1, rowId: "r1", x: 0, y: 40, excluded: false, categoryIndex: 0, replicateIndex: 0, label: "A" },
+          { row: 1, col: 1, rowId: "r2", x: 1, y: 60, excluded: false, categoryIndex: 1, replicateIndex: 0, label: "B" },
+        ],
+        groups: [],
+      },
+    ],
+    curves: [],
+    resolvedHooks: [],
+    resolvedBrackets: [],
+    availableResults: [],
+    definition: {
+      id: "gdef-gp1",
+      title: "Shares",
+      plotType: "pie",
+      errorBars: "none",
+      showPoints: false,
+      showCurve: false,
+      showLegend: true,
+      widthPt: 540,
+      heightPt: 350,
+      fontFamily: "Arial",
+      fontSizePt: 11,
+      xAxis: { title: "", scale: "linear", min: null, max: null, breaks: [], showGrid: false },
+      yAxis: { title: "", scale: "linear", min: null, max: null, breaks: [], showGrid: false },
+      seriesStyles: {},
+      scalarHooks: [],
+      brackets: [],
+    },
+  };
+  const pieScene = buildVectorScene(piePayload);
+  assert.ok(pieScene.primitives.some((p) => p.kind === "path" && p.objectKind === "point"));
+  assert.ok(sceneToSvgString(pieScene).includes("60.0%"));
+});
+

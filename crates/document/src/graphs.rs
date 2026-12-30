@@ -12,6 +12,8 @@ pub enum PlotType {
     Box,
     Violin,
     Bubble,
+    Pie,
+    StackedBar,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,10 +246,11 @@ impl GraphDefinition {
         let chosen_type = plot_type.unwrap_or(match schema {
             TableSchema::MultipleVariables { .. } => PlotType::Scatter,
             TableSchema::Xy { .. } | TableSchema::Survival { .. } => PlotType::Scatter,
+            TableSchema::PartsOfWhole { .. } => PlotType::Pie,
+            TableSchema::Contingency { .. } => PlotType::StackedBar,
             TableSchema::Column { .. }
             | TableSchema::Grouped { .. }
-            | TableSchema::Contingency { .. }
-            | TableSchema::PartsOfWhole { .. } => PlotType::Bar,
+            | TableSchema::Nested { .. } => PlotType::Bar,
         });
         let (x_title, y_title, series_ids): (String, String, Vec<String>) = match schema {
             TableSchema::Xy { x, y } | TableSchema::Survival { x, y } => (
@@ -276,11 +279,20 @@ impl GraphDefinition {
                 "Value".into(),
                 columns.iter().map(|c| c.id.clone()).collect(),
             ),
+            TableSchema::Nested { groups } => (
+                "Group".into(),
+                "Value".into(),
+                groups.iter().map(|g| g.id.clone()).collect(),
+            ),
             TableSchema::Grouped { row_factor, groups }
             | TableSchema::Contingency { row_factor, groups }
             | TableSchema::PartsOfWhole { row_factor, groups } => (
                 row_factor.title.clone(),
-                "Value".into(),
+                if matches!(schema, TableSchema::Contingency { .. }) {
+                    "Count".into()
+                } else {
+                    "Value".into()
+                },
                 groups.iter().map(|g| g.id.clone()).collect(),
             ),
         };

@@ -1344,3 +1344,39 @@ form.settingsForm {
   color: #475e6c;
   margin-right: 8px;
 }
+
+.dataToolTabs {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 8px;
+  background: #f1f5f9;
+}
+.dataToolTabs button {
+  flex: 1;
+  height: 32px;
+  justify-content: center;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: #334155;
+}
+.dataToolTabs button.active {
+  background: #ffffff;
+  color: #087968;
+  font-weight: 620;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+aside button.simulateSideBtn {
+  margin: 0 12px 10px;
+  height: 32px;
+  border: 1px solid #2b3a50;
+  background: #1b283b;
+  color: #d6e4f2;
+  justify-content: center;
+  font-size: 12.5px;
+}
+aside button.simulateSideBtn:hover {
+  background: #24354c;
+  color: #ffffff;
+}
+

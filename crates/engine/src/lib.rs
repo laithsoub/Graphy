@@ -1,8 +1,10 @@
 //! Commands stage on cheap snapshots. Only a fully validated edit becomes visible.
+mod expr;
 mod formulas;
 mod graph_data;
 mod pzfx;
 pub mod scheduler;
+mod wrangle;
 use chrono::NaiveDate;
 use document::*;
 use scheduler::{Scheduler, Status, Ticket};
@@ -153,6 +155,38 @@ enum Command {
         title: Option<String>,
         formula: Formula,
     },
+    #[serde(rename_all = "camelCase")]
+    TransformTable {
+        source: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(flatten)]
+        options: wrangle::TransformOptions,
+    },
+    #[serde(rename_all = "camelCase")]
+    FilterTable {
+        source: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default = "default_match_all")]
+        match_all: bool,
+        rules: Vec<wrangle::FilterRule>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReshapeTable {
+        source: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(flatten)]
+        options: wrangle::ReshapeOptions,
+    },
+    #[serde(rename_all = "camelCase")]
+    SimulateData {
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(flatten)]
+        spec: wrangle::SimulateSpec,
+    },
     Rename {
         id: String,
         title: String,
@@ -210,6 +244,10 @@ enum Command {
 
 fn default_op_version() -> u32 {
     1
+}
+
+fn default_match_all() -> bool {
+    true
 }
 
 /// Immutable identity receipt recorded before releasing the session lock for compute.
@@ -1581,6 +1619,121 @@ impl Session {
                         next.stores.get_mut(id).unwrap().patch(patch);
                         next.recalculate(id, rect.r..rect.r + rect.h, rect.c..rect.c + rect.w)?;
                         changed = Some(vec![id.clone()]);
+                    }
+                    Command::TransformTable {
+                        source,
+                        title,
+                        options,
+                    } => {
+                        let src_title = next
+                            .doc
+                            .nodes
+                            .iter()
+                            .find(|n| n.id == source)
+                            .ok_or("Unknown source data table.")?
+                            .title
+                            .clone();
+                        let new_title = match title {
+                            Some(t) if !t.trim().is_empty() => name(t)?,
+                            _ => format!("Transform ({}) of {src_title}", options.kind),
+                        };
+                        let new_id = if options.in_place {
+                            None
+                        } else {
+                            Some(loop {
+                                self.sequence += 1;
+                                let id = format!("t{}", self.sequence);
+                                if !next.doc.nodes.iter().any(|n| n.id == id) {
+                                    break id;
+                                }
+                            })
+                        };
+                        let affected_id = wrangle::transform_table(
+                            &mut next, &source, new_id, new_title, &options,
+                        )?;
+                        changed = Some(vec![affected_id]);
+                    }
+                    Command::FilterTable {
+                        source,
+                        title,
+                        match_all,
+                        rules,
+                    } => {
+                        let src_title = next
+                            .doc
+                            .nodes
+                            .iter()
+                            .find(|n| n.id == source)
+                            .ok_or("Unknown source data table.")?
+                            .title
+                            .clone();
+                        let new_title = match title {
+                            Some(t) if !t.trim().is_empty() => name(t)?,
+                            _ => format!("Filtered {src_title}"),
+                        };
+                        let new_id = loop {
+                            self.sequence += 1;
+                            let id = format!("t{}", self.sequence);
+                            if !next.doc.nodes.iter().any(|n| n.id == id) {
+                                break id;
+                            }
+                        };
+                        let affected_id = wrangle::filter_table(
+                            &mut next, &source, new_id, new_title, match_all, &rules,
+                        )?;
+                        changed = Some(vec![affected_id]);
+                    }
+                    Command::ReshapeTable {
+                        source,
+                        title,
+                        options,
+                    } => {
+                        let src_title = next
+                            .doc
+                            .nodes
+                            .iter()
+                            .find(|n| n.id == source)
+                            .ok_or("Unknown source data table.")?
+                            .title
+                            .clone();
+                        let new_title = match title {
+                            Some(t) if !t.trim().is_empty() => name(t)?,
+                            _ => format!(
+                                "{} {src_title}",
+                                if options.mode == "longToWide" {
+                                    "Unstacked"
+                                } else {
+                                    "Stacked"
+                                }
+                            ),
+                        };
+                        let new_id = loop {
+                            self.sequence += 1;
+                            let id = format!("t{}", self.sequence);
+                            if !next.doc.nodes.iter().any(|n| n.id == id) {
+                                break id;
+                            }
+                        };
+                        let affected_id = wrangle::reshape_table(
+                            &mut next, &source, new_id, new_title, &options,
+                        )?;
+                        changed = Some(vec![affected_id]);
+                    }
+                    Command::SimulateData { title, spec } => {
+                        let new_title = match title {
+                            Some(t) if !t.trim().is_empty() => name(t)?,
+                            _ => format!("Simulated {}", spec.kind),
+                        };
+                        let new_id = loop {
+                            self.sequence += 1;
+                            let id = format!("t{}", self.sequence);
+                            if !next.doc.nodes.iter().any(|n| n.id == id) {
+                                break id;
+                            }
+                        };
+                        let affected_id =
+                            wrangle::simulate_data(&mut next, new_id, new_title, &spec)?;
+                        changed = Some(vec![affected_id]);
                     }
                     _ => unreachable!(),
                 }

@@ -751,3 +751,190 @@ fn remove_only_unused_calculated_columns_and_preserve_ids() {
     paste(&mut s, "3").unwrap();
     assert_eq!(derived(&mut s, 1, 1)[0][0][0], "9");
 }
+
+#[test]
+fn nested_schema_wrangling_simulation_and_cox_formula_guard() {
+    let mut s = Session::default();
+    // 1. Nested schema + Graph data resolution + Save/Open round-trip
+    s.dispatch(json!({
+        "op": "create",
+        "title": "Biopsies",
+        "rows": 32,
+        "schema": {
+            "kind": "nested",
+            "groups": [
+                {"id": "g0", "title": "Control", "values": {"mode": "replicates", "count": 2}},
+                {"id": "g1", "title": "Drug", "values": {"mode": "replicates", "count": 2}}
+            ]
+        }
+    }))
+    .unwrap();
+    s.dispatch(json!({
+        "op": "paste",
+        "id": "t1",
+        "r": 0,
+        "c": 0,
+        "text": "10\t12\t20\t22\n11\t13\t21\t24"
+    }))
+    .unwrap();
+    s.dispatch(json!({"op": "createGraph", "source": "t1"})).unwrap();
+    let g_id = s.state()["document"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["payload"]["kind"] == "graph")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let g_data = s.dispatch(json!({"op": "getGraphData", "id": g_id})).unwrap();
+    assert_eq!(g_data["series"].as_array().unwrap().len(), 2);
+    assert_eq!(g_data["series"][0]["points"].as_array().unwrap().len(), 4);
+
+    // 2. Transform, Filter, Reshape (Wide->Long->Wide), and Undo/Redo
+    s.dispatch(json!({
+        "op": "transformTable",
+        "source": "t1",
+        "title": "Log10 Biopsies",
+        "kind": "log10",
+        "target": "all",
+        "inPlace": false
+    }))
+    .unwrap();
+    let log_id = s.state()["document"]["nodes"].as_array().unwrap().last().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let t_cell = s
+        .dispatch(json!({"op": "tile", "id": log_id, "rect": {"r": 0, "c": 0, "h": 1, "w": 1}}))
+        .unwrap();
+    assert!((t_cell[0][0][0].as_str().unwrap().parse::<f64>().unwrap() - 1.0).abs() < 1e-9);
+
+    s.dispatch(json!({
+        "op": "reshapeTable",
+        "source": "t1",
+        "title": "Stacked Biopsies",
+        "mode": "wideToLong"
+    }))
+    .unwrap();
+    let long_id = s.state()["document"]["nodes"].as_array().unwrap().last().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let long_node = s.state()["document"]["nodes"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(long_node["payload"]["table"]["schema"]["kind"], "multipleVariables");
+
+    s.dispatch(json!({
+        "op": "filterTable",
+        "source": long_id,
+        "title": "High Values",
+        "matchAll": true,
+        "rules": [{"column": 2, "op": "gte", "value": "20"}]
+    }))
+    .unwrap();
+    let filt_id = s.state()["document"]["nodes"].as_array().unwrap().last().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let filt_rows = s
+        .dispatch(json!({"op": "tile", "id": filt_id, "rect": {"r": 0, "c": 0, "h": 6, "w": 3}}))
+        .unwrap();
+    assert_eq!(filt_rows[0][0][0], "Drug");
+    assert_eq!(filt_rows[3][0][0], "Drug");
+    assert_eq!(filt_rows[4][0][0], "");
+
+    s.dispatch(json!({
+        "op": "reshapeTable",
+        "source": long_id,
+        "title": "Unstacked Biopsies",
+        "mode": "longToWide",
+        "groupCol": 0,
+        "valueCol": 2
+    }))
+    .unwrap();
+    let wide_node = s.state()["document"]["nodes"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(wide_node["payload"]["table"]["schema"]["kind"], "column");
+
+    // 3. Deterministic Simulation across all 4 modes
+    for kind in ["xyCurve", "columnSamples", "nestedSamples", "survivalCohort"] {
+        s.dispatch(json!({
+            "op": "simulateData",
+            "title": format!("Sim {kind}"),
+            "kind": kind,
+            "seed": 123,
+            "nPoints": 8,
+            "replicates": 2,
+            "groups": 2,
+            "noiseSd": 1.5
+        }))
+        .unwrap();
+    }
+    let saved = s.dispatch(json!({"op": "save"})).unwrap();
+    let mut reopened = Session::default();
+    reopened
+        .dispatch(json!({"op": "open", "text": saved.as_str().unwrap()}))
+        .unwrap();
+    assert_eq!(
+        reopened.state()["document"]["nodes"].as_array().unwrap().len(),
+        s.state()["document"]["nodes"].as_array().unwrap().len()
+    );
+
+    // 4. Cox formula delete protection (time & event options)
+    let mut mv = cases();
+    paste(&mut mv, "10\t2\n20\t5\n30\t8").unwrap();
+    calculate(
+        &mut mv,
+        "HighB",
+        json!({"kind": "threshold", "source": "b", "cutoff": 4.0, "below": 0.0, "otherwise": 1.0}),
+    );
+    mv.dispatch(json!({
+        "op": "createAnalysis",
+        "source": "t1",
+        "title": "Cox Model",
+        "operation": "variables.cox",
+        "options": {"time": "a", "event": "calc4", "columns": ["b"]}
+    }))
+    .unwrap();
+    assert!(mv
+        .dispatch(json!({"op": "removeFormula", "id": "t1", "column": "calc4"}))
+        .is_err());
+}
+
+#[test]
+fn pzfx_import_nested_survival_contingency_and_parts() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<GraphPadPrismFile PrismXMLVersion="5.00">
+  <Table ID="Table0" TableType="Nested" YFormat="replicates" Replicates="2">
+    <Title>Nested Assay</Title>
+    <YColumn><Title>Ctrl</Title><Subcolumn><d>1</d><d>2</d></Subcolumn><Subcolumn><d>3</d><d>4</d></Subcolumn></YColumn>
+    <YColumn><Title>Drug</Title><Subcolumn><d>5</d><d>6</d></Subcolumn><Subcolumn><d>7</d><d>8</d></Subcolumn></YColumn>
+  </Table>
+  <Table ID="Table1" TableType="Survival" XFormat="numbers">
+    <Title>KM Study</Title>
+    <XColumn><Title>Days</Title><Subcolumn><d>5</d><d>12</d></Subcolumn></XColumn>
+    <YColumn><Title>Control</Title><Subcolumn><d>1</d><d>0</d></Subcolumn></YColumn>
+    <YColumn><Title>Treated</Title><Subcolumn><d>0</d><d>1</d></Subcolumn></YColumn>
+  </Table>
+  <Table ID="Table2" TableType="Contingency">
+    <Title>Counts</Title>
+    <RowTitlesColumn><Title>Arm</Title><Subcolumn><d>A</d><d>B</d></Subcolumn></RowTitlesColumn>
+    <YColumn><Title>Yes</Title><Subcolumn><d>10</d><d>4</d></Subcolumn></YColumn>
+    <YColumn><Title>No</Title><Subcolumn><d>5</d><d>12</d></Subcolumn></YColumn>
+  </Table>
+  <Table ID="Table3" TableType="PartsOfWhole">
+    <Title>Shares</Title>
+    <RowTitlesColumn><Title>Slice</Title><Subcolumn><d>Alpha</d><d>Beta</d></Subcolumn></RowTitlesColumn>
+    <YColumn><Title>Fraction</Title><Subcolumn><d>40</d><d>60</d></Subcolumn></YColumn>
+  </Table>
+</GraphPadPrismFile>"#;
+    let mut s = Session::default();
+    s.dispatch(json!({"op": "open", "text": xml, "title": "Prism Phase4"}))
+        .unwrap();
+    let nodes = s.state()["document"]["nodes"].as_array().unwrap().clone();
+    assert_eq!(nodes.len(), 4);
+    assert_eq!(nodes[0]["payload"]["table"]["schema"]["kind"], "nested");
+    assert_eq!(nodes[1]["payload"]["table"]["schema"]["kind"], "survival");
+    assert_eq!(nodes[2]["payload"]["table"]["schema"]["kind"], "contingency");
+    assert_eq!(nodes[3]["payload"]["table"]["schema"]["kind"], "partsOfWhole");
+}
+

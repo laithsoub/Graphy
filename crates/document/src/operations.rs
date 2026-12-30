@@ -12,6 +12,7 @@ pub enum SchemaKind {
     Contingency,
     Survival,
     PartsOfWhole,
+    Nested,
 }
 
 impl TableSchema {
@@ -25,6 +26,7 @@ impl TableSchema {
             TableSchema::Xy { .. } => SchemaKind::Xy,
             TableSchema::Column { .. } => SchemaKind::Column,
             TableSchema::Grouped { .. } => SchemaKind::Grouped,
+            TableSchema::Nested { .. } => SchemaKind::Nested,
         }
     }
 }
@@ -84,6 +86,47 @@ pub const OPERATIONS: &[OperationSpec] = &[
         ],
     },
     OperationSpec {
+        id: "variables.logistic",
+        version: 1,
+        title: "Multiple logistic regression",
+        schema: SchemaKind::MultipleVariables,
+        input_slot: "sample",
+        attachment_role: "variables.v1",
+        tabs: &[
+            ("model", "Model fit"),
+            ("coefficients", "Odds ratios"),
+            ("classification", "Classification"),
+            ("roc", "ROC curve"),
+            ("predictions", "Predictions"),
+        ],
+    },
+    OperationSpec {
+        id: "variables.poisson",
+        version: 1,
+        title: "Poisson regression",
+        schema: SchemaKind::MultipleVariables,
+        input_slot: "sample",
+        attachment_role: "variables.v1",
+        tabs: &[
+            ("model", "Model fit"),
+            ("coefficients", "Rate ratios (IRR)"),
+            ("predictions", "Fitted counts"),
+        ],
+    },
+    OperationSpec {
+        id: "variables.cox",
+        version: 1,
+        title: "Cox proportional hazards regression",
+        schema: SchemaKind::MultipleVariables,
+        input_slot: "sample",
+        attachment_role: "variables.v1",
+        tabs: &[
+            ("model", "Model fit"),
+            ("coefficients", "Hazard ratios"),
+            ("predictions", "Relative hazard"),
+        ],
+    },
+    OperationSpec {
         id: "contingency.independence",
         version: 1,
         title: "Contingency analysis",
@@ -112,6 +155,19 @@ pub const OPERATIONS: &[OperationSpec] = &[
         input_slot: "sample",
         attachment_role: "partsOfWhole.v1",
         tabs: &[("summary", "Shares")],
+    },
+    OperationSpec {
+        id: "nested.analyze",
+        version: 1,
+        title: "Nested t test / Nested ANOVA (REML)",
+        schema: SchemaKind::Nested,
+        input_slot: "sample",
+        attachment_role: "nested.v1",
+        tabs: &[
+            ("summary", "Hierarchical REML summary"),
+            ("comparisons", "Multiple comparisons"),
+            ("varianceComponents", "Variance components & clusters"),
+        ],
     },
     OperationSpec {
         id: "column.describe",
@@ -167,6 +223,19 @@ pub const OPERATIONS: &[OperationSpec] = &[
         ],
     },
     OperationSpec {
+        id: "column.roc",
+        version: 1,
+        title: "ROC curve",
+        schema: SchemaKind::Column,
+        input_slot: "sample",
+        attachment_role: "column.v1",
+        tabs: &[
+            ("summary", "AUC & test"),
+            ("thresholds", "Sensitivity & specificity"),
+            ("curve", "ROC curve"),
+        ],
+    },
+    OperationSpec {
         id: "grouped.two_way_anova",
         version: 1,
         title: "Two-way ANOVA / Mixed-effects (REML)",
@@ -219,6 +288,15 @@ pub const OPERATIONS: &[OperationSpec] = &[
             ("modelA", "Null / Model A"),
             ("modelB", "Alternative / Model B"),
         ],
+    },
+    OperationSpec {
+        id: "xy.area_under_curve",
+        version: 1,
+        title: "Area under curve (AUC)",
+        schema: SchemaKind::Xy,
+        input_slot: "sample",
+        attachment_role: "xy.v1",
+        tabs: &[("summary", "Total & net area"), ("peaks", "Peak summary")],
     },
 ];
 

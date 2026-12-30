@@ -1,6 +1,6 @@
 # Graphy handover
 
-Updated 30 December 2026 · Windows x64 only · 0.4.2 · Phase 4 in progress
+Updated 30 December 2026 · Windows x64 only · 0.4.3 · Phase 4 complete
 
 ## Start here
 
@@ -8,7 +8,21 @@ Work in [laithsoub/Graphy](https://github.com/laithsoub/Graphy) on `main`. Read 
 
 Graphy is an offline scientific workspace for schema-constrained experiments. The long-term goal is functional parity with Prism 10. Every project connects Data Tables, Info Sheets, Results, Graphs and Layouts through a directed acyclic graph. Keep selection, focus, scroll, zoom and dialogs out of the serialized project. Preserve the staged delivery order. Finish and verify one working workflow before starting the next.
 
-**Next engineering task** — Add binary logistic regression to Multiple Variables. Support a 0/1 response (including a calculated threshold), explicit predictors, reference levels, odds ratios, confidence intervals, case counts, ROC curves, classification tables and separation diagnostics. Add numerical references, a live worker test and UI coverage. Continue with Poisson and Cox regression, Nested models, transformations and simulation. Preserve the [Office requirements](docs/architecture/office.md). Edit the repository directly when write access is available, run the tests and commit working changes.
+**Next engineering task (Phase 5)** — Implement multi-graph Layouts, Info sheets, style/pipeline copying, versioned `.graphy` ZIP/archive support, native Windows vector clipboard + 1200 DPI publication export (PDF/SVG/EMF/PNG), and editable [Windows Office interoperability](docs/architecture/office.md) (after acquiring synthetic, user-authorized Prism 10 OLE reference fixtures outside Git).
+
+## Phase 4 complete · 0.4.3
+
+- **Multiple Variables regression suite** in [variables.py](sidecar/python/src/graphy_worker/stats/variables.py):
+  - **Binary logistic regression (`variables.logistic`)**: 0/1 outcomes (including live calculated threshold columns from 0.4.2), explicit categorical reference-level selection (`references`), log-odds & odds ratios with Wald CIs, McFadden & Tjur $R^2$, LRT $G^2$, case/event/non-event/excluded/missing counts, confusion matrix + classification metrics at configurable cutoff, complete/quasi-complete separation diagnostics, and empirical ROC curve with DeLong & Hanley–McNeil SE + interactive SVG [RocPlot](apps/desktop/src/RocPlot.tsx) with export.
+  - **Poisson regression (`variables.poisson`)**: GLM Poisson log-link with incidence rate ratios (IRRs) & CIs, deviance, LRT, and Pearson overdispersion warning ($> 1.5$).
+  - **Cox proportional hazards (`variables.cox`)**: Exact Breslow partial likelihood Newton–Raphson solver with hazard ratios & CIs, LRT/Wald/Score tests, Harrell's C-index, monotone-likelihood separation warning, and `removeFormula` delete protection for `time`/`event` selectors.
+- **8th Prism schema (`Nested`) & specialized analyses**:
+  - `TableSchema::Nested { groups: Vec<Series> }` with Arrow role `nested.v1`, cluster-colored graph rendering, native `.pzfx` import (also covering `Survival`, `Contingency`, `PartsOfWhole`), and **`nested.analyze`** (1D profiled REML hierarchical mixed model, Satterthwaite df, variance components, ICC, singular-boundary warning, Tukey/Šídák comparisons).
+  - **`column.roc`** (empirical ROC, Hanley–McNeil & DeLong SE, Wilson CIs, Youden J, `RocPlot` SVG) and **`xy.area_under_curve`** (exact baseline-crossing trapezoidal positive/negative/net AUC, replicate SE, peak table).
+  - **Vector `PlotType::Pie` & `PlotType::StackedBar`** in [scene.ts](apps/desktop/src/graphs/scene.ts) (defaulting `PartsOfWhole → Pie`, `Contingency → StackedBar`, `Nested → Bar`).
+- **Pure-Rust data wrangling & simulation** in [wrangle.rs](crates/engine/src/wrangle.rs) & [DataToolsModal](apps/desktop/src/DataToolsModal.tsx):
+  - `TransformTable` (14 math/scaling/baseline/custom-expression transforms, in-place or derived with live formula recalculation), `FilterTable` (multi-rule AND/OR), `ReshapeTable` (Wide↔Long across Column/Grouped/XY/Nested/Contingency/PartsOfWhole ↔ MultipleVariables), and deterministic SplitMix64 `SimulateData` (`xyCurve`, `columnSamples`, `nestedSamples`, `survivalCohort`) — all 100% `wasm32` compatible with full Undo/Redo while preserving live `FormulaEditor` **Calculate** columns.
+- **Local verification (`0.4.3`)**: 49 Python `pytest` tests (including Gehan 1965 Cox PH, balanced REML == cluster-mean ANOVA, logistic OR inversion on explicit reference-level swap, separation diagnostics, ROC AUC, XY baseline-crossing AUC), 38 Rust workspace + live Rust↔Python Arrow IPC tests (including `variables.logistic` on a live calculated threshold column), 8 frontend `model.test.mjs` tests, all 8 Playwright UI suites (`smoke`, `analysis_ui`, `graph_ui`, `phase4_ui`, `variables_ui`, `formulas_ui`, `phase4_complete_ui`, `capacity`), `wasm32-unknown-unknown`, and `cargo check --tests -p graphy --target x86_64-pc-windows-msvc`.
 
 ## Phase 4 checkpoint · 0.4.2
 

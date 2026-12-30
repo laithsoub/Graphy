@@ -30,7 +30,8 @@ export type TableSchema =
     }
   | { kind: "xy"; x: XColumn; y: Series[] }
   | { kind: "column"; columns: NamedColumn[] }
-  | { kind: "grouped"; rowFactor: NamedColumn; groups: Series[] };
+  | { kind: "grouped"; rowFactor: NamedColumn; groups: Series[] }
+  | { kind: "nested"; groups: Series[] };
 
 export type DataTable = {
   storageId: Id;
@@ -146,7 +147,7 @@ export type NodeRuntimeState = {
   error?: AnalysisError;
 };
 
-export type PlotType = "scatter" | "bar" | "box" | "violin" | "bubble";
+export type PlotType = "scatter" | "bar" | "box" | "violin" | "bubble" | "pie" | "stackedBar";
 export type ErrorBarMode = "none" | "sd" | "sem" | "ci95" | "range";
 export type AxisScale = "linear" | "log10" | "log2";
 export type MarkerShape = "circle" | "square" | "triangle" | "diamond";

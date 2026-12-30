@@ -452,6 +452,52 @@ pub fn resolve_graph_payload(
                 }));
             }
         }
+        TableSchema::Nested { groups } => {
+            let mut phys = 0usize;
+            for (g_idx, g) in groups.iter().enumerate() {
+                categories.push(g.title.clone());
+                let mut points = Vec::new();
+                let mut included = Vec::new();
+                for sub in 0..g.width() {
+                    let c = phys + sub;
+                    for &r in &active_rows {
+                        let cell = store.get(r, c);
+                        if let Some(Value::Number(y)) = cell.value {
+                            if y.is_finite() {
+                                if !cell.excluded {
+                                    included.push(y);
+                                }
+                                let rid =
+                                    row_index.row_id(r).unwrap_or_else(|| format!("r{}", r + 1));
+                                points.push(json!({
+                                    "row": r,
+                                    "col": c,
+                                    "rowId": rid,
+                                    "x": g_idx as f64,
+                                    "y": y,
+                                    "excluded": cell.excluded,
+                                    "categoryIndex": g_idx,
+                                    "replicateIndex": sub,
+                                    "label": format!("{}:{}", g.title, sub + 1),
+                                }));
+                            }
+                        }
+                    }
+                }
+                phys += g.width();
+                series_json.push(json!({
+                    "id": g.id,
+                    "title": g.title,
+                    "points": points,
+                    "groups": [{
+                        "categoryIndex": g_idx,
+                        "x": g_idx as f64,
+                        "label": g.title,
+                        "summary": summarize_values(&included),
+                    }],
+                }));
+            }
+        }
     }
 
     // Helper: look up (analysis_id, tab_id, status, stale, cache) for any Result node ID

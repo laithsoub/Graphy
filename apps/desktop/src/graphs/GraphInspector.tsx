@@ -374,6 +374,8 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                     }
                   >
                     <option value="bar">Bar plot</option>
+                    <option value="stackedBar">Stacked bar plot</option>
+                    <option value="pie">Pie chart</option>
                     <option value="box">Box &amp; whisker plot</option>
                     <option value="violin">Violin plot (KDE)</option>
                     <option value="scatter">Scatter / XY plot</option>

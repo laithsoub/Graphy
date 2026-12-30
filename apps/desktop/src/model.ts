@@ -251,6 +251,7 @@ export const kinds = {
   xy: "XY",
   column: "Column",
   grouped: "Grouped",
+  nested: "Nested",
   contingency: "Contingency",
   survival: "Survival",
   partsOfWhole: "Parts of whole",
@@ -293,6 +294,42 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
     summary:
       "Fit a continuous response using numeric and categorical predictors. Includes 95% confidence intervals and residuals.",
     defaultOptions: {},
+  },
+  {
+    operation: "variables.logistic",
+    version: 1,
+    schema: "multipleVariables",
+    title: "Binary logistic regression",
+    summary:
+      "Model a 0/1 outcome (including calculated thresholds) with explicit reference levels, odds ratios, ROC curve, classification table and separation diagnostics.",
+    defaultOptions: { cutoff: 0.5, confidenceLevel: 0.95 },
+  },
+  {
+    operation: "variables.poisson",
+    version: 1,
+    schema: "multipleVariables",
+    title: "Poisson regression",
+    summary:
+      "Model nonnegative count outcomes with log-link incidence rate ratios, deviance and overdispersion check.",
+    defaultOptions: { confidenceLevel: 0.95 },
+  },
+  {
+    operation: "variables.cox",
+    version: 1,
+    schema: "multipleVariables",
+    title: "Cox proportional hazards",
+    summary:
+      "Time-to-event regression (Breslow partial likelihood) with hazard ratios, CIs, LRT/Wald/Score tests and Harrell's C-index.",
+    defaultOptions: { confidenceLevel: 0.95 },
+  },
+  {
+    operation: "nested.analyze",
+    version: 1,
+    schema: "nested",
+    title: "Nested t test / one-way ANOVA",
+    summary:
+      "Hierarchical mixed-effects (REML) model accounting for subcolumn clustering, ICC, Satterthwaite df and multiple comparisons.",
+    defaultOptions: { multipleComparisons: "tukey", confidenceLevel: 0.95 },
   },
   {
     operation: "contingency.independence",
@@ -375,6 +412,20 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
     defaultOptions: { method: "rout", qPercent: 1.0, alpha: 0.05 },
   },
   {
+    operation: "column.roc",
+    version: 1,
+    schema: "column",
+    title: "ROC curve",
+    summary:
+      "Empirical ROC curve, AUC with Hanley–McNeil & DeLong SE, Wilson CIs and Youden optimal cutoff.",
+    defaultOptions: {
+      controlColumn: 0,
+      patientColumn: 1,
+      direction: "higher",
+      confidenceLevel: 0.95,
+    },
+  },
+  {
     operation: "grouped.two_way_anova",
     version: 1,
     schema: "grouped",
@@ -434,15 +485,27 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
       modelB: { model: "fourPL", xScale: "linear" },
     },
   },
+  {
+    operation: "xy.area_under_curve",
+    version: 1,
+    schema: "xy",
+    title: "Area under curve (AUC)",
+    summary:
+      "Exact baseline-crossing trapezoidal positive/negative/net AUC, replicate SE and peak table.",
+    defaultOptions: { baseline: 0, ignorePeaksBelow: 0 },
+  },
 ];
 
 export function bands(s: TableSchema): Band[] {
+  const noLeadingCol = "columns" in s || s.kind === "nested";
   const series =
     "columns" in s
       ? s.columns
-      : "x" in s
-        ? [s.x, ...s.y]
-        : [s.rowFactor, ...s.groups];
+      : s.kind === "nested"
+        ? s.groups
+        : "x" in s
+          ? [s.x, ...s.y]
+          : [s.rowFactor, ...s.groups];
   let offset = 0;
   return series.map((item, i) => {
     const values = (item as Series).values;
@@ -452,7 +515,7 @@ export function bands(s: TableSchema): Band[] {
       title: item.title,
       start: offset,
       count,
-      index: i - ("columns" in s ? 0 : 1),
+      index: i - (noLeadingCol ? 0 : 1),
     };
     offset += count;
     return b;
@@ -476,6 +539,7 @@ export function schema(
   if (kind === "partsOfWhole") count = 1;
   if (kind === "contingency" || kind === "survival" || kind === "partsOfWhole")
     reps = 1;
+  if (kind === "nested" && reps < 2) reps = 3;
   const cols = Array.from({ length: count }, (_, i) => ({
     id: "c" + i,
     title:
@@ -501,6 +565,7 @@ export function schema(
     values:
       reps === 1 ? { mode: "single" } : { mode: "replicates", count: reps },
   }));
+  if (kind === "nested") return { kind, groups };
   if (kind === "survival")
     return {
       kind,

@@ -271,6 +271,25 @@ def validate_attachment_table(descriptor: dict[str, Any], table: pa.Table) -> No
                 ex_name = f"g{i}_r{j}_excluded"
                 if not pa.types.is_boolean(table.schema.field(ex_name).type) or table.column(ex_name).null_count != 0:
                     raise InvalidInputError(f"Field {ex_name} must be non-null Boolean.")
+
+    elif role == "nested.v1":
+        groups = descriptor.get("groups")
+        if not isinstance(groups, list) or len(groups) == 0:
+            raise InvalidInputError("nested.v1 attachment requires non-empty 'groups'.")
+        expected_names = ["rowId"]
+        for i, g in enumerate(groups):
+            reps = g.get("replicates", 1)
+            for j in range(reps):
+                expected_names.extend([f"g{i}_s{j}", f"g{i}_s{j}_excluded"])
+        if table.column_names != expected_names:
+            raise InvalidInputError("nested.v1 Arrow field names do not match descriptor.")
+        for i, g in enumerate(groups):
+            for j in range(g.get("replicates", 1)):
+                if not pa.types.is_float64(table.schema.field(f"g{i}_s{j}").type):
+                    raise InvalidInputError(f"Field g{i}_s{j} must be Float64.")
+                ex_name = f"g{i}_s{j}_excluded"
+                if not pa.types.is_boolean(table.schema.field(ex_name).type) or table.column(ex_name).null_count != 0:
+                    raise InvalidInputError(f"Field {ex_name} must be non-null Boolean.")
     else:
         raise InvalidInputError(f"Unsupported attachment role '{role}'.")
 

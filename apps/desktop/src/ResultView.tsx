@@ -14,6 +14,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { PcaPlot } from "./PcaPlot";
+import { RocPlot } from "./RocPlot";
 import { native, rpc } from "./bridge";
 import {
   isResultNode,
@@ -271,6 +272,17 @@ export function ResultView({
                 key={node.id + ":" + query.cache.provenance.inputFingerprint}
                 cache={query.cache}
                 tab={activeTab.id}
+              />
+            )}
+          {((query?.definition.operation === "variables.logistic" &&
+            activeTab?.id === "roc") ||
+            (query?.definition.operation === "column.roc" &&
+              activeTab?.id === "curve")) &&
+            query.cache && (
+              <RocPlot
+                key={node.id + ":" + query.cache.provenance.inputFingerprint}
+                cache={query.cache}
+                operation={query.definition.operation}
               />
             )}
           {activeTab ? (

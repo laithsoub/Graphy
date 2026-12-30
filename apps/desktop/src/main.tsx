@@ -29,7 +29,10 @@ import {
   HardDrive,
   Ellipsis,
   FlaskConical,
+  Layers,
   Settings,
+  Sliders,
+  Sparkles,
 } from "lucide-react";
 import {
   sample,
@@ -52,6 +55,7 @@ import { Grid } from "./Grid";
 import { VariableEditor, initialVariables } from "./VariableEditor";
 import { FormulaEditor } from "./FormulaEditor";
 import { AnalyzeModal } from "./AnalyzeModal";
+import { DataToolsModal, type DataToolTab } from "./DataToolsModal";
 import { ResultView } from "./ResultView";
 import { GraphView } from "./graphs/GraphView";
 import { SettingsModal } from "./SettingsModal";
@@ -86,6 +90,7 @@ const icons = {
   xy: ChartScatter,
   column: ChartColumn,
   grouped: Columns3,
+  nested: Layers,
   contingency: Table2,
   survival: ChartNoAxesGantt,
   partsOfWhole: ChartPie,
@@ -113,6 +118,10 @@ function App() {
   const [active, setActive] = useState("");
   const [modal, setModal] = useState<Modal>();
   const [showSettings, setShowSettings] = useState(false);
+  const [dataTools, setDataTools] = useState<{
+    source?: DataNode;
+    tab: DataToolTab;
+  } | null>(null);
   const [formulaState, setFormulaState] = useState<{
     index: number;
     row: number;
@@ -180,7 +189,7 @@ function App() {
   const repeat =
     shape?.kind === "xy"
       ? shape.y[0].values
-      : shape?.kind === "grouped"
+      : shape?.kind === "grouped" || shape?.kind === "nested"
         ? shape.groups[0].values
         : null;
 
@@ -257,8 +266,15 @@ function App() {
         const datas = nodes.filter(isDataNode);
         const results = nodes.filter(isResultNode);
         const graphs = nodes.filter(isGraphNode);
-        if (input.op === "create") {
+        const createdTable =
+          input.op === "create" ||
+          input.op === "filterTable" ||
+          input.op === "reshapeTable" ||
+          input.op === "simulateData" ||
+          (input.op === "transformTable" && !input.inPlace);
+        if (createdTable) {
           setActive(datas[datas.length - 1]?.id ?? "");
+          setCollapsed(false);
         } else if (input.op === "createGraph") {
           const newestGraph = graphs[graphs.length - 1];
           if (newestGraph) {
@@ -359,6 +375,7 @@ function App() {
       if (e.key === "Escape") {
         setModal(undefined);
         setAnalyzeState(null);
+        setDataTools(null);
         setFormulaState(undefined);
         setShowSettings(false);
         setMenu(false);
@@ -367,6 +384,7 @@ function App() {
       if (
         modal ||
         analyzeState ||
+        dataTools ||
         formulaState ||
         showSettings ||
         !(e.ctrlKey || e.metaKey)
@@ -465,6 +483,15 @@ function App() {
         >
           <Plus />
           New table
+        </button>
+        <button
+          className="simulateSideBtn"
+          onClick={() =>
+            setDataTools({ source: activeDataNode, tab: "simulate" })
+          }
+        >
+          <Sparkles />
+          Simulate data
         </button>
         <nav>
           <div className="navTitle">Navigator</div>
@@ -738,7 +765,8 @@ function App() {
                   {repeat?.mode === "replicates" && (
                     <>
                       <b>·</b>
-                      {repeat.count} replicates
+                      {repeat.count}{" "}
+                      {shape.kind === "nested" ? "subcolumns" : "replicates"}
                     </>
                   )}
                   {shape.kind === "survival" && " · 1 event / 0 censored"}
@@ -746,6 +774,14 @@ function App() {
                     shape.x.scale === "date" &&
                     " · YYYY-MM-DD"}
                 </div>
+                <button
+                  onClick={() =>
+                    setDataTools({ source: activeDataNode, tab: "transform" })
+                  }
+                >
+                  <Sliders />
+                  Data tools
+                </button>
                 <button
                   className="graphBtn"
                   onClick={() =>
@@ -853,6 +889,14 @@ function App() {
       </section>
       {showSettings && (
         <SettingsModal onClose={() => setShowSettings(false)} notify={notify} />
+      )}
+      {dataTools && (
+        <DataToolsModal
+          source={dataTools.source}
+          initialTab={dataTools.tab}
+          onClose={() => setDataTools(null)}
+          onSubmit={change}
+        />
       )}
       {formulaState &&
         activeDataNode?.payload.table.schema.kind === "multipleVariables" && (
@@ -982,6 +1026,8 @@ function App() {
                     {
                       xy: "One X column with one or more Y data sets.",
                       column: "One numeric column for each independent group.",
+                      nested:
+                        "Hierarchical subcolumns (e.g. subjects or batches) nested inside groups for mixed-effects analysis.",
                       multipleVariables:
                         "One row per case. Arrange the columns in the same order as your pasted data.",
                       contingency:
@@ -1019,7 +1065,7 @@ function App() {
                         key={kind}
                         name="groups"
                         type="number"
-                        min={kind === "contingency" ? 2 : 1}
+                        min={kind === "contingency" || kind === "nested" ? 2 : 1}
                         max="2048"
                         defaultValue={
                           kind === "contingency" || kind === "survival" ? 2 : 3
@@ -1027,15 +1073,18 @@ function App() {
                       />
                     </label>
                   )}
-                  {(kind === "xy" || kind === "grouped") && (
+                  {(kind === "xy" ||
+                    kind === "grouped" ||
+                    kind === "nested") && (
                     <label>
-                      Replicates
+                      {kind === "nested" ? "Subcolumns" : "Replicates"}
                       <input
                         required
+                        key={"reps-" + kind}
                         name="reps"
                         type="number"
                         defaultValue="3"
-                        min="1"
+                        min={kind === "nested" ? 2 : 1}
                         max="512"
                       />
                     </label>

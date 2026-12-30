@@ -858,3 +858,223 @@ fn live_calculated_scatter_and_correlation() {
     }
     worker.shutdown();
 }
+
+#[test]
+fn phase4_new_operations_live_worker_roundtrip() {
+    use compute::{prepare_job_request, DEFAULT_MEMORY_BUDGET};
+    use engine::Session;
+
+    let mut worker = WorkerSupervisor::new(discover_worker());
+    let cancel = CancelToken::new();
+
+    let run_all = |session: &mut Session, worker: &mut WorkerSupervisor| {
+        while let Some(job) = session.claim_analysis_jobs(1).pop() {
+            let req = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
+            let out = worker.execute_job(&req, &cancel, |_| {}).unwrap();
+            assert!(session.publish_job_success(
+                &job.receipt,
+                out.tabs,
+                out.warnings,
+                out.provenance,
+            ));
+        }
+    };
+
+    // 1. Multiple Variables: Logistic (on calculated Threshold 0/1 response!), Poisson, and Cox
+    let mut s = Session::default();
+    s.dispatch(json!({
+        "op": "create",
+        "title": "Clinical Cohort",
+        "rows": 32,
+        "schema": {
+            "kind": "multipleVariables",
+            "columns": [
+                {"id": "dose", "title": "Dose", "role": "continuous"},
+                {"id": "arm", "title": "Arm", "role": "categorical"},
+                {"id": "biomarker", "title": "Biomarker", "role": "continuous"},
+                {"id": "counts", "title": "Counts", "role": "continuous"},
+                {"id": "time", "title": "Time", "role": "continuous"}
+            ]
+        }
+    }))
+    .unwrap();
+    s.dispatch(json!({
+        "op": "paste",
+        "id": "t1",
+        "r": 0,
+        "c": 0,
+        "text": "\
+1\tControl\t2.1\t2\t4
+2\tControl\t3.0\t4\t6
+3\tControl\t4.8\t6\t8
+4\tControl\t6.1\t10\t10
+5\tControl\t4.2\t14\t12
+1\tDrug\t3.2\t3\t9
+2\tDrug\t5.5\t6\t14
+3\tDrug\t6.8\t9\t18
+4\tDrug\t8.0\t15\t22
+5\tDrug\t9.1\t23\t28
+2.5\tControl\t5.4\t5\t7
+3.5\tDrug\t4.6\t11\t20"
+    }))
+    .unwrap();
+    // Create live calculated 0/1 threshold response: Biomarker >= 5 -> 1 else 0
+    s.dispatch(json!({
+        "op": "setFormula",
+        "id": "t1",
+        "title": "Responder",
+        "formula": {"kind": "threshold", "source": "biomarker", "cutoff": 5.0, "below": 0.0, "otherwise": 1.0}
+    }))
+    .unwrap();
+
+    // Logistic on calculated column calc6 with explicit reference level
+    s.dispatch(json!({
+        "op": "createAnalysis",
+        "source": "t1",
+        "title": "Logistic",
+        "operation": "variables.logistic",
+        "options": {"response": "calc6", "columns": ["dose", "arm"], "references": {"arm": "Control"}, "cutoff": 0.5}
+    }))
+    .unwrap();
+    // Poisson on counts
+    s.dispatch(json!({
+        "op": "createAnalysis",
+        "source": "t1",
+        "title": "Poisson",
+        "operation": "variables.poisson",
+        "options": {"response": "counts", "columns": ["dose", "arm"], "references": {"arm": "Control"}}
+    }))
+    .unwrap();
+    // Cox on time + calculated 0/1 event
+    s.dispatch(json!({
+        "op": "createAnalysis",
+        "source": "t1",
+        "title": "Cox",
+        "operation": "variables.cox",
+        "options": {"time": "time", "event": "calc6", "columns": ["dose", "arm"], "references": {"arm": "Control"}}
+    }))
+    .unwrap();
+    run_all(&mut s, &mut worker);
+
+    let nodes = s.state()["document"]["nodes"].as_array().unwrap().clone();
+    let find_analysis = |title: &str| {
+        nodes
+            .iter()
+            .find(|n| n["payload"]["kind"] == "analysis" && n["title"] == title)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let log_res = s.dispatch(json!({"op": "getResult", "id": find_analysis("Logistic")})).unwrap();
+    assert_eq!(log_res["cache"]["tabs"].as_array().unwrap().len(), 5);
+    assert!(log_res["cache"]["tabs"][0]["scalars"]["auc"].as_f64().unwrap() > 0.7);
+    assert!(!log_res["cache"]["tabs"][3]["tables"][0]["rows"].as_array().unwrap().is_empty());
+
+    let pois_res = s.dispatch(json!({"op": "getResult", "id": find_analysis("Poisson")})).unwrap();
+    assert_eq!(pois_res["cache"]["tabs"].as_array().unwrap().len(), 3);
+    assert!(pois_res["cache"]["tabs"][0]["scalars"]["lrtP"].as_f64().unwrap() < 0.01);
+
+    let cox_res = s.dispatch(json!({"op": "getResult", "id": find_analysis("Cox")})).unwrap();
+    assert_eq!(cox_res["cache"]["tabs"].as_array().unwrap().len(), 3);
+    assert_eq!(cox_res["cache"]["tabs"][0]["scalars"]["n"], json!(12));
+
+    // 2. Nested REML, Column ROC, and XY AUC
+    s.dispatch(json!({
+        "op": "simulateData",
+        "title": "Nested Sim",
+        "kind": "nestedSamples",
+        "seed": 7,
+        "nPoints": 5,
+        "replicates": 3,
+        "groups": 2,
+        "noiseSd": 1.0,
+        "clusterSd": 2.0,
+        "effectSize": 8.0
+    }))
+    .unwrap();
+    let nested_id = s.state()["document"]["nodes"].as_array().unwrap().last().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.dispatch(json!({
+        "op": "createAnalysis",
+        "source": nested_id,
+        "title": "Nested REML",
+        "operation": "nested.analyze",
+        "options": {"multipleComparisons": "tukey"}
+    }))
+    .unwrap();
+
+    s.dispatch(json!({
+        "op": "simulateData",
+        "title": "Col Sim",
+        "kind": "columnSamples",
+        "seed": 9,
+        "nPoints": 8,
+        "groups": 2,
+        "noiseSd": 1.0,
+        "effectSize": 5.0
+    }))
+    .unwrap();
+    let col_id = s.state()["document"]["nodes"].as_array().unwrap().last().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.dispatch(json!({
+        "op": "createAnalysis",
+        "source": col_id,
+        "title": "Col ROC",
+        "operation": "column.roc",
+        "options": {"controlColumn": 0, "patientColumn": 1, "direction": "higher"}
+    }))
+    .unwrap();
+
+    s.dispatch(json!({
+        "op": "simulateData",
+        "title": "XY Sim",
+        "kind": "xyCurve",
+        "seed": 11,
+        "nPoints": 8,
+        "replicates": 2,
+        "groups": 1,
+        "noiseSd": 0.5,
+        "model": "linear"
+    }))
+    .unwrap();
+    let xy_id = s.state()["document"]["nodes"].as_array().unwrap().last().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.dispatch(json!({
+        "op": "createAnalysis",
+        "source": xy_id,
+        "title": "XY AUC",
+        "operation": "xy.area_under_curve",
+        "options": {"baseline": 0.0}
+    }))
+    .unwrap();
+
+    run_all(&mut s, &mut worker);
+    let nodes2 = s.state()["document"]["nodes"].as_array().unwrap().clone();
+    let find2 = |title: &str| {
+        nodes2
+            .iter()
+            .find(|n| n["payload"]["kind"] == "analysis" && n["title"] == title)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let n_res = s.dispatch(json!({"op": "getResult", "id": find2("Nested REML")})).unwrap();
+    assert!(n_res["cache"]["tabs"][0]["scalars"]["pValue"].as_f64().unwrap() < 0.05);
+
+    let roc_res = s.dispatch(json!({"op": "getResult", "id": find2("Col ROC")})).unwrap();
+    assert!(roc_res["cache"]["tabs"][0]["scalars"]["auc"].as_f64().unwrap() > 0.9);
+
+    let auc_res = s.dispatch(json!({"op": "getResult", "id": find2("XY AUC")})).unwrap();
+    assert!(auc_res["cache"]["tabs"][0]["scalars"]["c0"]["positiveArea"].as_f64().unwrap() > 100.0);
+
+    worker.shutdown();
+}
+

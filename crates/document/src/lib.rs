@@ -94,6 +94,9 @@ pub enum TableSchema {
         row_factor: NamedColumn,
         groups: Vec<Series>,
     },
+    Nested {
+        groups: Vec<Series>,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Variable {
@@ -163,6 +166,7 @@ impl TableSchema {
         match self {
             Self::Column { columns } => columns.len(),
             Self::MultipleVariables { columns } => columns.len(),
+            Self::Nested { groups } => groups.iter().map(Series::width).sum::<usize>(),
             Self::Xy { y, .. }
             | Self::Survival { y, .. }
             | Self::Contingency { groups: y, .. }
@@ -263,6 +267,12 @@ impl TableSchema {
                 }
                 groups.len()
             }
+            Self::Nested { groups } => {
+                for s in groups {
+                    check(&s.id, &s.title, s.width())?;
+                }
+                groups.len()
+            }
         };
         if !(1..=MAX_GROUPS).contains(&count) {
             return Err("Choose 1–2,048 data columns.".into());
@@ -301,7 +311,8 @@ impl TableSchema {
             | Self::Survival { y, .. }
             | Self::Contingency { groups: y, .. }
             | Self::PartsOfWhole { groups: y, .. }
-            | Self::Grouped { groups: y, .. } => {
+            | Self::Grouped { groups: y, .. }
+            | Self::Nested { groups: y } => {
                 for c in y {
                     if c.id == id {
                         c.title = name;
