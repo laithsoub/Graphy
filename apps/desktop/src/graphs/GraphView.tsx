@@ -54,6 +54,7 @@ export function GraphView({
 }: Props) {
   const [data, setData] = useState<GraphDataPayload | null>(null);
   const [dialog, setDialog] = useState<"style" | "publish" | "office">();
+  const [loadedKey, setLoadedKey] = useState("");
   const [loadErr, setLoadErr] = useState("");
   const [zoom, setZoom] = useState(115);
   const [showInspector, setShowInspector] = useState(true);
@@ -70,6 +71,7 @@ export function GraphView({
       .then((res) => {
         if (live) {
           setData(res);
+          setLoadedKey(refreshKey);
           setLoadErr("");
         }
       })
@@ -114,8 +116,10 @@ export function GraphView({
     setZoom(Math.max(50, Math.min(250, best)));
   };
 
+  const ready =
+    scene && !loadErr && loadedKey === refreshKey && data?.status === "clean";
   async function send(task: "copy" | "powerpoint") {
-    if (!scene || loadErr || data?.status !== "clean") {
+    if (!ready || !scene) {
       notify("Wait for the graph to finish updating.");
       return;
     }
@@ -171,7 +175,7 @@ export function GraphView({
           notify={notify}
         />
       )}
-      {dialog === "publish" && scene && (
+      {dialog === "publish" && ready && scene && (
         <Publish
           pages={[sceneToSvgString(scene)]}
           close={() => setDialog(undefined)}
@@ -285,21 +289,15 @@ export function GraphView({
           </button>
           {native && (
             <>
-              <button
-                disabled={!scene || status !== "clean" || !!loadErr}
-                onClick={() => setDialog("office")}
-              >
+              <button disabled={!ready} onClick={() => setDialog("office")}>
                 Office
               </button>
-              <button
-                disabled={!scene || status !== "clean" || !!loadErr}
-                onClick={() => setDialog("publish")}
-              >
+              <button disabled={!ready} onClick={() => setDialog("publish")}>
                 Export
               </button>
             </>
           )}
-          <button type="button" onClick={exportSvg} disabled={!scene}>
+          <button type="button" onClick={exportSvg} disabled={!ready}>
             <Download />
             SVG
           </button>

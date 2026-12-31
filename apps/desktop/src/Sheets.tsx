@@ -182,7 +182,11 @@ function pageSvg(
           fig.svg.indexOf(">", fig.svg.indexOf("<svg")) + 1,
           fig.svg.lastIndexOf("</svg>"),
         )
-        .replaceAll("plot-clip", "clip" + i);
+        .replaceAll('id="plot-clip"', 'id="clip' + i + '"')
+        .replaceAll(
+          'clip-path="url(#plot-clip)"',
+          'clip-path="url(#clip' + i + ')"',
+        );
       return `<g transform="translate(${p.x} ${p.y})"><text x="0" y="12" font-weight="bold" font-size="12">${esc(p.label)}</text><g transform="translate(${(p.width - s * fig.width) / 2} ${15 + (p.height - 15 - s * fig.height) / 2}) scale(${s})">${svg}</g></g>`;
     })
     .join("");
@@ -204,6 +208,7 @@ function Composer({
 }) {
   const nodes = session.document.nodes;
   const graphs = nodes.filter(isGraphNode);
+  const [loadedKey, setLoadedKey] = useState("");
   const [figures, setFigures] = useState<Record<string, Figure>>({});
   const [selected, pick] = useState(0),
     [current, turn] = useState(0),
@@ -229,9 +234,9 @@ function Composer({
       ].join("/"),
     )
     .join();
+  const refreshKey = session.document.revision + ":" + status;
   useEffect(() => {
     let live = true;
-    setFigures({});
     Promise.all(
       ids.map(async (id) => {
         const source = await rpc<GraphDataPayload>({ op: "getGraphData", id });
@@ -247,7 +252,10 @@ function Composer({
       }),
     )
       .then((v) => {
-        if (live) setFigures(Object.fromEntries(v));
+        if (live) {
+          setFigures(Object.fromEntries(v));
+          setLoadedKey(refreshKey);
+        }
       })
       .catch((e) => {
         if (live) notify(String(e));
@@ -255,7 +263,7 @@ function Composer({
     return () => {
       live = false;
     };
-  }, [session.document.revision, status]);
+  }, [refreshKey]);
   const update = (patch: Partial<Layout>) => save({ ...data, ...patch });
   const panel =
     data.panels[selected]?.page === page ? data.panels[selected] : undefined;
@@ -279,6 +287,7 @@ function Composer({
     : data;
   const svg = pageSvg(preview, page, figures, caption);
   const ready =
+    loadedKey === refreshKey &&
     ids.length > 0 &&
     ids.every(
       (id) => figures[id] && session.nodeStates?.[id]?.status === "clean",
@@ -547,7 +556,7 @@ function Composer({
         />
         {info?.kind === "info" && <p>{caption}</p>}
       </div>
-      {pub && (
+      {pub && ready && (
         <Publish
           pages={Array.from({ length: data.pages }, (_, i) =>
             pageSvg(data, i, figures, caption),

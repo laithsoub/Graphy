@@ -547,9 +547,28 @@ kbd {
     margin: 0 3px;
   }
 }
-@media (max-width: 920px) {
-  aside,
-  .meta,
+@media (max-width: 1100px) {
+  .titleRow:has(.meta) .meta > div:first-child {
+    max-width: 175px;
+    white-space: normal;
+    gap: 3px;
+  }
+  .tools {
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .tools button {
+    flex-shrink: 0;
+  }
+  .titleRow:has(.meta) h1 {
+    font-size: 19px;
+  }
+  .graphWorkspace .titleRow .ml-auto {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 900px) {
+  main > aside,
   header i {
     display: none;
   }

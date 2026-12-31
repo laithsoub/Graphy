@@ -99,6 +99,7 @@ const icons = {
   multipleVariables: Columns3Cog,
 };
 const help = [
+  ["Guided tours", "F1"],
   ["Move selection", "Arrow keys"],
   ["Extend selection", "Shift + arrows"],
   ["Edit value", "F2 or double-click"],
@@ -159,7 +160,7 @@ function App() {
     firstLaunch() ? "welcome" : undefined,
   );
   function guides() {
-    setHidden(innerWidth <= 920);
+    setHidden(innerWidth <= 900);
     setTour("menu");
   }
   const [hidden, setHidden] = useState(false);
@@ -873,6 +874,7 @@ function App() {
           </article>
         ) : activeGraphNode ? (
           <GraphView
+            key={activeGraphNode.id}
             node={activeGraphNode}
             session={session}
             change={change}

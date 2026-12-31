@@ -106,9 +106,11 @@ function routes(): Route[] {
           "Select a mark or axis to see its settings. Double-click a data point to locate the source measurement.",
         ],
         [
-          ".inspTabs",
+          has(".inspTabs")
+            ? ".inspTabs"
+            : ".graphWorkspace button[aria-pressed]",
           "Customize the plot",
-          "Switch between plot, axes, series and annotation controls. Check the axis scales and units before export.",
+          "Open Inspector to switch between plot, axes, series and annotation controls. Check the axis scales and units before export.",
         ],
         [
           "[title='Copy style to other graphs']",
@@ -142,6 +144,27 @@ function routes(): Route[] {
           ".resultWorkspace .linkChip",
           "Review the source",
           "Go back to the source table here to inspect measurements or correct entries.",
+        ],
+      ],
+    });
+  if (has(".noteGrid"))
+    result.push({
+      title: "Record experiment details",
+      steps: [
+        [
+          ".noteGrid textarea",
+          "Keep notes with your results",
+          "Write the protocol, sample conditions or observations here. Click outside the field to save your edit to this sheet.",
+        ],
+        [
+          ".constantRow:last-child",
+          "Give a value a name",
+          "For example, enter Batch in Key and 42 in Value. Choose the plus button to store the pair.",
+        ],
+        [
+          "[aria-label='New Layout']",
+          "Reuse the value",
+          "Link this Info sheet in a layout, then enter Batch {{Batch}} in the caption. Update the value here to revise every linked caption.",
         ],
       ],
     });
@@ -299,7 +322,10 @@ export function Tours({
     };
     target?.scrollIntoView({ block: "nearest", inline: "nearest" });
     position();
-    card.focus({ preventScroll: true });
+    const primary = card.querySelector<HTMLButtonElement>(
+      ".tourActions .primary",
+    );
+    (primary ?? card).focus({ preventScroll: true });
     const observer = new ResizeObserver(position);
     observer.observe(card);
     if (target) observer.observe(target);
