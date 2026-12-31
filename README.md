@@ -1,6 +1,12 @@
 # Graphy
 
-Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.7.0 includes 41 offline analysis operations, a contextual toolbar, searchable methods, exportable result plots and local screenshot feedback.
+Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.7.1 includes 41 offline analysis operations, 11 built-in nonlinear regression presets, a contextual toolbar, searchable methods, exportable result plots and local screenshot feedback.
+
+## Fit your first curve
+
+Open [Misra1a.graphy](examples/Misra1a.graphy) and select **Association curve**. Under **Results**, open **Association · Residuals** to compare observed and fitted responses. Switch the horizontal axis between X and fitted Y, then choose **SVG** to export the plot.
+
+On your own XY sheet, choose **Nonlinear regression** from the toolbar. Pick an equation and expand **Starting values and constraints** to specify fixed values or bounds. The [curve-fitting guide](docs/architecture/phase8.md) covers the 11 equations, weighting, shared-parameter comparisons and limits.
 
 ## Explore the new tools
 
@@ -21,7 +27,7 @@ The first launch opens a synthetic inhibition study. Switch between **Dose respo
 
 - Paste a rectangle of tab-separated measurements from Excel, including empty cells. Invalid numeric fields reject the entire paste. Paste into existing columns, with up to 1,048,576 cells per operation. Rows expand as needed.
 - Drag or Shift+arrow to select and view live **Selection Quick-Stats** (`N`, `Mean`, `SD`, `SEM`, `Median`) in the grid footer, or click **Sort ↑ / ↓** to sort rows by the active column (with full Undo/Redo). Press **Ctrl+E** to exclude or reinclude values without erasing them. Plain-text copy includes the raw values, without exclusion flags.
-- Click **Analyze** on a Column, Grouped, Nested or XY table to run descriptive statistics, t tests, one-way ANOVA with multiple comparisons, normality & lognormality, ROUT outlier detection, empirical **ROC curve** analysis, **Nested t test / one-way ANOVA** (hierarchical REML mixed-effects model with ICC and Satterthwaite df), two-way ANOVA / REML mixed-effects models (including exact sufficient-statistics ordinary Two-Way ANOVA on `Mean, SD, N` and `Mean, SEM, N` tables), simple linear regression, nonlinear regression (4PL, 5PL, Michaelis–Menten, restricted custom equations), Extra sum-of-squares F test / AICc model comparison, or trapezoidal **Area under curve (AUC)**. Results update reactively when data change and record full reproducible provenance.
+- Click **Analyze** on a Column, Grouped, Nested or XY table to run descriptive statistics, t tests, one-way ANOVA with multiple comparisons, normality & lognormality, ROUT outlier detection, empirical **ROC curve** analysis, **Nested t test / one-way ANOVA** (hierarchical REML mixed-effects model with ICC and Satterthwaite df), two-way ANOVA / REML mixed-effects models (including exact sufficient-statistics ordinary Two-Way ANOVA on `Mean, SD, N` and `Mean, SEM, N` tables), simple linear regression, nonlinear regression (dose response, enzyme kinetics, binding, kinetics, peaks, quadratic and restricted custom equations), Extra sum-of-squares F test / AICc model comparison, or trapezoidal **Area under curve (AUC)**. Results update reactively when data change and record full reproducible provenance.
 - Choose **Contingency** to compare independent groups. Enter a row label and one count per outcome. For 2 × 2 tables, put the exposed or test-positive group first and the positive outcome in the first numeric column. **Analyze** reports Pearson χ², expected counts, two-sided Fisher, relative risk, sample odds ratio and four diagnostic proportions with Wilson intervals. **New graph** defaults to a stacked bar chart.
 - Choose **Survival** for right-censored observations. Enter a nonnegative elapsed time followed by 1 for an event or 0 for censoring in the applicable group. Leave other groups blank. **Analyze** produces medians, a life table and log-rank and Gehan–Breslow comparisons when estimable. **New graph** draws Kaplan–Meier steps. Double-click a censor tick to jump to the original status cell.
 - Choose **Parts of whole** for named nonnegative amounts. **Analyze** normalizes included values into fractions and percentages. **New graph** draws an interactive vector pie chart with clickable slices.
@@ -89,6 +95,7 @@ python tests/desktop/phase5_ui.py
 python tests/desktop/feedback_ui.py
 python tests/desktop/phase6_ui.py
 python tests/desktop/phase7_ui.py
+python tests/desktop/phase8_ui.py
 python tests/desktop/capacity.py
 ```
 

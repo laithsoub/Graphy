@@ -136,10 +136,14 @@ The three version 1 operations share a complete-case mask across selected variab
 
 ## Phase 7 analysis extensions
 
-The [Phase 7 methods](phase7.md) register 20 additional version 1 operations on existing Column, XY, Grouped, Multiple Variables, Contingency and Survival attachments. No new frame, project version or input role is needed. The Python worker reports build ID `graphy-worker-0.7.0`. Keep operation keys and result tab IDs synchronized in `crates/document/src/operations.rs`, `apps/desktop/src/model.ts` and `sidecar/python/src/graphy_worker/stats/__init__.py`. The native bundle handshake checks the new operations. The live integration test checks the tab IDs and reopens every new analysis from a saved project.
+The [Phase 7 methods](phase7.md) register 20 additional version 1 operations on existing Column, XY, Grouped, Multiple Variables, Contingency and Survival attachments. No new frame, project version or input role is needed. The Phase 7 worker reported build ID `graphy-worker-0.7.0`. Keep operation keys and result tab IDs synchronized in `crates/document/src/operations.rs`, `apps/desktop/src/model.ts` and `sidecar/python/src/graphy_worker/stats/__init__.py`. The native bundle handshake checks the new operations. The live integration test checks the tab IDs and reopens every new analysis from a saved project.
 
 ## Scientific acceptance
 
 Each operation must declare compatible schemas, parameter types, missing-data policy, output paths and a deterministic version. Resolve constants in Rust before dispatch. Custom equations require a restricted expression grammar with bounded complexity and an allowlist of functions. Never execute arbitrary project text as Python.
 
 For each algorithm, require pytest fixtures with the reference source, exact inputs, options, expected outputs and per-field tolerances. Compare unrounded values to at least four significant figures where the reference supports it. Define absolute tolerances near zero, check counts and labels exactly, and cover exclusions, ties, singular fits and nonconvergence where applicable. Independently validate the transport with a Rust-to-Python round trip on Windows x64.
+
+## Phase 8 equation catalog
+
+Worker `graphy-worker-0.7.1` extends the existing version 1 nonlinear regression and shared-parameter comparison operations. The [catalog and reference workflow](phase8.md) document stable IDs, parameter names, constraints and the four result tabs. Keep `stats/equations.json` in the packaged worker. The frontend imports the same file at build time. To regenerate the reference example, set `GRAPHY_TEST_EXPORT_DIR` to an existing temporary directory and run `cargo test --locked -p compute phase8_misra_fit_reopens_with_linked_curve`. The desktop test uses the generated `phase8.graphy` when this variable is set and falls back to the checked-in example otherwise.
