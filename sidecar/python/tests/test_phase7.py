@@ -134,7 +134,7 @@ def test_paired_agreement_ratio_and_ks():
 def test_friedman_complete_cases_and_ties():
     x = col([1, 2, 3, None], [2, 3, 4, 0], [3, 4, 5, 1])
     assert rows(call("column.friedman", x))[0] == pytest.approx(
-        [3, 3, 6, 2, np.exp(-3), 1]
+        [3, 3, 6, 2, 1 / 36, 1]
     )
     with pytest.raises(InvalidInputError):
         call("column.friedman", col([1, 2, 3], [1, 2, 3], [1, 2, 3]))
@@ -157,7 +157,7 @@ def test_pairwise_two_sample_limit(method):
         )
 
 
-@pytest.mark.parametrize("method", ["welch", "paired", "mannWhitney", "wilcoxon"])
+@pytest.mark.parametrize("method", ["unpaired", "welch", "paired", "mannWhitney", "wilcoxon"])
 def test_row_screening(method):
     groups = [dict(id=k, title=k, replicates=3) for k in ["A", "B"]]
     x = {
@@ -167,14 +167,15 @@ def test_row_screening(method):
     }
     a = rows(call("grouped.screen", x, screenMethod=method))
     assert a[0][6] == pytest.approx(1) and a[1][6] == pytest.approx(-1)
-    assert a[0][8] == pytest.approx(a[1][7])
+    raw, adjusted, d = 9, 10, 12
+    assert a[0][adjusted] == pytest.approx(a[1][raw])
     if method == "paired":
-        assert a[0][7] == pytest.approx(0.07417990023)
-        assert a[0][10:] == pytest.approx([2, 2 / np.sqrt(np.pi)])
+        assert a[0][raw] == pytest.approx(0.07417990023)
+        assert a[0][d:] == pytest.approx([2, 2 / np.sqrt(np.pi)])
     if method == "welch":
-        assert a[0][10] == pytest.approx(2 / np.sqrt(2.5))
+        assert a[0][d] == pytest.approx(2 / np.sqrt(2.5))
     if method == "welch":
-        assert a[0][7] == pytest.approx(0.2208808405, abs=1e-6)
+        assert a[0][raw] == pytest.approx(0.2208808405, abs=1e-6)
 
 
 def test_balanced_three_way_anova():

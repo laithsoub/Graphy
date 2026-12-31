@@ -8,10 +8,11 @@ from typing import Any
 import numpy as np
 import pyarrow as pa
 from scipy import stats as sp_stats
-from statsmodels.stats.diagnostic import lilliefors, normal_ad
+from statsmodels.stats.diagnostic import normal_ad
 
 from ..errors import InvalidInputError
 from ..protocol import sanitize_float
+from .exact import lilliefors_p
 from .common import AnalysisContext, clean_scalars, extract_column_table, make_table
 
 
@@ -64,9 +65,12 @@ def _run_normality_battery(
 
     # Kolmogorov-Smirnov with Lilliefors correction (requires n >= 5)
     if n >= 5 and sd > 0.0:
-        ks_d, ks_p = lilliefors(vals, dist="norm", pvalmethod="table")
-        ks_d, ks_p = sanitize_float(float(ks_d)), sanitize_float(float(ks_p))
-        ks_pass = bool(ks_p >= alpha) if ks_p is not None else None
+        z = sp_stats.norm.cdf((np.sort(vals) - np.mean(vals)) / sd)
+        steps = np.arange(n + 1) / n
+        ks_d = float(max(np.max(steps[1:] - z), np.max(z - steps[:-1])))
+        # The Dallal-Wilkinson formula holds only up to 0.10; larger values are reported as ">0.1".
+        ks_p = min(0.1, lilliefors_p(ks_d, n))
+        ks_pass = ks_p >= min(alpha, 0.1)
     else:
         ks_d = ks_p = ks_pass = None
 
@@ -151,6 +155,7 @@ def run_column_normality(
 
         norm_res = _run_normality_battery(vals, alpha, col.id, col.title, ctx)
         entry: dict[str, Any] = {"normal": norm_res}
+        ks = norm_res["lillieforsP"]
 
         rows.append(
             [
@@ -163,7 +168,7 @@ def run_column_normality(
                 norm_res["andersonDarlingA2Star"],
                 norm_res["andersonDarlingP"],
                 norm_res["lillieforsD"],
-                norm_res["lillieforsP"],
+                None if ks is None else ">0.1000" if ks >= 0.1 else f"{ks:.4g}",
             ]
         )
 
@@ -211,7 +216,7 @@ def run_column_normality(
                 ("ad", "Anderson–Darling A²*", "float64"),
                 ("adP", "Anderson–Darling P", "float64"),
                 ("ks", "Kolmogorov–Smirnov D", "float64"),
-                ("ksP", "Lilliefors P", "float64"),
+                ("ksP", "Kolmogorov–Smirnov P", "string"),
             ],
             rows,
         )

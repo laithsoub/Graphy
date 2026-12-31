@@ -1,4 +1,4 @@
-# Phase 8 · Curve fitting in Graphy 0.7.4
+# Phase 8 · Curve fitting in Graphy 0.8.0
 
 ## Fit a curve
 

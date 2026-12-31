@@ -67,7 +67,7 @@ def test_fisher_and_diagnostic_orientation():
             "npv",
         )
     ] == pytest.approx([3.75, 12, 6 / 7, 4 / 6, 6 / 8, 4 / 5])
-    assert summary["tables"][1]["rows"][2][2:] == pytest.approx(
+    assert summary["tables"][1]["rows"][3][2:] == pytest.approx(
         [0.48687217, 0.97432038]
     )
 
@@ -90,7 +90,7 @@ def test_fanbelt():
     assert [r[-1] for r in curve["tables"][0]["rows"]] == pytest.approx(
         [1, 1, 0.875, 0.75, 0.75, 0.75, 0.75, 0.5, 0.25, 0]
     )
-    assert summary["scalars"]["c0"]["median"] == 77
+    assert summary["scalars"]["c0"]["median"] == 78.5  # Exactly 50% from 77 until the next event at 80
 
 
 def test_logrank():
@@ -170,7 +170,7 @@ def test_weighted_risk_sets_and_ties():
     assert curve["tables"][0]["rows"][0][1:] == pytest.approx([1, 3, 1, 1, 2 / 3])
     assert summary["scalars"]["c0"]["median"] is None
     (summary, _), ctx = run(survival, [1, 2], [0, 0], [0, 0])
-    assert "logRank" not in summary["scalars"] and ctx.warnings
+    assert summary["scalars"]["logRank"]["pValue"] == 1 and ctx.warnings
     with pytest.raises(InvalidInputError):
         run(survival, [None], [1])
 

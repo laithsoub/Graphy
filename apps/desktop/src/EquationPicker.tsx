@@ -1,4 +1,4 @@
-import catalog from "../../../sidecar/python/src/graphy_worker/stats/equations.json";
+import catalog from "../../../sidecar/python/src/graphy_worker/stats/equations.json" with { type: "json" };
 
 type Model = keyof typeof catalog;
 type Equation = (typeof catalog)[Model];
@@ -43,7 +43,7 @@ export function EquationOptions({ custom = false }: { custom?: boolean }) {
             ))}
         </optgroup>
       ))}
-      {custom && <option value="custom">Restricted custom equation</option>}
+      {custom && <option value="custom">My own equation</option>}
     </>
   );
 }
@@ -119,10 +119,9 @@ export function FitSettings({
           .join("   ·   ")}
       </small>
       <details>
-        <summary>Starting values and constraints</summary>
+        <summary>Starting values and limits</summary>
         <p>
-          Leave blank for automatic fitting. A fixed value overrides the other
-          fields.
+          Leave blank to let Graphy choose. A fixed value is not fitted.
         </p>
         <div className="fitGrid">
           <b>Parameter</b>
@@ -161,5 +160,64 @@ export function FitSettings({
       </details>
       {error && <p role="alert">{error}</p>}
     </section>
+  );
+}
+
+const FUNCTIONS =
+  "exp log ln log10 log2 sqrt abs sin cos tan sinh cosh tanh pow min max pi e X x".split(" ");
+
+export type CustomParameter = { name: string; initial: number | string };
+
+/** Every name in a formula that is not X, a function or a constant is a parameter to fit. */
+export function parametersIn(formula: string, known: CustomParameter[]): CustomParameter[] {
+  // The leading number group swallows 1e5 whole, so its "e5" is never taken for a name.
+  const tokens = formula.match(/\d+(\.\d*)?([eE][+-]?\d+)?|[A-Za-z_]\w*/g) ?? [];
+  const wanted = [...new Set(tokens)].filter(
+    (t) => /^[A-Za-z_]/.test(t) && !FUNCTIONS.includes(t),
+  );
+  return wanted.map((name) => known.find((p) => p.name === name) ?? { name, initial: 1 });
+}
+
+export function customProblem(formula: string, parameters: CustomParameter[]) {
+  if (!formula.trim()) return "Enter “Formula Y(X)”";
+  if (!/(^|[^\w])[xX]($|[^\w])/.test(formula)) return "The formula must use X";
+  if (!parameters.length) return "The formula needs at least one parameter to fit";
+  const blank = parameters.find((p) => p.initial === "" || !Number.isFinite(Number(p.initial)));
+  if (blank) return `Enter a starting value for ${blank.name}`;
+}
+
+export function CustomSettings({
+  parameters,
+  change,
+}: {
+  parameters: CustomParameter[];
+  change: (next: CustomParameter[]) => void;
+}) {
+  if (!parameters.length)
+    return <p>Example: Top * exp(-K * X). Names other than X become parameters.</p>;
+  return (
+    <fieldset>
+      <legend>Starting values</legend>
+      <p>Rough guesses near the answer help the fit succeed.</p>
+      <div className="parameterGrid">
+        {parameters.map((p, i) => (
+          <label key={p.name}>
+            {p.name}
+            <input
+              type="number"
+              step="any"
+              value={p.initial}
+              onChange={(e) =>
+                change(
+                  parameters.map((q, k) =>
+                    k === i ? { ...q, initial: e.target.value } : q,
+                  ),
+                )
+              }
+            />
+          </label>
+        ))}
+      </div>
+    </fieldset>
   );
 }

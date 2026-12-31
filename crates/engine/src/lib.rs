@@ -3,7 +3,11 @@ mod derived;
 mod expr;
 mod formulas;
 mod graph_data;
+mod interchange;
+mod prism;
+mod prism_analyses;
 mod pzfx;
+mod pzfx_write;
 pub mod scheduler;
 mod sheets;
 mod wrangle;
@@ -15,6 +19,8 @@ use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use store::{Cell, Patch, RowIndex, Store, Value};
+#[cfg(test)]
+mod exchange_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(target_arch = "wasm32")]
@@ -282,9 +288,18 @@ enum Command {
     Undo,
     Redo,
     Save,
+    /// Prism XML for the listed sheets, or for every data and Info sheet.
+    ExportPrism {
+        #[serde(default)]
+        ids: Vec<String>,
+    },
     #[serde(rename_all = "camelCase")]
     Open {
+        #[serde(default)]
         text: String,
+        /// Base64 bytes, for formats that are not text.
+        #[serde(default)]
+        data: Option<String>,
         #[serde(default)]
         title: Option<String>,
         #[serde(default)]
@@ -424,6 +439,64 @@ fn empty(title: String) -> Snapshot {
         graph_definitions: BTreeMap::new(),
         caches: BTreeMap::new(),
     }
+}
+
+/// Opens a Graphy project or any Prism project, judged by content and never by extension.
+fn open_any(
+    text: String,
+    data: Option<String>,
+    title: Option<&str>,
+) -> Fallible<(Snapshot, Vec<prism_analyses::Ready>)> {
+    use base64::Engine as _;
+    let bytes = match data {
+        Some(data) => base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| "The file could not be read. Try opening it again.")?,
+        None => text.into_bytes(),
+    };
+    if bytes.is_empty() {
+        return Err("This file is empty.".into());
+    }
+    if bytes.starts_with(b"PCFF") {
+        return Err("This is an old binary Prism file (.pzf). GraphPad has not published that format, so Graphy cannot read it safely. Open it in Prism, choose File > Save As, pick .pzfx or .prism, then open that copy here.".into());
+    }
+    if bytes.starts_with(b"PK") {
+        if let Some(text) = prism::graphy_archive(&bytes)? {
+            return Ok((Snapshot::open(&text)?, vec![]));
+        }
+        let (sheets, infos, notes, stored) = prism::read(bytes)?;
+        return interchange::build(title, sheets, infos, notes, stored);
+    }
+    let text = decode_text(bytes);
+    if pzfx::looks_like_pzfx(&text) {
+        let (sheets, infos) = pzfx::read(&text)?;
+        return interchange::build(title, sheets, infos, vec![], vec![]);
+    }
+    Ok((Snapshot::open(&text)?, vec![]))
+}
+
+/// UTF-8 or UTF-16 with a byte-order mark. Anything else is read as Latin-1.
+fn decode_text(bytes: Vec<u8>) -> String {
+    let wide = |le: bool| {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|b| {
+                if le {
+                    u16::from_le_bytes([b[0], b[1]])
+                } else {
+                    u16::from_be_bytes([b[0], b[1]])
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes.get(..2) {
+        Some([0xff, 0xfe]) => return wide(true),
+        Some([0xfe, 0xff]) => return wide(false),
+        _ => {}
+    }
+    String::from_utf8(bytes)
+        .unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect())
 }
 
 fn status_str(status: Status) -> &'static str {
@@ -595,15 +668,76 @@ impl Snapshot {
         })
         .map_err(|e| e.to_string())
     }
+    /// Adds an analysis of `source` and one node for each of its result tabs.
+    fn add_analysis(
+        &mut self,
+        sequence: &mut u64,
+        spec: &OperationSpec,
+        source: &str,
+        title: String,
+        options: Json,
+    ) -> String {
+        let mut free_id = |prefix: &str, nodes: &[DagNode]| loop {
+            *sequence += 1;
+            let id = format!("{prefix}{sequence}");
+            if !nodes.iter().any(|n| n.id == id) {
+                break id;
+            }
+        };
+        let analysis_id = free_id("a", &self.doc.nodes);
+        let definition = format!("def-{analysis_id}");
+        let tabs = spec.tab_specs();
+        self.definitions.insert(
+            definition.clone(),
+            AnalysisDefinition {
+                id: definition.clone(),
+                operation: spec.id.to_owned(),
+                operation_version: spec.version,
+                config_version: 1,
+                options,
+                tabs: tabs.clone(),
+            },
+        );
+        self.doc.nodes.push(DagNode {
+            id: analysis_id.clone(),
+            title: title.clone(),
+            inputs: vec![Input {
+                slot: spec.input_slot.to_owned(),
+                source: source.to_owned(),
+                output: vec![],
+            }],
+            payload: Payload::Analysis { definition },
+        });
+        for tab in &tabs {
+            let id = free_id("r", &self.doc.nodes);
+            self.doc.nodes.push(DagNode {
+                id,
+                title: if tabs.len() == 1 {
+                    title.clone()
+                } else {
+                    format!("{title} · {}", tab.title)
+                },
+                inputs: vec![Input {
+                    slot: "analysis".into(),
+                    source: analysis_id.clone(),
+                    output: vec![],
+                }],
+                payload: Payload::Result {
+                    tab: tab.id.clone(),
+                },
+            });
+        }
+        analysis_id
+    }
     fn open(text: &str) -> Fallible<Self> {
         let File {
             file_version,
             document: doc,
             mut cells,
             mut row_indices,
-            definitions,
+            mut definitions,
             graph_definitions,
-            caches,
+            mut caches,
         } = serde_json::from_str(text).map_err(|_| "Invalid Graphy project file.")?;
         if !(1..=CURRENT_FILE_VERSION).contains(&file_version) || doc.format_version != 1 {
             return Err("Unsupported project version.".into());
@@ -612,6 +746,27 @@ impl Snapshot {
         let mut stores = BTreeMap::new();
         let mut resolved_row_indices = BTreeMap::new();
         let mut data_schemas: BTreeMap<String, SchemaKind> = BTreeMap::new();
+        // Settings added since the project was saved are written out with the value it implied.
+        for n in &doc.nodes {
+            let Payload::Analysis { definition } = &n.payload else {
+                continue;
+            };
+            let table = n.inputs.first().and_then(|i| {
+                let source = doc.nodes.iter().find(|s| s.id == i.source)?;
+                source.table().ok()
+            });
+            let (Some(def), Some(table)) = (definitions.get_mut(definition), table) else {
+                continue;
+            };
+            let before = def.options.clone();
+            complete_options(&def.operation, &mut def.options, Some(&table.schema));
+            if let Some(cache) = caches.get_mut(&n.id) {
+                if cache.provenance.options == before {
+                    cache.provenance.options = def.options.clone();
+                }
+            }
+        }
+
         let mut analysis_defs_by_node: BTreeMap<String, &AnalysisDefinition> = BTreeMap::new();
         for n in &doc.nodes {
             match &n.payload {
@@ -695,7 +850,7 @@ impl Snapshot {
                         .ok_or_else(|| {
                             format!("Analysis '{}' input '{}' is not a Data table.", n.id, input.source)
                         })?;
-                    if src_kind != spec.schema {
+                    if !spec.accepts(src_kind) {
                         return Err(format!(
                             "Analysis '{}' requires a {:?} table.",
                             def.operation, spec.schema
@@ -1036,6 +1191,9 @@ impl Session {
                     json!({"schema":t.schema,"values":values,"excluded":excluded,"title":self.active.doc.nodes.iter().find(|n|n.id==id).unwrap().title}),
                 );
             }
+            Command::ExportPrism { ids } => {
+                return Ok(Json::String(pzfx_write::write(&self.active, &ids)?));
+            }
             Command::Save => {
                 return Ok(Json::String(self.active.file_with_caches(|id| {
                     self.scheduler.status(id) == Some(Status::Clean)
@@ -1134,14 +1292,16 @@ impl Session {
                     }
                     Command::Open {
                         text,
+                        data,
                         title,
                         as_template,
                     } => {
-                        next = if pzfx::looks_like_pzfx(&text) {
-                            pzfx::import_pzfx(&text, title.as_deref())?
-                        } else {
-                            Snapshot::open(&text)?
-                        };
+                        let ready;
+                        (next, ready) = open_any(text, data, title.as_deref())?;
+                        for a in ready {
+                            let spec = lookup_operation(a.operation, 1)?;
+                            next.add_analysis(&mut self.sequence, spec, &a.source, name(a.title)?, a.options);
+                        }
                         if as_template {
                             next.doc.project_id = format!("tpl-{}", next_session_token());
                             if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
@@ -1214,7 +1374,7 @@ impl Session {
                             .find(|n| n.id == source)
                             .ok_or("Unknown source data table.")?;
                         let src_table = src_node.table()?;
-                        if src_table.schema.kind() != spec.schema {
+                        if !spec.accepts(src_table.schema.kind()) {
                             return Err(format!(
                                 "'{}' requires a {:?} table (selected table is {:?}).",
                                 spec.title,
@@ -1235,62 +1395,8 @@ impl Session {
                             Some(t) if !t.trim().is_empty() => name(t)?,
                             _ => format!("{} of {}", spec.title, src_node.title),
                         };
-                        let analysis_id = loop {
-                            self.sequence += 1;
-                            let id = format!("a{}", self.sequence);
-                            if !next.doc.nodes.iter().any(|n| n.id == id) {
-                                break id;
-                            }
-                        };
-                        let def_id = format!("def-{analysis_id}");
-                        let tabs = spec.tab_specs();
-                        next.definitions.insert(
-                            def_id.clone(),
-                            AnalysisDefinition {
-                                id: def_id.clone(),
-                                operation: spec.id.to_owned(),
-                                operation_version: spec.version,
-                                config_version: 1,
-                                options: opts,
-                                tabs: tabs.clone(),
-                            },
-                        );
-                        next.doc.nodes.push(DagNode {
-                            id: analysis_id.clone(),
-                            title: analysis_title.clone(),
-                            inputs: vec![Input {
-                                slot: spec.input_slot.to_owned(),
-                                source: source.clone(),
-                                output: vec![],
-                            }],
-                            payload: Payload::Analysis { definition: def_id },
-                        });
-                        for tab in &tabs {
-                            let res_id = loop {
-                                self.sequence += 1;
-                                let id = format!("r{}", self.sequence);
-                                if !next.doc.nodes.iter().any(|n| n.id == id) {
-                                    break id;
-                                }
-                            };
-                            let tab_node_title = if tabs.len() == 1 {
-                                analysis_title.clone()
-                            } else {
-                                format!("{analysis_title} · {}", tab.title)
-                            };
-                            next.doc.nodes.push(DagNode {
-                                id: res_id,
-                                title: tab_node_title,
-                                inputs: vec![Input {
-                                    slot: "analysis".into(),
-                                    source: analysis_id.clone(),
-                                    output: vec![],
-                                }],
-                                payload: Payload::Result {
-                                    tab: tab.id.clone(),
-                                },
-                            });
-                        }
+                        let analysis_id =
+                            next.add_analysis(&mut self.sequence, spec, &source, analysis_title, opts);
                         changed = Some(vec![analysis_id]);
                     }
                     Command::UpdateAnalysis { id, title, options } => {

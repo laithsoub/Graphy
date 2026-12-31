@@ -39,6 +39,7 @@ from .protocol import (
     write_frame,
 )
 from .stats import OPERATIONS, operation_versions
+from .stats.validate import prepare
 from .stats.common import AnalysisContext
 
 
@@ -169,10 +170,14 @@ class WorkerServer:
     ) -> None:
         operation = params.get("operation")
         op_version = params.get("operationVersion")
-        options = params.get("options") if isinstance(params.get("options"), dict) else {}
+        options = params.get("options")
 
         if not isinstance(operation, str) or not isinstance(op_version, int):
             self._send_error(job_id, ERR_INVALID_PARAMS, "Missing or invalid operation / operationVersion.")
+            return
+
+        if not isinstance(options, dict):
+            self._send_error(job_id, ERR_INVALID_PARAMS, "This analysis has no settings. Open it and choose them.")
             return
 
         if operation not in OPERATIONS:
@@ -201,6 +206,7 @@ class WorkerServer:
         )
         try:
             ctx.check_cancelled()
+            options, decoded_inputs = prepare(operation, options, decoded_inputs)
             tabs = fn(decoded_inputs, options, ctx)
             ctx.check_cancelled()
             result: dict[str, Any] = {
@@ -222,7 +228,7 @@ class WorkerServer:
             sys.stderr.write(f"Operation {operation} failed: {type(exc).__name__}\n")
             traceback.print_exc(file=sys.stderr)
             sys.stderr.flush()
-            self._send_error(job_id, ERR_INTERNAL, f"Analysis '{operation}' failed unexpectedly.")
+            self._send_error(job_id, ERR_INTERNAL, "This analysis could not finish with these values. Check for very large, very small or identical numbers.", {"reason": type(exc).__name__})
 
     def serve_forever(self) -> int:
         try:

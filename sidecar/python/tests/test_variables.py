@@ -9,7 +9,8 @@ import pytest
 from graphy_worker.errors import InvalidInputError
 from graphy_worker.protocol import validate_attachment_table
 from graphy_worker.stats.common import AnalysisContext
-from graphy_worker.stats.variables import correlation, pca, linear
+from graphy_worker.stats.correlation import correlation
+from graphy_worker.stats.variables import pca, linear
 
 
 def data(*columns, roles=None, exclude=None):
@@ -42,7 +43,7 @@ def test_pearson_complete_cases():
         exclude=(0, 8),
     )
     context = ctx()
-    matrix, p = correlation(source, {"columns": ["c0", "c1"]}, context)
+    matrix, p, pairs = correlation(source, {"columns": ["c0", "c1"]}, context)
     s = matrix["scalars"]
     assert s["n"] == 7 and s["missing"] == s["excluded"] == 1
     assert s["pairs"]["c1"]["c0"] == pytest.approx(-0.828503883588428, abs=1e-12)
@@ -50,31 +51,34 @@ def test_pearson_complete_cases():
         0.021280260007523286, abs=1e-12
     )
     assert p["tables"][0]["rows"][0][1] is None
+    assert pairs["tables"][0]["rows"][0][1] == 7
+    context = ctx()
+    correlation(source, {"columns": ["c0", "c1"], "excludeIncompleteRows": True}, context)
     assert context.warnings[0]["code"] == "completeCases"
 
 
 def test_spearman_reference():
     # https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.spearmanr.html
     source = data([1, 2, 3, 4, 5], [5, 6, 7, 8, 7])
-    matrix, p = correlation(source, {"method": "spearman"}, ctx())
+    matrix, p, pairs = correlation(source, {"method": "spearman"}, ctx())
     assert matrix["scalars"]["pairs"]["c1"]["c0"] == pytest.approx(
         0.8207826816681233, abs=1e-12
     )
     assert p["scalars"]["pairs"]["c1"]["c0"] == pytest.approx(
-        0.08858700531354381, abs=1e-12
+        16 / 120, abs=1e-12  # Exact: 16 of the 120 orderings are at least this extreme.
     )
 
 
 def test_spearman_uses_average_ranks():
     # Ranks (1, 2.5, 2.5, 4), (4, 3, 2, 1), dot product after centering = -4.5.
     context = ctx()
-    matrix, _ = correlation(
+    matrix, *_ = correlation(
         data([2, 4, 4, 9], [12, 11, 7, 1]), {"method": "spearman"}, context
     )
     assert matrix["scalars"]["pairs"]["c1"]["c0"] == pytest.approx(
         -4.5 / np.sqrt(4.5 * 5)
     )
-    assert context.warnings[0]["code"] == "asymptotic"
+    assert not context.warnings  # Small samples are exact, so nothing to caution about.
 
 
 def test_pca_smith():

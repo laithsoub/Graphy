@@ -8,7 +8,8 @@ import pyarrow as pa
 
 from . import comparisons, design, explore
 from .common import AnalysisContext
-from .variables import correlation, pca, linear, logistic, poisson, cox
+from .correlation import correlation
+from .variables import pca, linear, logistic, poisson, cox
 from .frequencies import run_contingency, run_shares
 from .survival import run_survival
 from .nested import run_nested_analyze

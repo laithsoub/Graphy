@@ -236,6 +236,7 @@ export function GraphView({
       {dialog === "publish" && ready && scene && (
         <Publish
           pages={[sceneToSvgString(scene)]}
+          title={node.title}
           close={() => setDialog(undefined)}
           notify={notify}
         />

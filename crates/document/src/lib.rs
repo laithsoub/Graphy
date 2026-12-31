@@ -3,6 +3,7 @@ mod formulas;
 pub use formulas::{Formula, FormulaStep};
 pub mod graphs;
 pub mod operations;
+mod options;
 pub mod results;
 
 pub use graphs::{
@@ -10,6 +11,7 @@ pub use graphs::{
     ScalarHookSpec, SeriesStyle, SignificanceBracketSpec,
 };
 pub use operations::{lookup_operation, OperationSpec, ResultTabSpec, SchemaKind, OPERATIONS};
+pub use options::complete_options;
 pub use results::{
     validate_json_finite, AnalysisCache, AnalysisDefinition, AnalysisError, AnalysisWarning,
     Provenance, ResultTabData, ResultTable, ResultTableColumn, TableColumnType,

@@ -577,6 +577,7 @@ function Composer({
           pages={Array.from({ length: data.pages }, (_, i) =>
             pageSvg(data, i, figures, caption),
           )}
+          title={title}
           close={() => show(false)}
           notify={notify}
         />

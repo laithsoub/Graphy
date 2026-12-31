@@ -1,6 +1,6 @@
 # Graphy
 
-Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.7.4 includes 41 offline analysis operations, 11 built-in nonlinear regression presets, a contextual toolbar, searchable methods, exportable result plots and local screenshot feedback.
+Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.8.0 includes 41 offline analysis operations, 11 built-in nonlinear regression presets, a contextual toolbar, searchable methods, exportable result plots and local screenshot feedback.
 
 ## Fit your first curve
 
@@ -41,14 +41,15 @@ The first launch opens a synthetic inhibition study. Switch between **Dose respo
 - Click **New graph** on any Data Table or Result sheet to open the custom vector graph scene (no off-the-shelf chart libraries). Switch between **Bar**, **Stacked bar**, **Pie**, **Box & whisker**, **Violin (KDE)**, **Scatter / XY** and **Bubble** plots; configure Linear, Log10 or Log2 scales, multi-segment axis breaks, SD/SEM/95% CI/Range and asymmetrical `+Error / −Error` error bars, series styling, live DAG scalar hooks and significance brackets; double-click any data point or slice (or click **Jump to cell**) to jump straight to its exact row and column in the source Data Table; and export standalone vector `.svg`.
 - Open **Settings & updates** to configure the GitHub repository/channel (GitHub Actions Windows CI builds or Releases) and store your fine-grained PAT encrypted locally with Windows DPAPI (never written into `.graphy` files) to check, download, SHA-256 verify, and launch the latest Windows installer.
 - Double-click a column header to rename it. Edit a cell by typing, double-clicking or pressing F2. Use **Ctrl+Z** and **Ctrl+Y** for undo and redo.
-- **Save project** writes a `.graphy` project. Projects with Info sheets, layouts, summary subcolumns, or live Green-Grid derived tables use a compressed v4 document on Windows. Older projects retain JSON v2 or v3, and v1 can still be opened. **Open** restores `.graphy` files (table schemas, data, exclusions, row IDs, analysis definitions, graph definitions and validated result caches) and imports **GraphPad Prism `.pzfx` XML** projects (OneWay, XY, TwoWay, Nested, Survival, Contingency and PartsOfWhole tables with titles and exclusion flags).
+- **Save project** writes a `.graphy` project. Projects with Info sheets, layouts, summary subcolumns, or live Green-Grid derived tables use a compressed v4 document on Windows. Older projects retain JSON v2 or v3, and v1 can still be opened. **Open** restores `.graphy` files (table schemas, data, exclusions, row IDs, analysis definitions, graph definitions and validated result caches) and opens **GraphPad Prism** files (`.prism`, `.prismt`, `.pzfx` and `.xml`). See [Prism files](docs/architecture/prism.md) for what carries over.
 
 ## Figures and data exchange
 
-- Click **Table files** to import Excel, CSV or TSV. Export one table to Excel or delimited text, or export Column, XY and Grouped measurements to Prism XML. Review exclusion flags and values before sharing.
+- Click **Import data** to read Excel (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xls`) or text (`.csv`, `.tsv`, `.txt`, `.dat`, `.asc`, `.prn`). A preview shows the detected separator, decimal mark, titles, table type and replicates before anything is created.
+- Click **Export…** on a table to save Excel, CSV, text or Prism `.pzfx` / `.xml`. Prism export can include every table in the project.
 - Create an **Info sheet** and add a constant called `Batch`. Create a **Layout**, select one or more graphs, then link the Info sheet and enter `Batch {{Batch}}` as the caption. Drag a panel to move it or drag its corner to resize it.
 - Use **Magic** on a graph to copy its style. Use **Table options → Wand** to copy linked analyses and graphs to a compatible table.
-- Choose **Export** for PDF, EPS, EMF, PNG or TIFF. For multiple pages choose PDF. SVG exports the current page. For large figures, reduce DPI if the image exceeds 110 million pixels.
+- Choose **Export** for PDF, SVG, EPS, EMF, WMF, PNG, TIFF, JPG or BMP at 100 to 1200 DPI, in RGB, CMYK or grayscale. PNG and TIFF can have a transparent background. For multiple pages choose PDF. For large figures, reduce DPI if the image exceeds 110 million pixels.
 - On a graph press **Ctrl+C** for a vector picture, or select **Send to PowerPoint** / **Send to Word** with a slide or document open. Pictures cannot be edited in Prism by double-clicking. Prism XML export includes table data only. See the [Office verification plan](docs/architecture/office.md).
 - Click **Feedback** in the top bar to capture a local screenshot of the active dialog, sheet, figure, inspector, or window, redact sensitive regions by dragging, keep history privately on your machine, and export a self-contained `.zip` report.
 
@@ -96,6 +97,7 @@ python tests/desktop/feedback_ui.py
 python tests/desktop/phase6_ui.py
 python tests/desktop/phase7_ui.py
 python tests/desktop/phase8_ui.py
+python tests/desktop/files_ui.py
 python tests/desktop/capacity.py
 ```
 

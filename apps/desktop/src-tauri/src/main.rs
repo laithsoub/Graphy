@@ -19,6 +19,8 @@ struct AppHost {
     cancels: Arc<Mutex<BTreeMap<String, CancelToken>>>,
     wake_tx: Mutex<mpsc::Sender<WorkerSignal>>,
     coordinator: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The data file last chosen for import. The interface never supplies paths.
+    picked: Mutex<Option<PathBuf>>,
 }
 
 enum WorkerSignal {
@@ -125,9 +127,13 @@ async fn request(
             }
             Some("openFile") => {
                 let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Graphy & Prism projects", &["graphy", "pzfx"])
+                    .add_filter(
+                        "Graphy and Prism files",
+                        &["graphy", "prism", "prismt", "pzfx", "pzf", "pzt", "xml"],
+                    )
                     .add_filter("Graphy project", &["graphy"])
-                    .add_filter("GraphPad Prism XML", &["pzfx"])
+                    .add_filter("GraphPad Prism", &["prism", "prismt", "pzfx", "pzf", "pzt", "xml"])
+                    .add_filter("All files", &["*"])
                     .pick_file()
                 else {
                     return Ok(Value::Null);
@@ -138,8 +144,15 @@ async fn request(
                     .map(str::to_owned);
                 let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
                 let as_template = input["asTemplate"].as_bool().unwrap_or(false);
-                let text = archive::open(bytes)?;
-                session.dispatch(json!({"op":"open","text":text,"title":stem,"asTemplate":as_template}))
+                if archive::is_graphy(&bytes) {
+                    let text = archive::open(bytes)?;
+                    session.dispatch(json!({"op":"open","text":text,"title":stem,"asTemplate":as_template}))
+                } else {
+                    // The engine recognises every other file by its content, not its name.
+                    use base64::Engine as _;
+                    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    session.dispatch(json!({"op":"open","data":data,"title":stem,"asTemplate":as_template}))
+                }
             }
             _ => session.dispatch(input),
         };
@@ -308,6 +321,7 @@ fn main() {
         cancels: Arc::new(Mutex::new(BTreeMap::new())),
         wake_tx: Mutex::new(wake_tx),
         coordinator: Mutex::new(None),
+        picked: Mutex::new(None),
     });
     let host_setup = host.clone();
     let host_exit = host.clone();

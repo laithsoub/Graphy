@@ -49,9 +49,9 @@ import {
   type Session,
   type ValueModeOption,
 } from "./model";
-import { native, rpc, download, recovery, subscribeSession } from "./bridge";
+import { native, rpc, base64, download, recovery, subscribeSession } from "./bridge";
 import { SheetList, SheetEditor, CopyDialog } from "./Sheets";
-import { FileTools } from "./Publish";
+import { ExportTable, ImportData } from "./Publish";
 import { Grid } from "./Grid";
 import { VariableEditor, initialVariables } from "./VariableEditor";
 import { FormulaEditor } from "./FormulaEditor";
@@ -167,7 +167,7 @@ function App() {
   const [session, setSession] = useState<Session>();
   const [active, setActive] = useState("");
   const [modal, setModal] = useState<Modal>();
-  const [tools, setTools] = useState<"pipeline" | "files">();
+  const [tools, setTools] = useState<"pipeline" | "import" | "export">();
   const [showSettings, setShowSettings] = useState(false);
   const [dataTools, setDataTools] = useState<{
     source?: DataNode;
@@ -319,7 +319,7 @@ function App() {
     };
   }, [doc?.revision]);
 
-  function change(input: Record<string, unknown>) {
+  function change(input: Record<string, unknown>, fail = notify) {
     const run = async () => {
       try {
         const result = await rpc<Session | null>(input);
@@ -385,6 +385,8 @@ function App() {
           setActive(datas[0]?.id ?? graphs[0]?.id ?? results[0]?.id ?? "");
           setEpoch((v) => v + 1);
           if (input.asTemplate) notify("Opened project as blank template.");
+          else if (nodes.some((n) => n.payload.kind === "info" && n.title === "Import notes"))
+            notify("Prism file opened. See Import notes for what changed.");
         } else {
           setActive((old) =>
             nodes.some((n) => n.id === old && n.payload.kind !== "analysis")
@@ -394,7 +396,7 @@ function App() {
         }
         return true;
       } catch (e) {
-        notify(String(e));
+        fail(String(e));
         return false;
       }
     };
@@ -606,7 +608,8 @@ function App() {
             : undefined
         }
         save={save}
-        files={() => setTools("files")}
+        importData={() => setTools("import")}
+        exportData={() => setTools("export")}
         undo={session.canUndo ? () => void change({ op: "undo" }) : undefined}
         redo={session.canRedo ? () => void change({ op: "redo" }) : undefined}
         table={() => dialog("create", "Table " + (dataNodes.length + 1))}
@@ -983,17 +986,19 @@ function App() {
             hidden
             ref={file}
             type="file"
-            accept=".graphy,.pzfx,application/json,application/xml,text/xml"
+            accept=".graphy,.prism,.prismt,.pzfx,.pzf,.pzt,.xml"
             onChange={async (e) => {
               const f = e.currentTarget.files?.[0];
               const asTemplate = asTemplateRef.current;
               asTemplateRef.current = false;
               e.currentTarget.value = "";
               if (f) {
-                const stem = f.name.replace(/\.(graphy|pzfx|json)$/i, "");
+                const stem = f.name.replace(/\.[^.]+$/, "");
+                const data = await base64(f).catch(() => "");
+                if (!data) return notify("This file is empty or cannot be read.");
                 await change({
                   op: "open",
-                  text: await f.text(),
+                  data,
                   title: stem,
                   asTemplate,
                 });
@@ -1197,11 +1202,13 @@ function App() {
           notify={notify}
         />
       )}
-      {tools === "files" && (
-        <FileTools
-          change={change}
-          id={activeDataNode?.id}
-          kind={shape?.kind}
+      {tools === "import" && (
+        <ImportData change={change} close={() => setTools(undefined)} />
+      )}
+      {tools === "export" && activeDataNode && (
+        <ExportTable
+          id={activeDataNode.id}
+          title={activeDataNode.title}
           close={() => setTools(undefined)}
           notify={notify}
         />

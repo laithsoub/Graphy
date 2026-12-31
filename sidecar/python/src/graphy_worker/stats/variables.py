@@ -26,7 +26,7 @@ class Cases:
     counts: dict
 
 
-def _cases(inputs, options, ctx, regression=False):
+def _cases(inputs, options, ctx, regression=False, pairwise=False):
     desc, t = sample(inputs, "variables.v1")
     variables = desc["variables"]
     indices = {v["id"]: i for i, v in enumerate(variables)}
@@ -75,7 +75,18 @@ def _cases(inputs, options, ctx, regression=False):
         else:
             x = col.to_numpy()
             missing |= col.is_null().to_numpy() | (x == "")
+        if pairwise:
+            x = np.where(t[f"excluded{i}"].to_numpy(), np.nan, x)
         raw.append(x)
+    if pairwise:
+        # Each pair of variables uses every row where both are present.
+        for v, x in zip(info, raw):
+            seen = x[~np.isnan(x)]
+            if len(seen) < 3 or np.all(seen == seen[0]):
+                raise InvalidInputError(f"{v['title']} needs at least three values that are not all equal.")
+        used = int((np.sum([~np.isnan(x) for x in raw], axis=0) >= 2).sum())
+        counts = dict(n=used, excluded=int(excluded.sum()), missing=int((missing & ~excluded).sum()))
+        return Cases(info, raw, [], [], counts)
     keep = ~(excluded | missing)
     n = int(keep.sum())
     counts = dict(
@@ -101,52 +112,6 @@ def _cases(inputs, options, ctx, regression=False):
     )
     ctx.report_progress(0.2)
     return Cases(info, values, ids, labels, counts)
-
-
-def correlation(inputs, options, ctx):
-    cases = _cases(inputs, options, ctx)
-    method = options.get("method", "pearson")
-    if method not in ("pearson", "spearman"):
-        raise InvalidInputError("Select Pearson or Spearman correlation.")
-    n = cases.counts["n"]
-    m = len(cases.info)
-    names = [v["title"] for v in cases.info]
-    columns = [("name", "Variable", "string")] + [
-        (f"v{i}", name, "float64") for i, name in enumerate(names)
-    ]
-    coefficient = np.eye(m)
-    probabilities = np.full((m, m), np.nan)
-    if method == "spearman":
-        ctx.warn(
-            "asymptotic",
-            "Spearman P values use the large-sample approximation. Interpret small samples with care.",
-        )
-    for i, x in enumerate(cases.values):
-        ctx.check_cancelled()
-        for j in range(i):
-            y = cases.values[j]
-            result = (stats.pearsonr if method == "pearson" else stats.spearmanr)(x, y)
-            if not np.isfinite(result.statistic):
-                raise InvalidInputError(
-                    "Correlation could not be estimated. Check variable scales."
-                )
-            coefficient[i, j] = coefficient[j, i] = result.statistic
-            probabilities[i, j] = probabilities[j, i] = result.pvalue
-        if i % 4 == 0:
-            ctx.report_progress(0.2 + 0.75 * (i + 1) / m)
-    tabs = []
-    for key, title, matrix in [
-        ("matrix", f"{method.title()} correlation · N = {n}", coefficient),
-        ("pValues", f"Two-sided P values · unadjusted · N = {n}", probabilities),
-    ]:
-        rows = [[name, *matrix[i]] for i, name in enumerate(names)]
-        scalars = dict(cases.counts)
-        scalars["pairs"] = {
-            v["id"]: {cases.info[j]["id"]: float(matrix[i, j]) for j in range(i)}
-            for i, v in enumerate(cases.info)
-        }
-        tabs.append(detail_tab(ctx, key, title, columns, rows, scalars))
-    return tabs
 
 
 def pca(inputs, options, ctx):

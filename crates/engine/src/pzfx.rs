@@ -1,11 +1,8 @@
-//! Pure-Rust, zero-dependency importer for GraphPad Prism XML (`.pzfx`) project files.
-//! Supports OneWay (Column), XY (numeric/date/elapsed + replicates), and TwoWay (Grouped +
-//! row titles + replicates) tables, preserving `<d Excluded="1">` and `*` exclusion flags,
-//! `<TableSequence>` ordering, and formatted `<Title>` text (e.g. `<TextAlign>` / `<Font>`).
-use crate::Snapshot;
-use document::*;
+//! Reads GraphPad Prism XML projects (`.pzfx`, and `.xml` data exports): every table type,
+//! subcolumn format and X format in the published schema, plus Info sheets.
+use crate::interchange::{Data, InfoSheet, Kind, Layout, Raw, Sheet, XFormat};
+use document::{Fallible, VariableRole};
 use std::collections::{BTreeMap, BTreeSet};
-use store::{Cell, Patch, RowIndex, Store, Value};
 
 #[derive(Debug, Default)]
 struct XmlElem {
@@ -230,8 +227,8 @@ impl<'a> Parser<'a> {
             attrs.insert(attr_key, val);
         }
 
-        // Skip huge binary base64 <Template> blobs directly without allocating text
-        if name == "Template" || name == "HugeTable" {
+        // The Template blob holds graphs in a private format. Skip it without allocating text.
+        if name == "Template" {
             let close_pat = format!("</{raw_name}>");
             if let Some(end) = self.rest().find(&close_pat) {
                 self.pos += end + close_pat.len();
@@ -294,597 +291,303 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn sanitize_title(raw: &str, fallback: String) -> String {
-    let clean: String = raw
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let trimmed = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-    if trimmed.is_empty() {
-        fallback
-    } else if trimmed.len() > 256 {
-        trimmed.chars().take(256).collect()
-    } else {
-        trimmed
-    }
+fn is_table(name: &str) -> bool {
+    // Prism uses HugeTable and Table1024 when a table is too wide for older versions.
+    matches!(name, "Table" | "HugeTable" | "Table1024")
 }
 
-fn col_letters(mut idx: usize) -> String {
-    let mut s = String::new();
-    loop {
-        s.push((b'A' + (idx % 26) as u8) as char);
-        if idx < 26 {
-            break;
-        }
-        idx = idx / 26 - 1;
-    }
-    s.chars().rev().collect()
-}
-
-fn parse_d_cell(elem: &XmlElem, asterisk_excl: bool) -> (String, bool) {
-    let mut excluded = elem.attr("Excluded") == Some("1")
-        || elem
-            .attr("Excluded")
-            .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-    let raw = elem.text_content();
-    let mut txt = raw.trim().to_owned();
-    if asterisk_excl && txt.ends_with('*') {
-        txt.pop();
-        txt = txt.trim().to_owned();
+fn cell(elem: &XmlElem, asterisk: bool) -> Raw {
+    let mut excluded = elem
+        .attr("Excluded")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let mut text = elem.text_content().trim().to_owned();
+    if asterisk && text.ends_with('*') {
+        text.pop();
+        text.truncate(text.trim_end().len());
         excluded = true;
     }
-    (txt, excluded)
+    (text, excluded)
 }
 
-fn parse_numeric_cell(elem: &XmlElem, asterisk_excl: bool) -> Option<Cell> {
-    let (txt, excluded) = parse_d_cell(elem, asterisk_excl);
-    if txt.is_empty() {
-        return None;
-    }
-    let val = txt.parse::<f64>().ok().filter(|v| v.is_finite())?;
-    Some(Cell {
-        value: Some(Value::Number(val)),
-        excluded,
-    })
-}
-
-fn parse_label_cell(elem: &XmlElem) -> Option<Cell> {
-    let raw = elem.text_content();
-    let clean: String = raw
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let txt = clean.trim();
-    if txt.is_empty() {
-        return None;
-    }
-    let truncated: String = txt.chars().take(4096).collect();
-    Some(Cell {
-        value: Some(Value::Text(truncated)),
-        excluded: false,
-    })
-}
-
-fn extract_subcolumns<'a>(col_elem: &'a XmlElem) -> Vec<Vec<&'a XmlElem>> {
-    let subs: Vec<Vec<&XmlElem>> = col_elem
+fn data(elem: &XmlElem, asterisk: bool) -> Data {
+    let mut subs: Vec<Vec<Raw>> = elem
         .child_elems("Subcolumn")
-        .map(|sc| sc.child_elems("d").collect())
+        .map(|s| s.child_elems("d").map(|d| cell(d, asterisk)).collect())
         .collect();
     if subs.is_empty() {
-        let direct: Vec<&XmlElem> = col_elem.child_elems("d").collect();
+        let direct: Vec<Raw> = elem.child_elems("d").map(|d| cell(d, asterisk)).collect();
         if !direct.is_empty() {
-            return vec![direct];
+            subs.push(direct);
         }
     }
-    subs
+    Data {
+        title: elem
+            .first_child("Title")
+            .map(XmlElem::text_content)
+            .unwrap_or_default(),
+        subs,
+        role: match elem.attr("MVType") {
+            Some(t) if t.to_ascii_lowercase().ends_with("categorical") => Some(VariableRole::Categorical),
+            _ => None,
+        },
+        uid: String::new(),
+    }
 }
 
-pub fn looks_like_pzfx(text: &str) -> bool {
+fn info_sheet(elem: &XmlElem) -> InfoSheet {
+    let text = |e: &XmlElem, name: &str| {
+        e.first_child(name)
+            .map(XmlElem::text_content)
+            .unwrap_or_default()
+    };
+    InfoSheet {
+        title: text(elem, "Title"),
+        constants: elem
+            .child_elems("Constant")
+            .map(|c| (text(c, "Name"), text(c, "Value")))
+            .collect(),
+        notes: text(elem, "Notes"),
+    }
+}
+
+fn sheet(elem: &XmlElem, index: usize) -> Sheet {
+    let asterisk = elem.attr("EVFormat") == Some("AsteriskAfterNumber");
+    let table_type = elem.attr("TableType").unwrap_or("");
+    let is = |name: &str| table_type.eq_ignore_ascii_case(name);
+    let extended = elem.attr("ExtTableType").unwrap_or(table_type);
+    let ys: Vec<Data> = elem.child_elems("YColumn").map(|y| data(y, asterisk)).collect();
+    let layout = match elem.attr("YFormat").unwrap_or("").to_ascii_lowercase().as_str() {
+        "sd" => Layout::Sd,
+        "se" => Layout::Se,
+        "cv" => Layout::Cv,
+        "sdn" => Layout::SdN,
+        "sen" => Layout::SeN,
+        "cvn" => Layout::CvN,
+        "low-high" => Layout::Errors,
+        "upper-lower-limits" => Layout::Limits,
+        _ => Layout::Values,
+    };
+    let x_name = elem.attr("XFormat").unwrap_or("none").to_ascii_lowercase();
+    let attr = |k: &str, default: f64| {
+        elem.attr(k)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .unwrap_or(default)
+    };
+    // XColumn always holds numbers. XAdvancedColumn holds dates and times as typed.
+    let plain = elem.first_child("XColumn").map(|x| data(x, asterisk));
+    let typed = elem.first_child("XAdvancedColumn").map(|x| data(x, asterisk));
+    let x = match x_name.as_str() {
+        "none" | "text" => None,
+        "series" => Some((
+            plain.or(typed).unwrap_or_default(),
+            XFormat::Series {
+                start: attr("StartAt", 0.0),
+                step: attr("Interval", 1.0),
+            },
+        )),
+        "date" => typed.or(plain).map(|x| (x, XFormat::Date)),
+        // The plain column already holds the elapsed value in the table's own unit.
+        "time" | "elapsed" => plain.or(typed).map(|x| (x, XFormat::Elapsed)),
+        "startenddate" => typed.or(plain).map(|x| {
+            let format = if x.subs.len() > 1 {
+                XFormat::StartEnd
+            } else {
+                XFormat::Elapsed
+            };
+            (x, format)
+        }),
+        _ => plain.or(typed).map(|x| (x, XFormat::Number)),
+    };
+    let rows = elem.first_child("RowTitlesColumn").map(|r| data(r, false));
+    let wide = ys.iter().any(|y| y.subs.len() > 1);
+    let kind = if extended.eq_ignore_ascii_case("MultipleVariables") {
+        Kind::Variables
+    } else if extended.eq_ignore_ascii_case("Nested") {
+        Kind::Nested
+    } else if is("Survival") {
+        Kind::Survival
+    } else if is("Contingency") {
+        Kind::Contingency
+    } else if is("PartsOfWhole") {
+        Kind::Parts
+    } else if is("XY") || (x.is_some() && !is("OneWay") && !is("TwoWay")) {
+        Kind::Xy
+    } else if is("TwoWay") || (table_type.is_empty() && (rows.is_some() || wide)) {
+        Kind::Grouped
+    } else {
+        Kind::Column
+    };
+    Sheet {
+        title: elem
+            .first_child("Title")
+            .map(XmlElem::text_content)
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| format!("Data {}", index + 1)),
+        kind,
+        layout,
+        x,
+        rows,
+        ys,
+        sub_titles: elem
+            .first_child("SubColumnTitles")
+            .map(|t| data(t, false))
+            .into_iter()
+            .flat_map(|d| d.subs)
+            .enumerate()
+            .filter_map(|(i, cells)| {
+                let names: Vec<String> = cells
+                    .into_iter()
+                    .map(|c| c.0)
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                (!names.is_empty()).then(|| format!("{}: {}", i + 1, names.join(", ")))
+            })
+            .take(512)
+            .collect(),
+    }
+}
+
+/// Orders elements by a `*Sequence` list, then appends any it leaves out.
+fn in_sequence<'a>(
+    root: &'a XmlElem,
+    sequence: &str,
+    wanted: impl Fn(&str) -> bool,
+) -> Vec<&'a XmlElem> {
+    let all: Vec<&XmlElem> = root
+        .children
+        .iter()
+        .filter_map(|n| match n {
+            XmlNode::Elem(e) if wanted(&e.name) => Some(e),
+            _ => None,
+        })
+        .collect();
+    let mut used = BTreeSet::new();
+    let mut ordered = Vec::new();
+    for id in root
+        .child_elems(sequence)
+        .flat_map(|s| s.child_elems("Ref"))
+        .filter_map(|r| r.attr("ID"))
+    {
+        if let Some(i) = all.iter().position(|e| e.attr("ID") == Some(id)) {
+            if used.insert(i) {
+                ordered.push(all[i]);
+            }
+        }
+    }
+    ordered.extend(
+        all.iter()
+            .enumerate()
+            .filter(|(i, _)| !used.contains(i))
+            .map(|(_, e)| *e),
+    );
+    ordered
+}
+
+pub(crate) fn looks_like_pzfx(text: &str) -> bool {
     let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
     trimmed.starts_with('<') && trimmed.contains("GraphPadPrismFile")
 }
 
-pub fn import_pzfx(text: &str, project_title: Option<&str>) -> Fallible<Snapshot> {
-    let mut parser = Parser::new(text);
-    let root = parser.parse_element(0)?;
-    if root.name != "GraphPadPrismFile" {
-        return Err("File is not a valid GraphPad Prism (.pzfx) XML project.".into());
-    }
-
-    // Collect tables by their Prism ID
-    let mut tables_by_id: BTreeMap<String, &XmlElem> = BTreeMap::new();
-    let mut doc_order: Vec<String> = Vec::new();
-    for (idx, tbl) in root.child_elems("Table").enumerate() {
-        let id = tbl
-            .attr("ID")
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("Table{idx}"));
-        if !tables_by_id.contains_key(&id) {
-            doc_order.push(id.clone());
-            tables_by_id.insert(id, tbl);
-        }
-    }
-
-    // Follow <TableSequence> ordering when present, then append any remaining tables
-    let mut ordered_ids: Vec<String> = Vec::new();
-    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
-    if let Some(seq) = root.first_child("TableSequence") {
-        for r in seq.child_elems("Ref") {
-            if let Some(id) = r.attr("ID") {
-                if tables_by_id.contains_key(id) && seen_ids.insert(id.to_owned()) {
-                    ordered_ids.push(id.to_owned());
+/// How the cells of a file or table write fractions.
+#[derive(Default)]
+struct Decimals {
+    dots: usize,
+    /// Can only be a decimal comma: `0,5`, `12,34`, `9,47e-15`.
+    commas: usize,
+}
+impl Decimals {
+    fn count<'a>(&mut self, cells: impl Iterator<Item = &'a Raw>) {
+        for (text, _) in cells {
+            if text.contains('.') && text.parse::<f64>().is_ok() {
+                self.dots += 1;
+            } else if let Some((whole, fraction)) = text.split_once(',') {
+                // `1,234` alone could be a thousand, so it never decides.
+                let grouped = fraction.len() == 3
+                    && !matches!(whole.trim_start_matches('-'), "" | "0")
+                    && whole.trim_start_matches('-').len() <= 3;
+                if !grouped && comma_number(text).is_some() {
+                    self.commas += 1;
                 }
             }
         }
     }
-    for id in doc_order {
-        if seen_ids.insert(id.clone()) {
-            ordered_ids.push(id);
+    fn is_comma(&self) -> bool {
+        self.commas > 0 && self.dots == 0
+    }
+}
+
+fn comma_number(text: &str) -> Option<String> {
+    if text.matches(',').count() != 1 || text.contains('.') {
+        return None;
+    }
+    let fixed = text.replace(',', ".");
+    fixed.parse::<f64>().is_ok().then_some(fixed)
+}
+
+fn numeric_columns(sheet: &mut Sheet) -> impl Iterator<Item = &mut Data> {
+    sheet.x.iter_mut().map(|x| &mut x.0).chain(sheet.ys.iter_mut())
+}
+
+/// Prism writes numbers the way the author's computer does, so `1,5` is common in files
+/// from most of Europe. Decide per file, or per data set when a file mixes styles.
+fn normalize_decimals(sheets: &mut [Sheet]) {
+    let mut file = Decimals::default();
+    for data in sheets.iter_mut().flat_map(numeric_columns) {
+        file.count(data.subs.iter().flatten());
+    }
+    for data in sheets.iter_mut().flat_map(numeric_columns) {
+        let mut own = Decimals::default();
+        own.count(data.subs.iter().flatten());
+        if file.is_comma() || own.is_comma() {
+            for cell in data.subs.iter_mut().flatten() {
+                if let Some(fixed) = comma_number(&cell.0) {
+                    cell.0 = fixed;
+                }
+            }
         }
     }
+}
 
-    if ordered_ids.is_empty() {
-        return Err("No data tables were found in this .pzfx file.".into());
-    }
-
-    let proj_title = sanitize_title(
-        project_title.unwrap_or(""),
-        "Imported Prism project".into(),
-    );
-
-    let mut nodes: Vec<DagNode> = Vec::new();
-    let mut stores: BTreeMap<String, Store> = BTreeMap::new();
-    let mut row_indices: BTreeMap<String, RowIndex> = BTreeMap::new();
-
-    for (t_idx, prism_id) in ordered_ids.iter().enumerate() {
-        let tbl = tables_by_id[prism_id];
-        let table_type = tbl.attr("TableType").unwrap_or("OneWay");
-        let x_format = tbl.attr("XFormat").unwrap_or("none");
-        let asterisk_excl = tbl.attr("EVFormat") == Some("AsteriskAfterNumber");
-        let raw_title = tbl
-            .first_child("Title")
-            .map(XmlElem::text_content)
-            .unwrap_or_default();
-        let table_title = sanitize_title(&raw_title, format!("Table {}", t_idx + 1));
-
-        let x_col = tbl.first_child("XColumn");
-        let row_titles_col = tbl.first_child("RowTitlesColumn");
-        let y_cols: Vec<&XmlElem> = tbl.child_elems("YColumn").collect();
-        if y_cols.is_empty() {
-            continue;
-        }
-
-        let node_id = format!("t{}", nodes.len() + 1);
-        let mut patch = Patch::default();
-        let mut max_row: usize = 0;
-
-        let is_survival = table_type.eq_ignore_ascii_case("Survival");
-        let is_contingency = table_type.eq_ignore_ascii_case("Contingency");
-        let is_parts = table_type.eq_ignore_ascii_case("PartsOfWhole");
-        let is_nested = table_type.eq_ignore_ascii_case("Nested");
-        let is_xy = !is_survival
-            && (table_type.eq_ignore_ascii_case("XY")
-                || (x_col.is_some() && !x_format.eq_ignore_ascii_case("none")));
-        let has_multi_subcols = y_cols
-            .iter()
-            .any(|yc| extract_subcolumns(yc).len() > 1);
-        let is_grouped = !is_xy
-            && !is_survival
-            && !is_contingency
-            && !is_parts
-            && !is_nested
-            && (table_type.eq_ignore_ascii_case("TwoWay")
-                || row_titles_col.is_some()
-                || has_multi_subcols);
-
-        let schema = if is_survival {
-            let x_title = x_col
-                .and_then(|xc| xc.first_child("Title"))
-                .map(XmlElem::text_content)
-                .unwrap_or_default();
-            if let Some(xc) = x_col {
-                if let Some(first_sc) = extract_subcolumns(xc).first() {
-                    for (r, d_el) in first_sc.iter().enumerate() {
-                        if r >= MAX_ROWS {
-                            break;
-                        }
-                        if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
-                            if let Some(Value::Number(v)) = cell.value {
-                                if v >= 0.0 {
-                                    patch.put(r, 0, Field::Nonnegative, cell);
-                                    max_row = max_row.max(r + 1);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            let mut series = Vec::new();
-            for (yi, yc) in y_cols.iter().take(MAX_GROUPS).enumerate() {
-                let stitle = sanitize_title(
-                    &yc.first_child("Title")
-                        .map(XmlElem::text_content)
-                        .unwrap_or_default(),
-                    format!("Group {}", col_letters(yi)),
-                );
-                if let Some(first_sc) = extract_subcolumns(yc).first() {
-                    for (r, d_el) in first_sc.iter().enumerate() {
-                        if r >= MAX_ROWS {
-                            break;
-                        }
-                        if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
-                            if let Some(Value::Number(v)) = cell.value {
-                                if v == 0.0 || v == 1.0 {
-                                    patch.put(r, 1 + yi, Field::Status, cell);
-                                    max_row = max_row.max(r + 1);
-                                }
-                            }
-                        }
-                    }
-                }
-                series.push(Series {
-                    id: format!("c{yi}"),
-                    title: stitle,
-                    values: ValueLayout::Single,
-                });
-            }
-            TableSchema::Survival {
-                x: XColumn {
-                    id: "x".into(),
-                    title: sanitize_title(&x_title, "Elapsed time".into()),
-                    scale: XScale::Elapsed,
-                },
-                y: series,
-            }
-        } else if is_contingency && y_cols.len() >= 2 {
-            let rf_title = row_titles_col
-                .and_then(|rc| rc.first_child("Title"))
-                .map(XmlElem::text_content)
-                .unwrap_or_default();
-            if let Some(rc) = row_titles_col {
-                if let Some(first_sc) = extract_subcolumns(rc).first() {
-                    for (r, d_el) in first_sc.iter().enumerate() {
-                        if r >= MAX_ROWS {
-                            break;
-                        }
-                        if let Some(cell) = parse_label_cell(d_el) {
-                            patch.put(r, 0, Field::Label, cell);
-                            max_row = max_row.max(r + 1);
-                        }
-                    }
-                }
-            }
-            let mut groups = Vec::new();
-            for (yi, yc) in y_cols.iter().take(MAX_GROUPS).enumerate() {
-                let gtitle = sanitize_title(
-                    &yc.first_child("Title")
-                        .map(XmlElem::text_content)
-                        .unwrap_or_default(),
-                    format!("Outcome {}", col_letters(yi)),
-                );
-                if let Some(first_sc) = extract_subcolumns(yc).first() {
-                    for (r, d_el) in first_sc.iter().enumerate() {
-                        if r >= MAX_ROWS {
-                            break;
-                        }
-                        if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
-                            if let Some(Value::Number(v)) = cell.value {
-                                if (0.0..=2147483647.0).contains(&v) && v.fract() == 0.0 {
-                                    patch.put(r, 1 + yi, Field::Count, cell);
-                                    max_row = max_row.max(r + 1);
-                                }
-                            }
-                        }
-                    }
-                }
-                groups.push(Series {
-                    id: format!("c{yi}"),
-                    title: gtitle,
-                    values: ValueLayout::Single,
-                });
-            }
-            TableSchema::Contingency {
-                row_factor: NamedColumn {
-                    id: "row".into(),
-                    title: sanitize_title(&rf_title, "Row".into()),
-                },
-                groups,
-            }
-        } else if is_parts {
-            let rf_title = row_titles_col
-                .and_then(|rc| rc.first_child("Title"))
-                .map(XmlElem::text_content)
-                .unwrap_or_default();
-            if let Some(rc) = row_titles_col {
-                if let Some(first_sc) = extract_subcolumns(rc).first() {
-                    for (r, d_el) in first_sc.iter().enumerate() {
-                        if r >= MAX_ROWS {
-                            break;
-                        }
-                        if let Some(cell) = parse_label_cell(d_el) {
-                            patch.put(r, 0, Field::Label, cell);
-                            max_row = max_row.max(r + 1);
-                        }
-                    }
-                }
-            }
-            let yc = y_cols[0];
-            let gtitle = sanitize_title(
-                &yc.first_child("Title")
-                    .map(XmlElem::text_content)
-                    .unwrap_or_default(),
-                "Value".into(),
-            );
-            if let Some(first_sc) = extract_subcolumns(yc).first() {
-                for (r, d_el) in first_sc.iter().enumerate() {
-                    if r >= MAX_ROWS {
-                        break;
-                    }
-                    if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
-                        if let Some(Value::Number(v)) = cell.value {
-                            if v >= 0.0 {
-                                patch.put(r, 1, Field::Nonnegative, cell);
-                                max_row = max_row.max(r + 1);
-                            }
-                        }
-                    }
-                }
-            }
-            TableSchema::PartsOfWhole {
-                row_factor: NamedColumn {
-                    id: "row".into(),
-                    title: sanitize_title(&rf_title, "Category".into()),
-                },
-                groups: vec![Series {
-                    id: "c0".into(),
-                    title: gtitle,
-                    values: ValueLayout::Single,
-                }],
-            }
-        } else if is_nested {
-            let mut groups = Vec::new();
-            let mut phys_c = 0usize;
-            for (yi, yc) in y_cols.iter().take(MAX_GROUPS).enumerate() {
-                let gtitle = sanitize_title(
-                    &yc.first_child("Title")
-                        .map(XmlElem::text_content)
-                        .unwrap_or_default(),
-                    format!("Group {}", col_letters(yi)),
-                );
-                let subs = extract_subcolumns(yc);
-                let rep_count = subs.len().clamp(1, 512);
-                for (si, sc) in subs.iter().take(rep_count).enumerate() {
-                    for (r, d_el) in sc.iter().enumerate() {
-                        if r >= MAX_ROWS {
-                            break;
-                        }
-                        if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
-                            patch.put(r, phys_c + si, Field::Number, cell);
-                            max_row = max_row.max(r + 1);
-                        }
-                    }
-                }
-                phys_c += rep_count;
-                groups.push(Series {
-                    id: format!("c{yi}"),
-                    title: gtitle,
-                    values: if rep_count == 1 {
-                        ValueLayout::Single
-                    } else {
-                        ValueLayout::Replicates { count: rep_count }
-                    },
-                });
-            }
-            TableSchema::Nested { groups }
-        } else if is_xy {
-            let x_title = x_col
-                .and_then(|xc| xc.first_child("Title"))
-                .map(XmlElem::text_content)
-                .unwrap_or_default();
-            let x_scale = if x_format.eq_ignore_ascii_case("date") {
-                XScale::Date
-            } else if x_format.eq_ignore_ascii_case("elapsed") {
-                XScale::Elapsed
-            } else {
-                XScale::Number
-            };
-            let x_field = if x_scale == XScale::Date {
-                Field::Date
-            } else {
-                Field::Number
-            };
-            if let Some(xc) = x_col {
-                if let Some(first_sc) = extract_subcolumns(xc).first() {
-                    for (r, d_el) in first_sc.iter().enumerate() {
-                        if r >= MAX_ROWS {
-                            break;
-                        }
-                        if x_field == Field::Date {
-                            let (txt, excl) = parse_d_cell(d_el, asterisk_excl);
-                            if let Ok(Some(val)) = crate::read_value(&txt, Field::Date) {
-                                patch.put(r, 0, Field::Date, Cell { value: Some(val), excluded: excl });
-                                max_row = max_row.max(r + 1);
-                            }
-                        } else if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
-                            patch.put(r, 0, Field::Number, cell);
-                            max_row = max_row.max(r + 1);
-                        }
-                    }
-                }
-            }
-
-            let mut series = Vec::new();
-            let mut phys_c = 1usize;
-            for (yi, yc) in y_cols.iter().take(MAX_GROUPS).enumerate() {
-                let stitle = sanitize_title(
-                    &yc.first_child("Title")
-                        .map(XmlElem::text_content)
-                        .unwrap_or_default(),
-                    format!("Group {}", col_letters(yi)),
-                );
-                let subs = extract_subcolumns(yc);
-                let rep_count = subs.len().clamp(1, 512);
-                for (si, sc) in subs.iter().take(rep_count).enumerate() {
-                    for (r, d_el) in sc.iter().enumerate() {
-                        if r >= MAX_ROWS {
-                            break;
-                        }
-                        if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
-                            patch.put(r, phys_c + si, Field::Number, cell);
-                            max_row = max_row.max(r + 1);
-                        }
-                    }
-                }
-                phys_c += rep_count;
-                series.push(Series {
-                    id: format!("c{yi}"),
-                    title: stitle,
-                    values: if rep_count == 1 {
-                        ValueLayout::Single
-                    } else {
-                        ValueLayout::Replicates { count: rep_count }
-                    },
-                });
-            }
-
-            TableSchema::Xy {
-                x: XColumn {
-                    id: "x".into(),
-                    title: sanitize_title(&x_title, "X".into()),
-                    scale: x_scale,
-                },
-                y: series,
-            }
-        } else if is_grouped {
-            let rf_title = row_titles_col
-                .and_then(|rc| rc.first_child("Title"))
-                .map(XmlElem::text_content)
-                .unwrap_or_default();
-            if let Some(rc) = row_titles_col {
-                if let Some(first_sc) = extract_subcolumns(rc).first() {
-                    for (r, d_el) in first_sc.iter().enumerate() {
-                        if r >= MAX_ROWS {
-                            break;
-                        }
-                        if let Some(cell) = parse_label_cell(d_el) {
-                            patch.put(r, 0, Field::Label, cell);
-                            max_row = max_row.max(r + 1);
-                        }
-                    }
-                }
-            }
-
-            let mut groups = Vec::new();
-            let mut phys_c = 1usize;
-            for (yi, yc) in y_cols.iter().take(MAX_GROUPS).enumerate() {
-                let gtitle = sanitize_title(
-                    &yc.first_child("Title")
-                        .map(XmlElem::text_content)
-                        .unwrap_or_default(),
-                    format!("Group {}", col_letters(yi)),
-                );
-                let subs = extract_subcolumns(yc);
-                let rep_count = subs.len().clamp(1, 512);
-                for (si, sc) in subs.iter().take(rep_count).enumerate() {
-                    for (r, d_el) in sc.iter().enumerate() {
-                        if r >= MAX_ROWS {
-                            break;
-                        }
-                        if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
-                            patch.put(r, phys_c + si, Field::Number, cell);
-                            max_row = max_row.max(r + 1);
-                        }
-                    }
-                }
-                phys_c += rep_count;
-                groups.push(Series {
-                    id: format!("c{yi}"),
-                    title: gtitle,
-                    values: if rep_count == 1 {
-                        ValueLayout::Single
-                    } else {
-                        ValueLayout::Replicates { count: rep_count }
-                    },
-                });
-            }
-
-            TableSchema::Grouped {
-                row_factor: NamedColumn {
-                    id: "row".into(),
-                    title: sanitize_title(&rf_title, "Row title".into()),
-                },
-                groups,
-            }
-        } else {
-            // OneWay -> Column table
-            let mut columns = Vec::new();
-            for (yi, yc) in y_cols.iter().take(MAX_GROUPS).enumerate() {
-                let ctitle = sanitize_title(
-                    &yc.first_child("Title")
-                        .map(XmlElem::text_content)
-                        .unwrap_or_default(),
-                    format!("Column {}", col_letters(yi)),
-                );
-                if let Some(first_sc) = extract_subcolumns(yc).first() {
-                    for (r, d_el) in first_sc.iter().enumerate() {
-                        if r >= MAX_ROWS {
-                            break;
-                        }
-                        if let Some(cell) = parse_numeric_cell(d_el, asterisk_excl) {
-                            patch.put(r, yi, Field::Number, cell);
-                            max_row = max_row.max(r + 1);
-                        }
-                    }
-                }
-                columns.push(NamedColumn {
-                    id: format!("c{yi}"),
-                    title: ctitle,
-                });
-            }
-            TableSchema::Column { columns }
-        };
-
-        schema.validate()?;
-        let row_count = max_row.max(32).min(MAX_ROWS);
-        let mut store = Store::default();
-        store.patch(patch);
-
-        nodes.push(DagNode {
-            id: node_id.clone(),
-            title: table_title,
-            inputs: vec![],
-            payload: Payload::Data {
-                table: DataTable {
-                    storage_id: node_id.clone(),
-                    row_count,
-                    schema,
-                    derivation: None,
-                },
-            },
-        });
-        stores.insert(node_id.clone(), store);
-        row_indices.insert(node_id, RowIndex::new(row_count));
-    }
-
-    if nodes.is_empty() {
-        return Err("No importable data tables were found in this .pzfx file.".into());
-    }
-
-    let doc = ProjectDocument {
-        format_version: 1,
-        project_id: "imported-pzfx".into(),
-        title: proj_title,
-        revision: "0".into(),
-        nodes,
-    };
-    Dag::compile(&doc.nodes)?;
-
-    Ok(Snapshot {
-        doc,
-        stores,
-        row_indices,
-        definitions: BTreeMap::new(),
-        graph_definitions: BTreeMap::new(),
-        caches: BTreeMap::new(),
+/// A column of words (grades, genotypes) is a variable, not a failed measurement.
+fn mostly_text(sheet: &Sheet) -> bool {
+    sheet.ys.iter().any(|y| {
+        let filled = || y.subs.iter().flatten().filter(|c| !c.0.is_empty());
+        let total = filled().count();
+        total > 0 && filled().filter(|c| c.0.parse::<f64>().is_err()).count() * 2 > total
     })
+}
+
+fn find_project(root: XmlElem) -> Option<XmlElem> {
+    if root.name == "GraphPadPrismFile" {
+        return Some(root);
+    }
+    // Data exported from Prism as XML sits inside a stylesheet.
+    root.children.into_iter().find_map(|n| match n {
+        XmlNode::Elem(e) if e.name == "GraphPadPrismFile" => Some(e),
+        _ => None,
+    })
+}
+
+pub(crate) fn read(text: &str) -> Fallible<(Vec<Sheet>, Vec<InfoSheet>)> {
+    let root = find_project(Parser::new(text).parse_element(0)?)
+        .ok_or("This file is not a GraphPad Prism XML project.")?;
+    let mut tables: Vec<Sheet> = in_sequence(&root, "TableSequence", is_table)
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| sheet(t, i))
+        .collect();
+    normalize_decimals(&mut tables);
+    for sheet in &mut tables {
+        if sheet.kind == Kind::Column
+            && sheet.ys.iter().all(|y| y.subs.len() < 2)
+            && mostly_text(sheet)
+        {
+            sheet.kind = Kind::Variables;
+        }
+    }
+    let infos = in_sequence(&root, "InfoSequence", |n| n == "Info")
+        .into_iter()
+        .map(info_sheet)
+        .collect();
+    Ok((tables, infos))
 }

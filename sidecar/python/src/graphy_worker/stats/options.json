@@ -1,0 +1,237 @@
+{
+  "variables.correlation": [
+    {"key": "columns", "type": "variables", "label": "Variables", "role": "continuous", "minCount": 2, "maxCount": 128},
+    {"key": "method", "type": "choice", "label": "Method", "default": "pearson", "choices": [{"value": "pearson", "label": "Pearson", "hint": "Straight-line relation"}, {"value": "spearman", "label": "Spearman", "hint": "Ranks, for curved or skewed data"}]},
+    {"key": "tail", "type": "choice", "label": "P value", "default": "twoSided", "choices": [{"value": "twoSided", "label": "Two-sided"}, {"value": "oneSided", "label": "One-sided"}], "advanced": true},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "excludeIncompleteRows", "type": "bool", "label": "Use only rows with every variable filled in", "default": false, "advanced": true}
+  ],
+  "variables.pca": [
+    {"key": "columns", "type": "variables", "label": "Variables", "role": "continuous", "minCount": 2, "maxCount": 128},
+    {"key": "standardize", "type": "bool", "label": "Give every variable equal weight", "default": true, "help": "Scales each variable to unit variance first. Turn off only if all share the same units."}
+  ],
+  "variables.linear": [
+    {"key": "response", "type": "variable", "label": "Outcome (Y)", "role": "continuous"},
+    {"key": "columns", "type": "variables", "label": "Predictors", "role": "predictor", "minCount": 1, "maxCount": 127},
+    {"key": "references", "type": "references", "label": "Reference level for each category", "optional": true, "advanced": true}
+  ],
+  "variables.logistic": [
+    {"key": "response", "type": "variable", "label": "Outcome (1 = yes, 0 = no)", "role": "continuous"},
+    {"key": "columns", "type": "variables", "label": "Predictors", "role": "predictor", "minCount": 1, "maxCount": 127},
+    {"key": "cutoff", "type": "number", "label": "Predict “yes” above this probability", "default": 0.5, "min": 0.01, "max": 0.99, "advanced": true},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "references", "type": "references", "label": "Reference level for each category", "optional": true, "advanced": true}
+  ],
+  "variables.poisson": [
+    {"key": "response", "type": "variable", "label": "Outcome (a count)", "role": "continuous"},
+    {"key": "columns", "type": "variables", "label": "Predictors", "role": "predictor", "minCount": 1, "maxCount": 127},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "references", "type": "references", "label": "Reference level for each category", "optional": true, "advanced": true}
+  ],
+  "variables.cox": [
+    {"key": "time", "type": "variable", "label": "Time", "role": "continuous"},
+    {"key": "event", "type": "variable", "label": "Event (1 = happened, 0 = censored)", "role": "continuous"},
+    {"key": "columns", "type": "variables", "label": "Predictors", "role": "predictor", "minCount": 1, "maxCount": 126},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "references", "type": "references", "label": "Reference level for each category", "optional": true, "advanced": true}
+  ],
+  "variables.parallel": [
+    {"key": "columns", "type": "variables", "label": "Variables", "role": "continuous", "minCount": 2, "maxCount": 128},
+    {"key": "standardize", "type": "bool", "label": "Give every variable equal weight", "default": true, "help": "Scales each variable to unit variance first. Turn off only if all share the same units."},
+    {"key": "iterations", "type": "integer", "label": "Permutations", "default": 1000, "legacy": 100, "min": 20, "max": 1000, "advanced": true},
+    {"key": "seed", "type": "integer", "label": "Random seed", "default": 42, "min": 0, "max": 2147483647, "advanced": true, "help": "The same seed gives the same result."}
+  ],
+  "variables.hierarchical": [
+    {"key": "columns", "type": "variables", "label": "Variables", "role": "continuous", "minCount": 2, "maxCount": 128},
+    {"key": "clusters", "type": "integer", "label": "Number of clusters", "default": 2, "min": 2, "max": 50},
+    {"key": "standardize", "type": "bool", "label": "Give every variable equal weight", "default": true, "help": "Scales each variable to unit variance first. Turn off only if all share the same units."},
+    {"key": "linkage", "type": "choice", "label": "How to join clusters", "default": "ward", "advanced": true, "choices": [{"value": "ward", "label": "Ward"}, {"value": "average", "label": "Average"}, {"value": "single", "label": "Single"}, {"value": "complete", "label": "Complete"}]}
+  ],
+  "variables.kmeans": [
+    {"key": "columns", "type": "variables", "label": "Variables", "role": "continuous", "minCount": 2, "maxCount": 128},
+    {"key": "clusters", "type": "integer", "label": "Number of clusters", "default": 2, "min": 2, "max": 50},
+    {"key": "standardize", "type": "bool", "label": "Give every variable equal weight", "default": true, "help": "Scales each variable to unit variance first. Turn off only if all share the same units."},
+    {"key": "starts", "type": "integer", "label": "Random starts", "default": 10, "min": 1, "max": 50, "advanced": true},
+    {"key": "seed", "type": "integer", "label": "Random seed", "default": 42, "min": 0, "max": 2147483647, "advanced": true, "help": "The same seed gives the same result."}
+  ],
+  "variables.factorial": [
+    {"key": "response", "type": "variable", "label": "Outcome (Y)", "role": "continuous"},
+    {"key": "columns", "type": "variables", "label": "Factors", "role": "categorical", "minCount": 2, "maxCount": 6}
+  ],
+  "nested.analyze": [
+    {"key": "multipleComparisons", "type": "choice", "label": "Multiple comparisons", "default": "tukey", "choices": [{"value": "tukey", "label": "Tukey"}, {"value": "dunnett", "label": "Dunnett"}, {"value": "sidak", "label": "Šídák"}, {"value": "bonferroni", "label": "Bonferroni"}, {"value": "holmSidak", "label": "Holm–Šídák", "hint": "More power, no confidence intervals"}, {"value": "bky", "label": "FDR: Benjamini, Krieger & Yekutieli"}, {"value": "bh", "label": "FDR: Benjamini–Hochberg"}, {"value": "by", "label": "FDR: Benjamini–Yekutieli"}, {"value": "lsd", "label": "Fisher's LSD (no correction)"}, {"value": "none", "label": "None"}]},
+    {"key": "comparisons", "type": "choice", "label": "Which comparisons", "default": "all", "choices": [{"value": "all", "label": "Every pair", "when": {"multipleComparisons": ["tukey", "sidak", "bonferroni", "holmSidak", "bky", "bh", "by", "lsd", "gamesHowell", "tamhaneT2", "dunnettT3", "dunn"]}}, {"value": "control", "label": "Each group against a control", "when": {"multipleComparisons": ["dunnett", "sidak", "bonferroni", "holmSidak", "bky", "bh", "by", "lsd", "tamhaneT2", "dunnettT3", "dunn"]}}, {"value": "selected", "label": "Only the pairs I choose", "when": {"multipleComparisons": ["sidak", "bonferroni", "holmSidak", "bky", "bh", "by", "lsd", "tamhaneT2", "dunnettT3", "dunn"]}}], "when": {"not": {"multipleComparisons": ["none"]}}, "advanced": true},
+    {"key": "controlColumn", "type": "column", "label": "Control group", "when": {"comparisons": ["control"]}},
+    {"key": "pairs", "type": "pairs", "label": "Pairs to compare", "when": {"comparisons": ["selected"]}},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 2, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "contingency.independence": [
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true}
+  ],
+  "contingency.trend": [],
+  "contingency.simulate": [
+    {"key": "nA", "type": "integer", "label": "Group A size", "default": 50, "min": 1, "max": 1000000},
+    {"key": "nB", "type": "integer", "label": "Group B size", "default": 50, "min": 1, "max": 1000000},
+    {"key": "probA", "type": "number", "label": "Chance of the event in A", "default": 0.3, "min": 0, "max": 1},
+    {"key": "probB", "type": "number", "label": "Chance of the event in B", "default": 0.5, "min": 0, "max": 1},
+    {"key": "seed", "type": "integer", "label": "Random seed", "default": 42, "min": 0, "max": 2147483647, "advanced": true, "help": "The same seed gives the same result."}
+  ],
+  "partsOfWhole.shares": [],
+  "survival.kaplan_meier": [
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "survival.comparison": [
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 2, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "column.describe": [
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "quartileMethod", "type": "choice", "label": "Quartile method", "default": "weibull", "advanced": true, "choices": [{"value": "weibull", "label": "Same as Prism"}, {"value": "linear", "label": "Same as Excel (inclusive)"}, {"value": "midpoint", "label": "Midpoint"}, {"value": "lower", "label": "Lower value"}, {"value": "higher", "label": "Higher value"}]},
+    {"key": "requireAllNonEmpty", "type": "bool", "label": "Stop if any column is empty", "default": false, "optional": true, "hidden": true},
+    {"key": "statistics", "type": "list", "label": "Statistics", "optional": true, "hidden": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "column.ttest": [
+    {"key": "testType", "type": "choice", "label": "Which test?", "default": "unpaired", "choices": [{"value": "unpaired", "label": "Unpaired t test", "hint": "Two separate groups with similar spread"}, {"value": "welch", "label": "Welch's t test", "hint": "Two separate groups, spread may differ"}, {"value": "paired", "label": "Paired t test", "hint": "Each row is one subject measured twice"}, {"value": "mannWhitney", "label": "Mann–Whitney test", "hint": "Two separate groups, not bell-shaped"}, {"value": "wilcoxon", "label": "Wilcoxon paired test", "hint": "Paired rows, not bell-shaped"}, {"value": "oneSample", "label": "One-sample t test", "hint": "Compare a group with a known value"}, {"value": "oneSampleWilcoxon", "label": "One-sample Wilcoxon test", "hint": "Compare a median with a known value"}]},
+    {"key": "columns", "type": "columns", "label": "Columns to compare", "count": 2, "labels": ["Group A", "Group B"], "when": {"testType": ["unpaired", "welch", "paired", "mannWhitney", "wilcoxon"]}},
+    {"key": "hypotheticalMean", "type": "number", "label": "Known value to compare with", "when": {"testType": ["oneSample", "oneSampleWilcoxon"]}},
+    {"key": "tail", "type": "choice", "label": "P value", "default": "twoSided", "advanced": true, "choices": [{"value": "twoSided", "label": "Two-tailed"}, {"value": "greater", "label": "One-tailed: B greater than A"}, {"value": "less", "label": "One-tailed: B less than A"}]},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one.", "when": {"testType": ["oneSample", "oneSampleWilcoxon"]}}
+  ],
+  "column.one_way_anova": [
+    {"key": "model", "type": "choice", "label": "Which test?", "default": "ordinary", "choices": [{"value": "ordinary", "label": "Ordinary one-way ANOVA", "hint": "Separate groups with similar spread"}, {"value": "welch", "label": "Welch's ANOVA", "hint": "Separate groups, spread may differ"}, {"value": "brownForsythe", "label": "Brown–Forsythe ANOVA", "hint": "Separate groups, spread may differ"}, {"value": "repeatedMeasures", "label": "Repeated-measures ANOVA", "hint": "Each row is one subject in every column"}, {"value": "kruskalWallis", "label": "Kruskal–Wallis test", "hint": "Separate groups, not bell-shaped"}, {"value": "friedman", "label": "Friedman test", "hint": "Matched rows, not bell-shaped"}]},
+    {"key": "assumeSphericity", "type": "bool", "label": "Assume equal variability of differences (sphericity)", "default": false, "advanced": true, "when": {"model": ["repeatedMeasures"]}, "help": "Leave off to use the safer Geisser–Greenhouse correction."},
+    {"key": "multipleComparisons", "type": "choice", "label": "Multiple comparisons", "default": "tukey", "choices": [{"value": "tukey", "label": "Tukey", "when": {"model": ["ordinary", "repeatedMeasures"]}}, {"value": "dunnett", "label": "Dunnett", "when": {"model": ["ordinary", "repeatedMeasures"]}}, {"value": "sidak", "label": "Šídák", "when": {"model": ["ordinary", "repeatedMeasures"]}}, {"value": "bonferroni", "label": "Bonferroni", "when": {"model": ["ordinary", "repeatedMeasures"]}}, {"value": "holmSidak", "label": "Holm–Šídák", "hint": "More power, no confidence intervals", "when": {"model": ["ordinary", "repeatedMeasures"]}}, {"value": "gamesHowell", "label": "Games–Howell", "when": {"model": ["welch", "brownForsythe"]}}, {"value": "tamhaneT2", "label": "Tamhane T2", "when": {"model": ["welch", "brownForsythe"]}}, {"value": "dunnettT3", "label": "Dunnett T3", "hint": "Best below 50 per group", "when": {"model": ["welch", "brownForsythe"]}}, {"value": "dunn", "label": "Dunn", "when": {"model": ["kruskalWallis", "friedman"]}}, {"value": "bky", "label": "FDR: Benjamini, Krieger & Yekutieli", "when": {"model": ["ordinary", "repeatedMeasures", "welch", "brownForsythe"]}}, {"value": "bh", "label": "FDR: Benjamini–Hochberg", "when": {"model": ["ordinary", "repeatedMeasures", "welch", "brownForsythe"]}}, {"value": "by", "label": "FDR: Benjamini–Yekutieli", "when": {"model": ["ordinary", "repeatedMeasures", "welch", "brownForsythe"]}}, {"value": "lsd", "label": "Fisher's LSD (no correction)", "when": {"model": ["ordinary", "repeatedMeasures", "welch", "brownForsythe"]}}, {"value": "none", "label": "None"}]},
+    {"key": "comparisons", "type": "choice", "label": "Which comparisons", "default": "all", "choices": [{"value": "all", "label": "Every pair", "when": {"multipleComparisons": ["tukey", "sidak", "bonferroni", "holmSidak", "bky", "bh", "by", "lsd", "gamesHowell", "tamhaneT2", "dunnettT3", "dunn"]}}, {"value": "control", "label": "Each group against a control", "when": {"multipleComparisons": ["dunnett", "sidak", "bonferroni", "holmSidak", "bky", "bh", "by", "lsd", "tamhaneT2", "dunnettT3", "dunn"]}}, {"value": "selected", "label": "Only the pairs I choose", "when": {"multipleComparisons": ["sidak", "bonferroni", "holmSidak", "bky", "bh", "by", "lsd", "tamhaneT2", "dunnettT3", "dunn"]}}], "when": {"not": {"multipleComparisons": ["none"]}}},
+    {"key": "controlColumn", "type": "column", "label": "Control group", "when": {"comparisons": ["control"]}},
+    {"key": "pairs", "type": "pairs", "label": "Pairs to compare", "when": {"comparisons": ["selected"]}},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 2, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "column.normality": [
+    {"key": "testLognormal", "type": "bool", "label": "Also test for a lognormal distribution", "default": true},
+    {"key": "alpha", "type": "number", "label": "Significance level", "default": 0.05, "min": 0.0001, "max": 0.5, "advanced": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "column.rout": [
+    {"key": "method", "type": "choice", "label": "Method", "default": "rout", "choices": [{"value": "rout", "label": "ROUT", "hint": "Finds any number of outliers"}, {"value": "grubbs", "label": "Grubbs' test", "hint": "Finds one outlier"}]},
+    {"key": "qPercent", "type": "number", "label": "How strict (Q, %)", "default": 1, "min": 0.001, "max": 20, "when": {"method": ["rout"]}, "help": "Lower finds fewer false outliers. 1% suits most data."},
+    {"key": "alpha", "type": "number", "label": "Significance level", "default": 0.05, "min": 0.0001, "max": 0.5, "when": {"method": ["grubbs"]}},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "column.roc": [
+    {"key": "controlColumn", "type": "columnIndex", "label": "Controls"},
+    {"key": "patientColumn", "type": "columnIndex", "label": "Patients"},
+    {"key": "direction", "type": "choice", "label": "Patients have", "default": "higher", "choices": [{"value": "higher", "label": "Higher values"}, {"value": "lower", "label": "Lower values"}]},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true}
+  ],
+  "column.frequency": [
+    {"key": "bins", "type": "integer", "label": "Number of bins", "default": 10, "min": 1, "max": 500},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "column.qq": [
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "column.goodness": [
+    {"key": "columns", "type": "columns", "label": "Columns to compare", "count": 2, "labels": ["Observed counts", "Expected counts"]}
+  ],
+  "column.stack": [
+    {"key": "correction", "type": "choice", "label": "Correction", "default": "bh", "choices": [{"value": "bky", "label": "FDR: Benjamini, Krieger & Yekutieli"}, {"value": "bh", "label": "FDR: Benjamini–Hochberg"}, {"value": "by", "label": "FDR: Benjamini–Yekutieli"}, {"value": "holmSidak", "label": "Holm–Šídák"}, {"value": "holm", "label": "Holm"}, {"value": "sidak", "label": "Šídák"}, {"value": "bonferroni", "label": "Bonferroni"}, {"value": "none", "label": "No correction"}]},
+    {"key": "alpha", "type": "number", "label": "Significance level", "default": 0.05, "min": 0.0001, "max": 0.9999, "advanced": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "column.ratio": [
+    {"key": "columns", "type": "columns", "label": "Columns to compare", "count": 2, "labels": ["Column A", "Column B"]}
+  ],
+  "column.agreement": [
+    {"key": "columns", "type": "columns", "label": "Columns to compare", "count": 2, "labels": ["Method A", "Method B"]}
+  ],
+  "column.ks": [
+    {"key": "columns", "type": "columns", "label": "Columns to compare", "count": 2, "labels": ["Group A", "Group B"]}
+  ],
+  "column.friedman": [
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 3, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "column.pairwise": [
+    {"key": "postHoc", "type": "choice", "label": "Method", "default": "gamesHowell", "choices": [{"value": "gamesHowell", "label": "Games–Howell"}, {"value": "tamhane", "label": "Tamhane T2"}, {"value": "dunnettT3", "label": "Dunnett T3"}, {"value": "dunn", "label": "Dunn with Holm adjustment"}]},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 2, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "column.power": [
+    {"key": "design", "type": "choice", "label": "Study design", "default": "independent", "choices": [{"value": "independent", "label": "Two separate groups"}, {"value": "paired", "label": "Paired measurements"}]},
+    {"key": "effect", "type": "number", "label": "Difference to detect, in SDs", "default": 0.5, "min": 1e-06, "max": 20},
+    {"key": "n", "type": "integer", "label": "Planned size per group (or pairs)", "default": 30, "min": 2, "max": 1000000},
+    {"key": "power", "type": "number", "label": "Target power", "default": 0.8, "min": 0.0001, "max": 0.99999},
+    {"key": "alpha", "type": "number", "label": "Significance level", "default": 0.05, "min": 0.0001, "max": 0.2}
+  ],
+  "column.monte_carlo": [
+    {"key": "effect", "type": "number", "label": "True difference, in SDs", "default": 0.5, "min": -20, "max": 20},
+    {"key": "n", "type": "integer", "label": "Size per group", "default": 30, "min": 2, "max": 1000000},
+    {"key": "alpha", "type": "number", "label": "Significance level", "default": 0.05, "min": 0.0001, "max": 0.2},
+    {"key": "iterations", "type": "integer", "label": "Simulation runs", "default": 1000, "min": 100, "max": 100000, "advanced": true},
+    {"key": "seed", "type": "integer", "label": "Random seed", "default": 42, "min": 0, "max": 2147483647, "advanced": true, "help": "The same seed gives the same result."}
+  ],
+  "grouped.two_way_anova": [
+    {"key": "model", "type": "choice", "label": "Is the data matched?", "default": "ordinary", "choices": [{"value": "ordinary", "label": "No: ordinary two-way ANOVA", "hint": "Every value comes from a different subject"}, {"value": "repeatedMeasures", "label": "Yes: repeated measures", "hint": "The same subjects are measured more than once"}, {"value": "reml", "label": "Yes: always use a mixed model", "hint": "Fits the mixed model even with no missing values"}]},
+    {"key": "repeatedFactor", "type": "choice", "label": "Matched values are spread across", "default": "rows", "when": {"model": ["repeatedMeasures", "reml"]}, "choices": [{"value": "rows", "label": "Rows", "hint": "Each subcolumn is one subject followed down the rows"}, {"value": "columns", "label": "Columns", "hint": "Each subcolumn is one subject in every column"}, {"value": "both", "label": "Both"}]},
+    {"key": "assumeSphericity", "type": "bool", "label": "Assume equal variability of differences (sphericity)", "default": false, "advanced": true, "when": {"model": ["repeatedMeasures", "reml"]}, "help": "Leave off to use the safer Geisser–Greenhouse correction."},
+    {"key": "includeInteraction", "type": "bool", "label": "Test the interaction", "default": true, "advanced": true, "help": "Turn off only if the effect of one factor cannot depend on the other."},
+    {"key": "compareFamily", "type": "choice", "label": "What to compare", "default": "withinRows", "when": {"not": {"multipleComparisons": ["none"]}}, "choices": [{"value": "withinRows", "label": "Columns within each row"}, {"value": "withinColumns", "label": "Rows within each column"}, {"value": "columnMeans", "label": "Column means"}, {"value": "rowMeans", "label": "Row means"}, {"value": "allCells", "label": "Every cell with every other"}, {"value": "oneFactor", "label": "Cells that differ in one factor"}, {"value": "withinRowsSingle", "label": "Columns within each row, as one family", "when": {"multipleComparisons": ["sidak", "bonferroni", "holmSidak", "bky", "bh", "by", "lsd"]}}, {"value": "withinColumnsSingle", "label": "Rows within each column, as one family", "when": {"multipleComparisons": ["sidak", "bonferroni", "holmSidak", "bky", "bh", "by", "lsd"]}}, {"value": "oneFactorTwoFamilies", "label": "Cells that differ in one factor, as two families", "when": {"multipleComparisons": ["sidak", "bonferroni", "holmSidak", "bky", "bh", "by", "lsd"]}}, {"value": "oneFactorSingle", "label": "Cells that differ in one factor, as one family", "when": {"multipleComparisons": ["sidak", "bonferroni", "holmSidak", "bky", "bh", "by", "lsd"]}}]},
+    {"key": "multipleComparisons", "type": "choice", "label": "Multiple comparisons", "default": "tukey", "choices": [{"value": "tukey", "label": "Tukey"}, {"value": "dunnett", "label": "Dunnett"}, {"value": "sidak", "label": "Šídák"}, {"value": "bonferroni", "label": "Bonferroni"}, {"value": "holmSidak", "label": "Holm–Šídák", "hint": "More power, no confidence intervals"}, {"value": "bky", "label": "FDR: Benjamini, Krieger & Yekutieli"}, {"value": "bh", "label": "FDR: Benjamini–Hochberg"}, {"value": "by", "label": "FDR: Benjamini–Yekutieli"}, {"value": "lsd", "label": "Fisher's LSD (no correction)"}, {"value": "none", "label": "None"}]},
+    {"key": "comparisons", "type": "choice", "label": "Which comparisons", "default": "all", "advanced": true, "when": {"not": {"multipleComparisons": ["none"]}}, "choices": [{"value": "all", "label": "Every pair", "when": {"multipleComparisons": ["tukey", "sidak", "bonferroni", "holmSidak", "bky", "bh", "by", "lsd", "gamesHowell", "tamhaneT2", "dunnettT3", "dunn"]}}, {"value": "control", "label": "Each group against a control", "when": {"multipleComparisons": ["dunnett", "sidak", "bonferroni", "holmSidak", "bky", "bh", "by", "lsd", "tamhaneT2", "dunnettT3", "dunn"]}}]},
+    {"key": "controlColumn", "type": "column", "label": "Control column", "when": {"comparisons": ["control"], "compareFamily": ["withinRows", "withinRowsSingle", "columnMeans", "allCells", "oneFactor", "oneFactorTwoFamilies", "oneFactorSingle"]}},
+    {"key": "controlRow", "type": "row", "label": "Control row", "when": {"comparisons": ["control"], "compareFamily": ["withinColumns", "withinColumnsSingle", "rowMeans", "allCells", "oneFactor", "oneFactorTwoFamilies", "oneFactorSingle"]}},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 2, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "grouped.screen": [
+    {"key": "columns", "type": "columns", "label": "Columns to compare", "count": 2, "labels": ["Group A", "Group B"]},
+    {"key": "screenMethod", "type": "choice", "label": "Test for each row", "default": "unpaired", "legacy": "welch", "choices": [{"value": "unpaired", "label": "Unpaired t test"}, {"value": "welch", "label": "Welch's t test", "hint": "Spread may differ between groups"}, {"value": "paired", "label": "Paired t test", "hint": "Matched subcolumns"}, {"value": "ratioPaired", "label": "Ratio paired t test", "hint": "Matched, differences are proportional"}, {"value": "mannWhitney", "label": "Mann–Whitney test"}, {"value": "wilcoxon", "label": "Wilcoxon paired test"}]},
+    {"key": "correction", "type": "choice", "label": "Correct for testing many rows", "default": "bky", "legacy": "bh", "choices": [{"value": "bky", "label": "FDR: Benjamini, Krieger & Yekutieli"}, {"value": "bh", "label": "FDR: Benjamini–Hochberg"}, {"value": "by", "label": "FDR: Benjamini–Yekutieli"}, {"value": "holmSidak", "label": "Holm–Šídák"}, {"value": "holm", "label": "Holm"}, {"value": "sidak", "label": "Šídák"}, {"value": "bonferroni", "label": "Bonferroni"}, {"value": "none", "label": "No correction"}]},
+    {"key": "alpha", "type": "number", "label": "Significance or discovery level", "default": 0.05, "min": 0.0001, "max": 0.9999}
+  ],
+  "xy.linear_regression": [
+    {"key": "forceOrigin", "type": "bool", "label": "Force the line through X = 0, Y = 0", "default": false},
+    {"key": "replicatesMode", "type": "choice", "label": "Replicates", "default": "individual", "choices": [{"value": "individual", "label": "Fit each replicate point"}, {"value": "means", "label": "Fit replicate means"}], "advanced": true},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "curvePoints", "type": "integer", "label": "Curve points", "default": 100, "min": 10, "max": 500, "optional": true, "hidden": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "xy.nonlinear_regression": [
+    {"key": "model", "type": "equation", "label": "Equation"},
+    {"key": "equation", "type": "text", "label": "Formula Y(X)", "when": {"model": ["custom"]}},
+    {"key": "parameters", "type": "list", "label": "Parameters", "when": {"model": ["custom"]}},
+    {"key": "constants", "type": "object", "label": "Constants", "optional": true, "hidden": true},
+    {"key": "constraints", "type": "object", "label": "Starting values and constraints", "optional": true, "hidden": true},
+    {"key": "sharedParameters", "type": "list", "label": "Shared parameters", "optional": true, "hidden": true},
+    {"key": "series", "type": "list", "label": "Series", "optional": true, "hidden": true},
+    {"key": "xScale", "type": "choice", "label": "X values are", "default": "linear", "choices": [{"value": "linear", "label": "Concentrations or plain numbers"}, {"value": "log", "label": "Already log10"}]},
+    {"key": "objective", "type": "choice", "label": "Fitting method", "default": "leastSquares", "advanced": true, "choices": [{"value": "leastSquares", "label": "Least squares"}, {"value": "robust", "label": "Robust (Lorentzian)", "hint": "Outliers have little influence"}]},
+    {"key": "weighting", "type": "choice", "label": "Weighting", "default": "none", "advanced": true, "choices": [{"value": "none", "label": "None"}, {"value": "1/Y", "label": "1 / Y"}, {"value": "1/Y^2", "label": "1 / Y²"}]},
+    {"key": "replicatesMode", "type": "choice", "label": "Replicates", "default": "individual", "choices": [{"value": "individual", "label": "Fit each replicate point"}, {"value": "means", "label": "Fit replicate means"}], "advanced": true},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "maxIterations", "type": "integer", "label": "Iteration limit", "min": 100, "max": 50000, "default": 6000, "optional": true, "hidden": true},
+    {"key": "curvePoints", "type": "integer", "label": "Curve points", "min": 20, "max": 500, "default": 150, "optional": true, "hidden": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "xy.compare_models": [
+    {"key": "mode", "type": "choice", "label": "What to compare", "default": "twoModels", "choices": [{"value": "twoModels", "label": "Two equations"}, {"value": "sharedVsIndividual", "label": "Whether curves share a parameter"}]},
+    {"key": "modelA", "type": "object", "label": "Simpler equation", "when": {"mode": ["twoModels"]}},
+    {"key": "modelB", "type": "object", "label": "Alternative equation", "when": {"mode": ["twoModels"]}},
+    {"key": "modelOptions", "type": "object", "label": "Equation", "when": {"mode": ["sharedVsIndividual"]}},
+    {"key": "sharedParameters", "type": "list", "label": "Shared parameter", "when": {"mode": ["sharedVsIndividual"]}},
+    {"key": "series", "type": "list", "label": "Series", "optional": true, "hidden": true},
+    {"key": "alpha", "type": "number", "label": "Significance level", "default": 0.05, "min": 0.0001, "max": 0.5, "advanced": true},
+    {"key": "replicatesMode", "type": "choice", "label": "Replicates", "default": "individual", "choices": [{"value": "individual", "label": "Fit each replicate point"}, {"value": "means", "label": "Fit replicate means"}], "advanced": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "xy.area_under_curve": [
+    {"key": "baseline", "type": "number", "label": "Baseline Y", "default": 0},
+    {"key": "ignorePeaksBelow", "type": "number", "label": "Ignore peaks smaller than (% of the tallest)", "default": 0.1, "legacy": 0, "min": 0, "max": 0.99, "scale": 100, "help": "10% matches Prism."},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "xy.calculus": [
+    {"key": "window", "type": "integer", "label": "Points to average when smoothing (odd)", "default": 3, "min": 1, "max": 101, "step": 2},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ]
+}

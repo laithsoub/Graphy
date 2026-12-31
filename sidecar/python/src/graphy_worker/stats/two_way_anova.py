@@ -1,4 +1,4 @@
-"""Two-way ANOVA (Type III SS), Mixed-effects model (REML), and simultaneous multiple comparisons."""
+"""Two-way ANOVA: ordinary, repeated measures and mixed-effects, with multiple comparisons."""
 
 from __future__ import annotations
 
@@ -7,16 +7,13 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import pyarrow as pa
-import statsmodels.formula.api as smf
 from scipy import stats as sp_stats
-from statsmodels.stats.anova import anova_lm
 
 from ..errors import InvalidInputError, NumericalFailureError
-from ..protocol import sanitize_float
+from . import multiple as mc, repeated
 from .common import AnalysisContext, clean_scalars, make_table, significance_stars
-from .one_way_anova import _bh_fdr_adjust, _holm_sidak_adjust
+from .one_way_anova import POOLED, _variance_table
 
 
 @dataclass
@@ -28,6 +25,7 @@ class GroupedObs:
     col_title: str
     rep_idx: int
     value: float
+    table_row: int = 0
 
 
 def extract_grouped_table(
@@ -147,6 +145,7 @@ def extract_grouped_table(
             col_title=o.col_title,
             rep_idx=o.rep_idx,
             value=o.value,
+            table_row=o.row_idx + 1,
         )
         for o in observations
     ]
@@ -175,343 +174,198 @@ def _cell_summaries(
     return arrays, rows_out
 
 
-def _run_simultaneous_mc(
-    row_labels: list[str],
-    col_meta: list[tuple[str, str]],
-    cell_arrays: dict[tuple[int, int], np.ndarray],
-    ms_err: float,
-    df_err: float,
-    method: str,
-    family: str,
-    alpha: float,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    n_rows = len(row_labels)
-    n_cols = len(col_meta)
-    if method == "none" or df_err <= 0 or ms_err < 0:
-        return [], make_table("multiple_comparisons", "Multiple comparisons", [("pair", "Comparison", "string")], [])
+MODELS = ("ordinary", "repeatedMeasures", "reml")
+FAMILIES = {
+    "withinRows": "within each row",
+    "withinRowsSingle": "within each row, one family",
+    "withinColumns": "within each column",
+    "withinColumnsSingle": "within each column, one family",
+    "columnMeans": "column means",
+    "rowMeans": "row means",
+    "allCells": "all cells",
+    "oneFactor": "cells differing in one factor",
+    "oneFactorTwoFamilies": "cells differing in one factor, two families",
+    "oneFactorSingle": "cells differing in one factor, one family",
+}
+Cell = tuple[int, int]
 
-    # Build comparison families (list of families; each family is a list of ((r1,c1), (r2,c2), label))
-    families: list[tuple[str, list[tuple[tuple[int, int], tuple[int, int], str]]]] = []
+
+def _weights(shape: tuple[int, int], a: Cell, b: Cell) -> np.ndarray:
+    """Contrast a - b over cells. An index of -1 averages over that factor."""
+    w = np.zeros(shape)
+    for (r, c), sign in ((a, 1.0), (b, -1.0)):
+        at = (slice(None) if r < 0 else r, slice(None) if c < 0 else c)
+        w[at] += sign / (shape[0] if r < 0 else shape[1] if c < 0 else 1)
+    return w
+
+
+def _families(
+    rows: list[str], cols: list[tuple[str, str]], n: np.ndarray, family: str, method: str, options: dict[str, Any]
+) -> list[tuple[str, int, list[tuple[Cell, Cell, str]]]]:
+    """Comparison families as (name, number of means, pairs)."""
+    R, C = n.shape
+    row_ids, col_ids = [str(r) for r in range(R)], [c for c, _ in cols]
+    titles = [t for _, t in cols]
+    control_row = options.get("controlRow")
+    design = options.get("comparisons") or ("control" if method == "dunnett" else "all")
+    if design == "selected":
+        raise InvalidInputError("Two-way ANOVA compares every pair, or each against a control.", {"field": "comparisons"})
+    if control_row is not None and (not isinstance(control_row, int) or isinstance(control_row, bool) or not 1 <= control_row <= R):
+        raise InvalidInputError("The control row has no data. Choose another control row.", {"field": "controlRow"})
+    col_opts = {"comparisons": design, "controlColumn": options.get("controlColumn")}
+    row_opts = {"comparisons": design, "controlColumn": None if control_row is None else str(control_row - 1)}
+
+    def across_columns(r: int) -> tuple[str, int, list[tuple[Cell, Cell, str]]]:
+        have = [c for c in range(C) if r < 0 or n[r, c] > 0]
+        prefix = "" if r < 0 else f"{rows[r]}: "
+        if len(have) < 2:
+            return prefix, len(have), []
+        pairs, _ = mc.choose_pairs([col_ids[c] for c in have], method, col_opts)
+        return prefix, len(have), [((r, have[i]), (r, have[j]), f"{prefix}{titles[have[i]]} vs. {titles[have[j]]}") for i, j in pairs]
+
+    def across_rows(c: int) -> tuple[str, int, list[tuple[Cell, Cell, str]]]:
+        have = [r for r in range(R) if c < 0 or n[r, c] > 0]
+        prefix = "" if c < 0 else f"{titles[c]}: "
+        if len(have) < 2:
+            return prefix, len(have), []
+        pairs, _ = mc.choose_pairs([row_ids[r] for r in have], method, row_opts)
+        return prefix, len(have), [((have[i], c), (have[j], c), f"{prefix}{rows[have[i]]} vs. {rows[have[j]]}") for i, j in pairs]
+
+    by_row = lambda: [across_columns(r) for r in range(R)]
+    by_col = lambda: [across_rows(c) for c in range(C)]
+    merge = lambda parts, name: [(name, 0, [p for _, _, ps in parts for p in ps])]
     if family == "withinRows":
-        for r, rlbl in enumerate(row_labels):
-            pairs = []
-            for c1 in range(n_cols):
-                for c2 in range(c1 + 1, n_cols):
-                    if cell_arrays[(r, c1)].size > 0 and cell_arrays[(r, c2)].size > 0:
-                        pairs.append(((r, c1), (r, c2), f"{rlbl}: {col_meta[c1][1]} vs. {col_meta[c2][1]}"))
-            if pairs:
-                families.append((rlbl, pairs))
-        k_groups = n_cols
+        out = by_row()
     elif family == "withinColumns":
-        for c, (_, ctitle) in enumerate(col_meta):
-            pairs = []
-            for r1 in range(n_rows):
-                for r2 in range(r1 + 1, n_rows):
-                    if cell_arrays[(r1, c)].size > 0 and cell_arrays[(r2, c)].size > 0:
-                        pairs.append(((r1, c), (r2, c), f"{ctitle}: {row_labels[r1]} vs. {row_labels[r2]}"))
-            if pairs:
-                families.append((ctitle, pairs))
-        k_groups = n_rows
+        out = by_col()
+    elif family == "columnMeans":
+        out = [across_columns(-1)]
+    elif family == "rowMeans":
+        out = [across_rows(-1)]
+    elif family == "oneFactor":
+        out = by_row() + by_col()
     elif family == "allCells":
-        all_keys = [(r, c) for r in range(n_rows) for c in range(n_cols) if cell_arrays[(r, c)].size > 0]
-        pairs = []
-        for idx1 in range(len(all_keys)):
-            for idx2 in range(idx1 + 1, len(all_keys)):
-                (r1, c1), (r2, c2) = all_keys[idx1], all_keys[idx2]
-                lbl = f"{row_labels[r1]}:{col_meta[c1][1]} vs. {row_labels[r2]}:{col_meta[c2][1]}"
-                pairs.append(((r1, c1), (r2, c2), lbl))
-        if pairs:
-            families.append(("All cells", pairs))
-        k_groups = len(all_keys)
+        cells = [(r, c) for r in range(R) for c in range(C) if n[r, c] > 0]
+        control = None
+        if design == "control":
+            at_col = col_ids.index(options["controlColumn"]) if options.get("controlColumn") in col_ids else 0
+            control = f"{(control_row or 1) - 1}/{at_col}"
+        pairs, _ = mc.choose_pairs(
+            [f"{r}/{c}" for r, c in cells], method, {"comparisons": design, "controlColumn": control}
+        )
+        name = lambda k: f"{rows[k[0]]}:{titles[k[1]]}"
+        out = [("All cells", len(cells), [(cells[i], cells[j], f"{name(cells[i])} vs. {name(cells[j])}") for i, j in pairs])]
     else:
-        raise InvalidInputError(f"Unsupported compareFamily '{family}'. Expected withinRows, withinColumns, or allCells.")
+        if method in ("tukey", "dunnett"):
+            raise InvalidInputError(
+                f"{mc.TITLES[method]} test needs a separate family for each row or column. "
+                "Choose separate families, or Šídák's or Bonferroni's test.",
+                {"field": "compareFamily"},
+            )
+        if family == "withinRowsSingle":
+            out = merge(by_row(), "Within rows")
+        elif family == "withinColumnsSingle":
+            out = merge(by_col(), "Within columns")
+        elif family == "oneFactorSingle":
+            out = merge(by_row() + by_col(), "One factor")
+        else:
+            out = merge(by_row(), "Within rows") + merge(by_col(), "Within columns")
+    return [f for f in out if f[2]]
 
+
+def _compare(families, method: str, family: str, alpha: float, estimate) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """`estimate(a, b)` returns difference, SE, df and the two effective sample sizes."""
     records: list[dict[str, Any]] = []
-    rows_out: list[list[Any]] = []
-
-    for fam_name, pairs in families:
-        m = len(pairs)
-        raw_items = []
-        for k1, k2, label in pairs:
-            a1, a2 = cell_arrays[k1], cell_arrays[k2]
-            diff = float(np.mean(a1) - np.mean(a2))
-            se_t = math.sqrt(ms_err * (1.0 / a1.size + 1.0 / a2.size))
-            t_val = abs(diff) / se_t if se_t > 0 else 0.0
-            raw_p = float(2.0 * sp_stats.t.sf(t_val, df_err)) if se_t > 0 else (1.0 if diff == 0 else 0.0)
-            raw_items.append((k1, k2, label, diff, se_t, t_val, raw_p))
-
-        if method == "tukey":
-            q_crit = float(sp_stats.studentized_range.ppf(1.0 - alpha, k_groups, df_err))
-            for k1, k2, label, diff, se_t, _, _ in raw_items:
-                se_q = se_t / math.sqrt(2.0)
-                q_val = abs(diff) / se_q if se_q > 0 else 0.0
-                adj_p = float(sp_stats.studentized_range.sf(q_val, k_groups, df_err)) if se_q > 0 else 1.0
-                ci_lo = diff - q_crit * se_q
-                ci_hi = diff + q_crit * se_q
-                st = significance_stars(adj_p)
-                records.append(
-                    {
-                        "family": fam_name,
-                        "label": label,
-                        "meanDiff": diff,
-                        "seDiff": se_t,
-                        "stat": q_val,
-                        "df": df_err,
-                        "ciLower": ci_lo,
-                        "ciUpper": ci_hi,
-                        "adjustedP": adj_p,
-                        "significant": bool(adj_p < alpha),
-                        "stars": st,
-                    }
-                )
-                rows_out.append([label, diff, se_t, q_val, df_err, ci_lo, ci_hi, adj_p, st])
-        elif method in ("sidak", "bonferroni", "holmSidak", "bh"):
-            raw_ps = [x[6] for x in raw_items]
-            if method == "bonferroni":
-                adj_ps = [min(1.0, p * m) for p in raw_ps]
-                t_crit = float(sp_stats.t.ppf(1.0 - alpha / (2.0 * m), df_err))
-            elif method == "sidak":
-                adj_ps = [1.0 if p >= 1.0 else -math.expm1(m * math.log1p(-p)) for p in raw_ps]
-                alpha_s = 1.0 - (1.0 - alpha) ** (1.0 / m)
-                t_crit = float(sp_stats.t.ppf(1.0 - alpha_s / 2.0, df_err))
-            elif method == "holmSidak":
-                adj_ps = _holm_sidak_adjust(raw_ps)
-                t_crit = None
-            else:
-                adj_ps = _bh_fdr_adjust(raw_ps)
-                t_crit = None
-
-            for (k1, k2, label, diff, se_t, t_val, _), adj_p in zip(raw_items, adj_ps):
-                ci_lo = diff - t_crit * se_t if t_crit is not None else None
-                ci_hi = diff + t_crit * se_t if t_crit is not None else None
-                st = significance_stars(adj_p)
-                records.append(
-                    {
-                        "family": fam_name,
-                        "label": label,
-                        "meanDiff": diff,
-                        "seDiff": se_t,
-                        "stat": t_val,
-                        "df": df_err,
-                        "ciLower": ci_lo,
-                        "ciUpper": ci_hi,
-                        "adjustedP": adj_p,
-                        "significant": bool(adj_p < alpha),
-                        "stars": st,
-                    }
-                )
-                rows_out.append([label, diff, se_t, t_val, df_err, ci_lo, ci_hi, adj_p, st])
-        else:
-            raise InvalidInputError(f"Unsupported multipleComparisons method '{method}'.")
-
-    ci_pct = int(round((1.0 - alpha) * 100))
-    tbl = make_table(
-        "multiple_comparisons",
-        f"Simultaneous multiple comparisons ({method}, {family})",
-        [
-            ("comparison", "Comparison", "string"),
-            ("meanDiff", "Mean diff.", "float64"),
-            ("seDiff", "SE of diff.", "float64"),
-            ("stat", "q / t", "float64"),
-            ("df", "df", "float64"),
-            ("ciLower", f"{ci_pct}% CI lower", "float64"),
-            ("ciUpper", f"{ci_pct}% CI upper", "float64"),
-            ("adjustedP", "Adjusted P", "float64"),
-            ("stars", "Summary", "string"),
-        ],
-        rows_out,
-    )
-    return records, tbl
+    skipped = 0
+    for name, groups, members in families:
+        pairs = []
+        for a, b, label in members:
+            found = estimate(a, b)
+            if found is None:
+                skipped += 1
+                continue
+            diff, se, df, na, nb = found
+            pairs.append(mc.Pair(f"{a[0]}/{a[1]}", f"{b[0]}/{b[1]}", label, diff, se, df, name.rstrip(": "), na, nb))
+        if pairs:
+            records += mc.evaluate(pairs, method, alpha, groups)
+    table = mc.comparison_table(records, method, alpha)
+    if records:
+        table["title"] += f" ({FAMILIES[family]})"
+    return records, table, skipped
 
 
-def _run_reml_mixed_effects(
-    row_labels: list[str],
-    col_meta: list[tuple[str, str]],
-    obs: list[GroupedObs],
-    repeated_factor: str,
-    alpha: float,
-    ctx: AnalysisContext,
-) -> tuple[dict[str, Any], dict[str, Any], float, float]:
-    """Fit a random-intercept linear mixed-effects model via exact 1D profiled REML.
-
-    Uses Sherman-Morrison block inversion over subjects for V(lambda) = I + lambda * Z Z^T,
-    globally maximizing the REML log-likelihood over lambda >= 0 (including the boundary lambda = 0).
-    """
-    from patsy import dmatrices
-
-    n_rows = len(row_labels)
-    n_cols = len(col_meta)
-    records = []
-    for o in obs:
-        if repeated_factor == "rows":
-            subj = f"c{o.col_idx}_r{o.rep_idx}"
-        elif repeated_factor == "columns":
-            subj = f"r{o.row_idx}_r{o.rep_idx}"
-        elif repeated_factor == "both":
-            subj = f"rep{o.rep_idx}"
-        else:
-            raise InvalidInputError("repeatedFactor must be 'rows', 'columns', or 'both'.")
-        records.append({"y": o.value, "row": f"R{o.row_idx}", "col": f"C{o.col_idx}", "subj": subj})
-
-    df = pd.DataFrame(records)
-    n_subjects = int(df["subj"].nunique())
-    if n_subjects < 2:
-        raise InvalidInputError("REML mixed-effects model requires at least 2 replicate subjects.")
-
-    y_dm, x_dm = dmatrices("y ~ C(row, Sum) * C(col, Sum)", data=df, return_type="dataframe")
-    fe_names = list(x_dm.columns)
-    X = np.asarray(x_dm, dtype=np.float64)
-    y = np.asarray(y_dm, dtype=np.float64).ravel()
-    n_obs, p = X.shape
-    if n_obs <= p:
-        raise InvalidInputError("Insufficient observations to estimate all fixed effects in REML model.")
-
-    # Group observation indices by subject for O(N) Sherman-Morrison V(lambda)^(-1)
-    subj_groups: list[np.ndarray] = [
-        np.asarray(idx, dtype=np.int64) for idx in df.groupby("subj", sort=False).indices.values()
-    ]
-
-    def _eval_reml(lam: float) -> tuple[float, np.ndarray, np.ndarray, float]:
-        # Compute X^T V^-1 X, X^T V^-1 y, y^T V^-1 y, and log|V| block-by-block
-        xtvx = np.zeros((p, p), dtype=np.float64)
-        xtvy = np.zeros(p, dtype=np.float64)
-        ytvy = 0.0
-        logdet_v = 0.0
-        for idxs in subj_groups:
-            xg = X[idxs]
-            yg = y[idxs]
-            m = xg.shape[0]
-            logdet_v += math.log1p(m * lam)
-            c = lam / (1.0 + m * lam) if lam > 0.0 else 0.0
-            sx = np.sum(xg, axis=0)
-            sy = float(np.sum(yg))
-            xtvx += xg.T @ xg - c * np.outer(sx, sx)
-            xtvy += xg.T @ yg - c * sy * sx
-            ytvy += float(yg @ yg) - c * sy * sy
-
-        sign, logdet_xtvx = np.linalg.slogdet(xtvx)
-        if sign <= 0:
-            return -1e300, np.zeros(p), np.full((p, p), np.nan), 0.0
-        try:
-            beta = np.linalg.solve(xtvx, xtvy)
-            xtvx_inv = np.linalg.inv(xtvx)
-        except np.linalg.LinAlgError:
-            beta = np.linalg.lstsq(xtvx, xtvy, rcond=None)[0]
-            xtvx_inv = np.linalg.pinv(xtvx)
-        rss = max(1e-300, ytvy - float(beta @ xtvy))
-        df_reml = n_obs - p
-        sigma2_e = rss / df_reml
-        ll = -0.5 * (
-            logdet_v
-            + logdet_xtvx
-            + df_reml * (math.log(2.0 * math.pi * sigma2_e) + 1.0)
-        )
-        return ll, beta, xtvx_inv, sigma2_e
-
-    from scipy import optimize as sp_opt
-
-    # Maximize over log1p(lambda) in [0, log1p(1e6)] plus exact boundary check at lambda = 0
-    ll0, _, _, _ = _eval_reml(0.0)
-    opt = sp_opt.minimize_scalar(
-        lambda u: -_eval_reml(math.expm1(u))[0],
-        bounds=(0.0, math.log1p(1e6)),
-        method="bounded",
-        options={"xatol": 1e-10},
-    )
-    lam_opt = math.expm1(float(opt.x))
-    ll_opt, beta_opt, xtvx_inv, sigma2_resid = _eval_reml(lam_opt)
-    if ll0 >= ll_opt - 1e-12 or lam_opt < 1e-10:
-        lam_opt = 0.0
-        ll_opt, beta_opt, xtvx_inv, sigma2_resid = _eval_reml(0.0)
-        ctx.warn(
-            "remlBoundaryZeroVariance",
-            "Estimated subject random-effect variance hit the 0 boundary; fixed effects match ordinary GLS.",
-        )
-
-    fe_params = beta_opt
-    fe_cov = sigma2_resid * xtvx_inv
-    sigma2_subj = lam_opt * sigma2_resid
-    converged = True
-
-    # Containment / residual denominator degrees of freedom matching exact balanced RM-ANOVA:
-    df_row = n_rows - 1
-    df_col = n_cols - 1
-    df_inter = df_row * df_col
-    if repeated_factor == "rows":
-        # Between-subjects factor = col (df_d = n_subjects - n_cols); within-subjects = row & interaction
-        dfd_col = max(1.0, float(n_subjects - n_cols))
-        dfd_within = max(1.0, float(n_obs - n_subjects - df_row - df_inter))
-        dfd_row = dfd_within
-        dfd_inter = dfd_within
-    elif repeated_factor == "columns":
-        dfd_row = max(1.0, float(n_subjects - n_rows))
-        dfd_within = max(1.0, float(n_obs - n_subjects - df_col - df_inter))
-        dfd_col = dfd_within
-        dfd_inter = dfd_within
+def _ordinary(cells: dict[Cell, np.ndarray], R: int, C: int, interaction: bool) -> dict[str, Any]:
+    """Type III two-way ANOVA computed from cell means."""
+    n = np.array([[cells[(r, c)].size for c in range(C)] for r in range(R)], dtype=float)
+    values = np.concatenate([cells[(r, c)] for r in range(R) for c in range(C)])
+    means = np.array([[cells[(r, c)].mean() if cells[(r, c)].size else 0.0 for c in range(C)] for r in range(R)])
+    within = sum(float(((v - v.mean()) ** 2).sum()) for v in cells.values() if v.size)
+    total = float(((values - values.mean()) ** 2).sum())
+    N = values.size
+    a, b = R - 1, C - 1
+    out: dict[str, Any] = {"total": total, "N": N, "n": n}
+    cov = None
+    if interaction:
+        ss: dict[str, tuple[float, int]] = {}
+        spread = np.divide(1.0, n)
+        row_means, col_means = means.mean(1), means.mean(0)
+        for key, est, var in (
+            ("row", row_means, np.diag(spread.sum(1) / C**2)),
+            ("column", col_means, np.diag(spread.sum(0) / R**2)),
+        ):
+            K = repeated._contrasts(est.size).T
+            d = K @ est
+            ss[key] = (float(d @ np.linalg.solve(K @ var @ K.T, d)), est.size - 1)
+        # Interaction: what additive effects cannot explain, weighted by cell size.
+        ss["interaction"] = (_additive_gap(means, n)[0], a * b)
+        ss_res, df_res = within, N - R * C
+        fitted = means
     else:
-        dfd_within = max(1.0, float(n_obs - n_subjects - df_row - df_col - df_inter))
-        dfd_row = dfd_col = dfd_inter = dfd_within
+        gap, fitted, cov = _additive_gap(means, n)
+        ss_res, df_res = within + gap, N - R - C + 1
+        only = lambda axis: float((n * (means - (n * means).sum(axis, keepdims=True) / n.sum(axis, keepdims=True)) ** 2).sum())
+        ss = {"row": (max(0.0, only(0) - gap), a), "column": (max(0.0, only(1) - gap), b)}
+    out.update(ss=ss, ss_res=ss_res, df_res=df_res, fitted=fitted, cov=cov)
+    return out
 
-    def _wald_f(indices: list[int], dfd: float) -> tuple[float, int, float, float]:
-        q = len(indices)
-        b = fe_params[indices]
-        v = fe_cov[np.ix_(indices, indices)]
-        try:
-            v_inv = np.linalg.pinv(v)
-            f_val = float((b.T @ v_inv @ b) / q)
-        except Exception:
-            f_val = 0.0
-        f_val = max(0.0, f_val)
-        p_val = float(sp_stats.f.sf(f_val, q, dfd))
-        return f_val, q, dfd, p_val
 
-    row_idx = [i for i, nm in enumerate(fe_names) if "C(row" in nm and ":" not in nm]
-    col_idx = [i for i, nm in enumerate(fe_names) if "C(col" in nm and ":" not in nm]
-    int_idx = [i for i, nm in enumerate(fe_names) if ":" in nm]
+def _additive_gap(means: np.ndarray, n: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+    R, C = means.shape
+    X = np.hstack([np.repeat(np.eye(R), C, axis=0), np.tile(np.eye(C)[:, 1:], (R, 1))])
+    w = n.ravel()
+    XtX = X.T @ (w[:, None] * X)
+    if np.linalg.matrix_rank(XtX) < X.shape[1]:
+        raise InvalidInputError("The rows and columns are not connected by enough values to separate their effects.")
+    inv = np.linalg.inv(XtX)
+    fitted = X @ (inv @ (X.T @ (w * means.ravel())))
+    return float((w * (means.ravel() - fitted) ** 2).sum()), fitted.reshape(R, C), X @ inv @ X.T
 
-    f_row, dfn_row, dfd_r, p_row = _wald_f(row_idx, dfd_row)
-    f_col, dfn_col, dfd_c, p_col = _wald_f(col_idx, dfd_col)
-    f_int, dfn_int, dfd_i, p_int = _wald_f(int_idx, dfd_inter)
 
-    table = make_table(
-        "reml_fixed_effects",
-        f"Mixed-effects model (REML · repeated {repeated_factor})",
-        [
-            ("source", "Fixed effect", "string"),
-            ("dfn", "DFn", "int64"),
-            ("dfd", "DFd", "float64"),
-            ("f", "F", "float64"),
-            ("pValue", "P value", "float64"),
-            ("stars", "Summary", "string"),
-        ],
-        [
-            ["Row factor", dfn_row, dfd_r, f_row, p_row, significance_stars(p_row)],
-            ["Column factor", dfn_col, dfd_c, f_col, p_col, significance_stars(p_col)],
-            ["Interaction", dfn_int, dfd_i, f_int, p_int, significance_stars(p_int)],
-        ],
-    )
-    scalars = clean_scalars(
-        {
-            "anova": {
-                "model": "reml",
-                "repeatedFactor": repeated_factor,
-                "converged": converged,
-                "remlLogLikelihood": ll_opt,
-                "nObservations": n_obs,
-                "nSubjects": n_subjects,
-                "subjectVariance": sigma2_subj,
-                "residualVariance": sigma2_resid,
-                "row": {"f": f_row, "dfn": dfn_row, "dfd": dfd_r, "pValue": p_row, "stars": significance_stars(p_row)},
-                "column": {"f": f_col, "dfn": dfn_col, "dfd": dfd_c, "pValue": p_col, "stars": significance_stars(p_col)},
-                "interaction": {"f": f_int, "dfn": dfn_int, "dfd": dfd_i, "pValue": p_int, "stars": significance_stars(p_int)},
-            }
-        }
-    )
-    # Effective cell error variance for multiple comparisons combines subject + residual variance
-    # when comparing across subjects, or residual variance when comparing within subjects.
-    mc_ms = sigma2_resid + (sigma2_subj if repeated_factor != "columns" else 0.0)
-    mc_df = dfd_within
-    return scalars, table, mc_ms, mc_df
+SOURCES = {"interaction": "Interaction", "row": "Row factor", "column": "Column factor"}
+SUBJECTS = {"subject": "Subject", "rowBySubject": "Row factor × subject", "columnBySubject": "Column factor × subject"}
+ANOVA_COLUMNS = [
+    ("source", "Source of variation", "string"),
+    ("ss", "SS", "float64"),
+    ("df", "DF", "float64"),
+    ("ms", "MS", "float64"),
+    ("f", "F", "float64"),
+    ("pValue", "P value", "float64"),
+    ("pctVariation", "% of total variation", "float64"),
+    ("stars", "Summary", "string"),
+]
+
+
+def _cube(obs: list[GroupedObs], repeated_factor: str, R: int, C: int) -> tuple[np.ndarray, np.ndarray]:
+    index: dict[tuple[int, ...], int] = {}
+    for o in obs:
+        key = (o.rep_idx,) if repeated_factor == "both" else (o.col_idx if repeated_factor == "rows" else o.row_idx, o.rep_idx)
+        index.setdefault(key, len(index))
+    cube = np.full((len(index), R, C), np.nan)
+    group = np.array([0 if repeated_factor == "both" else key[0] for key in index])
+    for o in obs:
+        key = (o.rep_idx,) if repeated_factor == "both" else (o.col_idx if repeated_factor == "rows" else o.row_idx, o.rep_idx)
+        cube[index[key], o.row_idx, o.col_idx] = o.value
+    return cube, group
 
 
 def run_grouped_two_way_anova(
@@ -523,17 +377,30 @@ def run_grouped_two_way_anova(
         raise InvalidInputError("Missing required input slot 'sample'.", {"slot": "sample"})
     descriptor, table = inputs["sample"]
     row_labels, col_meta, obs = extract_grouped_table(descriptor, table)
+    R, C = len(row_labels), len(col_meta)
 
     model_kind = str(options.get("model", "ordinary"))
+    if model_kind not in MODELS:
+        raise InvalidInputError("Choose ordinary, repeated-measures or mixed-effects analysis.", {"field": "model"})
     confidence = float(options.get("confidenceLevel", 0.95))
     if not (0.5 <= confidence < 1.0):
         raise InvalidInputError("confidenceLevel must be in [0.5, 1.0).")
     alpha = 1.0 - confidence
-    mc_method = str(options.get("multipleComparisons", "tukey"))
-    compare_family = str(options.get("compareFamily", "withinRows"))
-    repeated_factor = str(options.get("repeatedFactor", "rows"))
+    method = str(options.get("multipleComparisons", "tukey"))
+    if method != "none" and method not in POOLED:
+        raise InvalidInputError(f"Unsupported multiple comparisons test '{method}'.", {"field": "multipleComparisons"})
+    family = str(options.get("compareFamily", "withinRows"))
+    if family not in FAMILIES:
+        raise InvalidInputError("Choose which means to compare.", {"field": "compareFamily"})
+    interaction = bool(options.get("includeInteraction", True))
 
-    cell_arrays, cell_rows = _cell_summaries(row_labels, col_meta, obs)
+    if options.get("controlRow") is not None:
+        # Settings name a row of the table. Rows without data are not part of the analysis.
+        places = {o.table_row: o.row_idx + 1 for o in obs}
+        options = {**options, "controlRow": places.get(options["controlRow"], 0)}
+
+    cells, cell_rows = _cell_summaries(row_labels, col_meta, obs)
+    counts = np.array([[cells[(r, c)].size for c in range(C)] for r in range(R)])
     cell_table = make_table(
         "cell_means",
         "Cell summaries",
@@ -548,153 +415,177 @@ def run_grouped_two_way_anova(
         cell_rows,
     )
     ctx.check_cancelled()
+    families = [] if method == "none" else _families(row_labels, col_meta, counts, family, method, options)
 
-    if model_kind == "reml":
+    if model_kind == "ordinary":
+        scalars, tables, estimate = _run_ordinary(cells, R, C, interaction, ctx)
+    else:
         if any(g.get("layout") in ("meanSdN", "meanSemN") for g in descriptor.get("groups", [])):
             raise InvalidInputError(
-                "Mixed-effects (REML) repeated-measures ANOVA requires raw subject-level replicates, not pre-aggregated Mean/SD/N or Mean/SEM/N subcolumns.",
+                "Repeated measures needs each subject's values. This table only holds means with SD or SEM.",
                 {"reason": "summaryLayoutNotSupportedForReml"},
             )
-        scalars, anova_tbl, mc_ms, mc_df = _run_reml_mixed_effects(
-            row_labels, col_meta, obs, repeated_factor, alpha, ctx
-        )
-        ctx.report_progress(0.6)
-        mc_records, mc_tbl = _run_simultaneous_mc(
-            row_labels, col_meta, cell_arrays, mc_ms, mc_df, mc_method, compare_family, alpha
-        )
-        ctx.report_progress(1.0)
-        mc_scalars = clean_scalars({"method": mc_method, "family": compare_family, "comparisons": mc_records})
-        return [
-            {"id": "anova", "title": "ANOVA / Fixed effects", "scalars": scalars, "tables": [anova_tbl]},
-            {"id": "multipleComparisons", "title": "Multiple comparisons", "scalars": mc_scalars, "tables": [mc_tbl]},
-            {"id": "cellMeans", "title": "Cell summaries", "scalars": {}, "tables": [cell_table]},
-        ]
-
-    if model_kind != "ordinary":
-        raise InvalidInputError(f"Unsupported two-way model '{model_kind}'. Expected 'ordinary' or 'reml'.")
-
-    df = pd.DataFrame(
-        [{"y": o.value, "row": f"R{o.row_idx}", "col": f"C{o.col_idx}"} for o in obs]
-    )
-    n_rows = len(row_labels)
-    n_cols = len(col_meta)
-    n_total = len(df)
-    has_replicates = n_total > n_rows * n_cols
-    empty_cells = sum(1 for arr in cell_arrays.values() if arr.size == 0)
-
-    if empty_cells > 0:
-        raise InvalidInputError(
-            f"Ordinary two-way ANOVA with interaction requires every row×column cell to have at least 1 value ({empty_cells} empty cells). Consider REML or fill missing cells.",
-            {"reason": "emptyCells", "emptyCells": empty_cells},
-        )
-
-    if has_replicates:
-        fit = smf.ols("y ~ C(row, Sum) * C(col, Sum)", data=df).fit()
-        aov = anova_lm(fit, typ=3)
-        ss_row = float(aov.loc["C(row, Sum)", "sum_sq"])
-        df_row = int(round(float(aov.loc["C(row, Sum)", "df"])))
-        f_row = sanitize_float(float(aov.loc["C(row, Sum)", "F"]))
-        p_row = sanitize_float(float(aov.loc["C(row, Sum)", "PR(>F)"]))
-
-        ss_col = float(aov.loc["C(col, Sum)", "sum_sq"])
-        df_col = int(round(float(aov.loc["C(col, Sum)", "df"])))
-        f_col = sanitize_float(float(aov.loc["C(col, Sum)", "F"]))
-        p_col = sanitize_float(float(aov.loc["C(col, Sum)", "PR(>F)"]))
-
-        ss_int = float(aov.loc["C(row, Sum):C(col, Sum)", "sum_sq"])
-        df_int = int(round(float(aov.loc["C(row, Sum):C(col, Sum)", "df"])))
-        f_int = sanitize_float(float(aov.loc["C(row, Sum):C(col, Sum)", "F"]))
-        p_int = sanitize_float(float(aov.loc["C(row, Sum):C(col, Sum)", "PR(>F)"]))
-
-        ss_res = float(aov.loc["Residual", "sum_sq"])
-        df_res = int(round(float(aov.loc["Residual", "df"])))
-        ms_row = ss_row / df_row
-        ms_col = ss_col / df_col
-        ms_int = ss_int / df_int
-        ms_res = ss_res / df_res
-        ss_total = float(np.sum((df["y"].to_numpy() - float(df["y"].mean())) ** 2))
-        pct = lambda s: (100.0 * s / ss_total) if ss_total > 0 else 0.0
-
-        anova_rows = [
-            ["Interaction", ss_int, df_int, ms_int, f_int, p_int, pct(ss_int), significance_stars(p_int)],
-            ["Row factor", ss_row, df_row, ms_row, f_row, p_row, pct(ss_row), significance_stars(p_row)],
-            ["Column factor", ss_col, df_col, ms_col, f_col, p_col, pct(ss_col), significance_stars(p_col)],
-            ["Residual", ss_res, df_res, ms_res, None, None, pct(ss_res), None],
-            ["Total", ss_total, n_total - 1, None, None, None, 100.0, None],
-        ]
-        scalars = clean_scalars(
-            {
-                "anova": {
-                    "model": "ordinary",
-                    "interaction": {"ss": ss_int, "df": df_int, "ms": ms_int, "f": f_int, "pValue": p_int, "stars": significance_stars(p_int)},
-                    "row": {"ss": ss_row, "df": df_row, "ms": ms_row, "f": f_row, "pValue": p_row, "stars": significance_stars(p_row)},
-                    "column": {"ss": ss_col, "df": df_col, "ms": ms_col, "f": f_col, "pValue": p_col, "stars": significance_stars(p_col)},
-                    "residual": {"ss": ss_res, "df": df_res, "ms": ms_res},
-                    "totalSs": ss_total,
-                }
-            }
-        )
-    else:
-        ctx.warn(
-            "noReplicatesAdditiveModel",
-            "No replicate measurements per cell; fitting main-effects-only model using interaction as residual error.",
-        )
-        fit = smf.ols("y ~ C(row, Sum) + C(col, Sum)", data=df).fit()
-        aov = anova_lm(fit, typ=3)
-        ss_row = float(aov.loc["C(row, Sum)", "sum_sq"])
-        df_row = int(round(float(aov.loc["C(row, Sum)", "df"])))
-        f_row = sanitize_float(float(aov.loc["C(row, Sum)", "F"]))
-        p_row = sanitize_float(float(aov.loc["C(row, Sum)", "PR(>F)"]))
-        ss_col = float(aov.loc["C(col, Sum)", "sum_sq"])
-        df_col = int(round(float(aov.loc["C(col, Sum)", "df"])))
-        f_col = sanitize_float(float(aov.loc["C(col, Sum)", "F"]))
-        p_col = sanitize_float(float(aov.loc["C(col, Sum)", "PR(>F)"]))
-        ss_res = float(aov.loc["Residual", "sum_sq"])
-        df_res = int(round(float(aov.loc["Residual", "df"])))
-        ms_row, ms_col, ms_res = ss_row / df_row, ss_col / df_col, ss_res / df_res
-        ss_total = float(np.sum((df["y"].to_numpy() - float(df["y"].mean())) ** 2))
-        pct = lambda s: (100.0 * s / ss_total) if ss_total > 0 else 0.0
-        anova_rows = [
-            ["Row factor", ss_row, df_row, ms_row, f_row, p_row, pct(ss_row), significance_stars(p_row)],
-            ["Column factor", ss_col, df_col, ms_col, f_col, p_col, pct(ss_col), significance_stars(p_col)],
-            ["Residual (no-replicate error)", ss_res, df_res, ms_res, None, None, pct(ss_res), None],
-            ["Total", ss_total, n_total - 1, None, None, None, 100.0, None],
-        ]
-        scalars = clean_scalars(
-            {
-                "anova": {
-                    "model": "ordinaryAdditive",
-                    "row": {"ss": ss_row, "df": df_row, "ms": ms_row, "f": f_row, "pValue": p_row, "stars": significance_stars(p_row)},
-                    "column": {"ss": ss_col, "df": df_col, "ms": ms_col, "f": f_col, "pValue": p_col, "stars": significance_stars(p_col)},
-                    "residual": {"ss": ss_res, "df": df_res, "ms": ms_res},
-                    "totalSs": ss_total,
-                }
-            }
-        )
-
-    anova_tbl = make_table(
-        "two_way_anova",
-        "Ordinary two-way ANOVA (Type III SS)",
-        [
-            ("source", "Source of variation", "string"),
-            ("ss", "SS", "float64"),
-            ("df", "DF", "int64"),
-            ("ms", "MS", "float64"),
-            ("f", "F", "float64"),
-            ("pValue", "P value", "float64"),
-            ("pctVariation", "% of total variation", "float64"),
-            ("stars", "Summary", "string"),
-        ],
-        anova_rows,
-    )
+        scalars, tables, estimate = _run_repeated(obs, R, C, options, model_kind == "reml", interaction, ctx)
     ctx.report_progress(0.6)
-    mc_records, mc_tbl = _run_simultaneous_mc(
-        row_labels, col_meta, cell_arrays, ms_res, float(df_res), mc_method, compare_family, alpha
-    )
+    records, mc_table, skipped = _compare(families, method, family, alpha, estimate)
+    if skipped:
+        ctx.warn("comparisonsSkipped", f"{skipped} comparison(s) were left out because they have too few values.")
     ctx.report_progress(1.0)
-    mc_scalars = clean_scalars({"method": mc_method, "family": compare_family, "comparisons": mc_records})
     return [
-        {"id": "anova", "title": "ANOVA / Fixed effects", "scalars": scalars, "tables": [anova_tbl]},
-        {"id": "multipleComparisons", "title": "Multiple comparisons", "scalars": mc_scalars, "tables": [mc_tbl]},
+        {"id": "anova", "title": "ANOVA / Fixed effects", "scalars": clean_scalars({"anova": scalars}), "tables": tables},
+        {
+            "id": "multipleComparisons",
+            "title": "Multiple comparisons",
+            "scalars": clean_scalars({"method": method, "family": family, "comparisons": records}),
+            "tables": [mc_table],
+        },
         {"id": "cellMeans", "title": "Cell summaries", "scalars": {}, "tables": [cell_table]},
     ]
+
+
+def _run_ordinary(cells, R: int, C: int, interaction: bool, ctx: AnalysisContext):
+    n = np.array([[cells[(r, c)].size for c in range(C)] for r in range(R)])
+    if interaction and n.max() == 1:
+        interaction = False
+        ctx.warn(
+            "noReplicatesAdditiveModel",
+            "There are no replicates, so the interaction cannot be tested. The model assumes there is none.",
+        )
+    if interaction and (n == 0).any():
+        empty = int((n == 0).sum())
+        raise InvalidInputError(
+            f"{empty} combination(s) of row and column have no value, so the interaction cannot be tested. "
+            "Fill them in, or turn off the interaction term.",
+            {"reason": "emptyCells", "emptyCells": empty},
+        )
+    fit = _ordinary(cells, R, C, interaction)
+    df_res, ss_res, total = fit["df_res"], fit["ss_res"], fit["total"]
+    if df_res < 1:
+        raise InvalidInputError("There are too few values to estimate the residual variation.")
+    if ss_res <= 1e-24 * max(total, 1e-300):
+        raise NumericalFailureError(
+            "The values within each group do not vary, so there is nothing to test against.",
+            {"reason": "zeroResidualVariance"},
+        )
+    ms_res = ss_res / df_res
+    scalars: dict[str, Any] = {
+        "model": "ordinary" if interaction else "ordinaryAdditive",
+        "residual": {"ss": ss_res, "df": df_res, "ms": ms_res},
+        "totalSs": total,
+    }
+    rows = []
+    for key in ("interaction", "row", "column"):
+        if key not in fit["ss"]:
+            continue
+        ss, df = fit["ss"][key]
+        f = ss / df / ms_res
+        p = float(sp_stats.f.sf(f, df, df_res))
+        scalars[key] = {"ss": ss, "df": df, "ms": ss / df, "f": f, "pValue": p, "stars": significance_stars(p)}
+        rows.append([SOURCES[key], ss, df, ss / df, f, p, 100.0 * ss / total, significance_stars(p)])
+    rows.append(["Residual", ss_res, df_res, ms_res, None, None, 100.0 * ss_res / total, None])
+    rows.append(["Total", total, fit["N"] - 1, None, None, None, None, None])
+    title = "Ordinary two-way ANOVA" + ("" if interaction else " without interaction")
+    fitted, cov = fit["fitted"], fit["cov"]
+
+    def estimate(a: Cell, b: Cell):
+        w = _weights((R, C), a, b)
+        if cov is None:
+            spread = np.where(w != 0, w**2 / np.maximum(n, 1), 0.0)
+            variance = float(spread.sum())
+        else:
+            variance = float(w.ravel() @ cov @ w.ravel())
+        size = lambda k: float(1.0 / _spread(n, k))
+        return float((w * fitted).sum()), math.sqrt(ms_res * variance), float(df_res), size(a), size(b)
+
+    return scalars, [make_table("two_way_anova", title, ANOVA_COLUMNS, rows)], estimate
+
+
+def _spread(n: np.ndarray, k: Cell) -> float:
+    r, c = k
+    if r < 0:
+        return float((1.0 / np.maximum(n[:, c], 1)).sum()) / n.shape[0] ** 2
+    if c < 0:
+        return float((1.0 / np.maximum(n[r], 1)).sum()) / n.shape[1] ** 2
+    return 1.0 / max(1, n[r, c])
+
+
+def _run_repeated(obs, R: int, C: int, options: dict[str, Any], force_mixed: bool, interaction: bool, ctx: AnalysisContext):
+    factor = str(options.get("repeatedFactor", "rows"))
+    if factor not in ("rows", "columns", "both"):
+        raise InvalidInputError("Choose which factor is matched: rows, columns or both.", {"field": "repeatedFactor"})
+    sphericity = bool(options.get("assumeSphericity", False))
+    cube, group = _cube(obs, factor, R, C)
+    fit = repeated.fit(cube, group, factor, sphericity, force_mixed, interaction)
+    if fit.method == "mixed" and not force_mixed:
+        ctx.warn("mixedModel", "Some values are missing, so a mixed-effects model was used. Every subject is still included.")
+    if fit.method == "mixed" and fit.on_boundary:
+        ctx.warn(
+            "remlBoundaryZeroVariance",
+            "Matching explains none of the variation for at least one term, so its variance is estimated as zero.",
+        )
+    scalars: dict[str, Any] = {
+        "model": "reml" if fit.method == "mixed" else "repeatedMeasures",
+        "repeatedFactor": factor,
+        "assumeSphericity": sphericity,
+        "nObservations": fit.n_values,
+        "nSubjects": fit.n_subjects,
+        "residualVariance": fit.residual_ms,
+    }
+    order = [k for k in ("interaction", "row", "column") if k in fit.effects]
+    for key in order:
+        e = fit.effects[key]
+        scalars[key] = {
+            "ss": e.ss, "df": e.df, "ms": e.ms, "f": e.f, "dfn": e.dfn, "dfd": e.dfd, "pValue": e.p,
+            "epsilon": e.epsilon, "stars": significance_stars(e.p),
+        }
+    note = "sphericity assumed" if sphericity else "Geisser–Greenhouse correction"
+    tests = make_table(
+        "reml_fixed_effects" if fit.method == "mixed" else "rm_tests",
+        ("Mixed-effects analysis" if fit.method == "mixed" else "Repeated-measures two-way ANOVA") + f" ({note})",
+        [
+            ("source", "Source of variation", "string"),
+            ("f", "F", "float64"),
+            ("dfn", "DFn", "float64"),
+            ("dfd", "DFd", "float64"),
+            ("epsilon", "Epsilon", "float64"),
+            ("pValue", "P value", "float64"),
+            ("stars", "Summary", "string"),
+        ],
+        [[SOURCES[k], e.f, e.dfn, e.dfd, e.epsilon, e.p, significance_stars(e.p)] for k in order for e in [fit.effects[k]]],
+    )
+    tables = [tests]
+    if fit.method == "mixed":
+        scalars["subjectVariance"] = fit.variances["subject"]
+        scalars["variances"] = fit.variances
+        tables.append(_variance_table(fit))
+    else:
+        pct = lambda ss: 100.0 * ss / fit.total_ss
+        rows = [[SOURCES[k], e.ss, e.df, e.ms, e.f, e.p, pct(e.ss), significance_stars(e.p)] for k in order for e in [fit.effects[k]]]
+        for e in fit.subject_terms:
+            rows.append([SUBJECTS[e.key], e.ss, e.df, e.ms, e.f, e.p, pct(e.ss), None if e.p is None else significance_stars(e.p)])
+        rows.append(["Residual", fit.residual_ss, fit.residual_df, fit.residual_ms, None, None, pct(fit.residual_ss), None])
+        tables.append(make_table("two_way_anova", "Sums of squares", ANOVA_COLUMNS, rows))
+        scalars["residual"] = {"ss": fit.residual_ss, "df": fit.residual_df, "ms": fit.residual_ms}
+        scalars["totalSs"] = fit.total_ss
+
+    seen = ~np.isnan(cube)
+    n = seen.sum(0)
+
+    def pick(k: Cell) -> np.ndarray:
+        r, c = k
+        if r >= 0 and c >= 0:
+            return cube[:, r, c]
+        return repeated._nan_mean(cube[:, :, c] if r < 0 else cube[:, r, :], 1)
+
+    def estimate(a: Cell, b: Cell):
+        w = _weights((R, C), a, b)
+        diff = float((w * fit.cells).sum())
+        sizes = 1.0 / _spread(n, a), 1.0 / _spread(n, b)
+        if sphericity:
+            se, df = repeated.weights_error(fit, w)
+            return diff, se, df, *sizes
+        matched = factor == "both" or (a[1] == b[1] if factor == "rows" else a[0] == b[0])
+        found = repeated.individual_error(pick(a), pick(b), matched)
+        return None if found is None else (*found, *sizes)
+
+    return scalars, tables, estimate

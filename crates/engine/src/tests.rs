@@ -942,7 +942,8 @@ fn pzfx_import_nested_survival_contingency_and_parts() {
 fn layout_info_and_pipeline_are_live_and_atomic() {
     let mut s = setup(columns());
     paste(&mut s, "1\t2\n3\t4").unwrap();
-    s.dispatch(json!({"op":"createAnalysis","source":"t1","operation":"column.describe"}))
+    s.dispatch(json!({"op":"createAnalysis","source":"t1","operation":"column.describe",
+        "options":{"confidenceLevel":0.95,"quartileMethod":"weibull"}}))
         .unwrap();
     let graph = s
         .dispatch(json!({"op":"createGraph","source":"t1","title":"Test graph"}))

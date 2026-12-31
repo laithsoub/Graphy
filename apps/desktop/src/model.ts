@@ -275,429 +275,302 @@ export type AnalysisCatalogItem = {
   version: number;
   schema: Kind;
   title: string;
+  /** When to use it, in one plain sentence. */
   summary: string;
-  defaultOptions: Record<string, unknown>;
+  /** Shown first. The rest sit behind “Show all”. */
+  common: boolean;
 };
 
+const item = (
+  operation: string,
+  schema: Kind,
+  title: string,
+  summary: string,
+  common = false,
+): AnalysisCatalogItem => ({ operation, version: 1, schema, title, summary, common });
+
 export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
-  {
-    operation: "variables.correlation",
-    version: 1,
-    schema: "multipleVariables",
-    title: "Correlation matrix",
-    summary:
-      "Compare continuous variables using Pearson or Spearman correlation and two-sided P values.",
-    defaultOptions: {},
-  },
-  {
-    operation: "variables.pca",
-    version: 1,
-    schema: "multipleVariables",
-    title: "Principal component analysis",
-    summary:
-      "Explore variation with a scree plot, component weights and case scores.",
-    defaultOptions: {},
-  },
-  {
-    operation: "variables.linear",
-    version: 1,
-    schema: "multipleVariables",
-    title: "Multiple linear regression",
-    summary:
-      "Fit a continuous response using numeric and categorical predictors. Includes 95% confidence intervals and residuals.",
-    defaultOptions: {},
-  },
-  {
-    operation: "variables.logistic",
-    version: 1,
-    schema: "multipleVariables",
-    title: "Binary logistic regression",
-    summary:
-      "Model a 0/1 outcome (including calculated thresholds) with explicit reference levels, odds ratios, ROC curve, classification table and separation diagnostics.",
-    defaultOptions: { cutoff: 0.5, confidenceLevel: 0.95 },
-  },
-  {
-    operation: "variables.poisson",
-    version: 1,
-    schema: "multipleVariables",
-    title: "Poisson regression",
-    summary:
-      "Model nonnegative count outcomes with log-link incidence rate ratios, deviance and overdispersion check.",
-    defaultOptions: { confidenceLevel: 0.95 },
-  },
-  {
-    operation: "variables.cox",
-    version: 1,
-    schema: "multipleVariables",
-    title: "Cox proportional hazards",
-    summary:
-      "Time-to-event regression (Breslow partial likelihood) with hazard ratios, CIs, LRT/Wald/Score tests and Harrell's C-index.",
-    defaultOptions: { confidenceLevel: 0.95 },
-  },
-  {
-    operation: "nested.analyze",
-    version: 1,
-    schema: "nested",
-    title: "Nested t test / one-way ANOVA",
-    summary:
-      "Hierarchical mixed-effects (REML) model accounting for subcolumn clustering, ICC, Satterthwaite df and multiple comparisons.",
-    defaultOptions: { multipleComparisons: "tukey", confidenceLevel: 0.95 },
-  },
-  {
-    operation: "contingency.independence",
-    version: 1,
-    schema: "contingency",
-    title: "Contingency analysis",
-    summary:
-      "Pearson χ² and expected counts. For 2 × 2 tables, also compute two-sided Fisher, relative risk, odds ratio and diagnostic proportions. First row = positive test or exposure, first column = positive outcome.",
-    defaultOptions: {},
-  },
-  {
-    operation: "survival.kaplan_meier",
-    version: 1,
-    schema: "survival",
-    title: "Kaplan–Meier survival",
-    summary:
-      "Estimate survival and median time by group. Compare groups with log-rank and Gehan–Breslow tests. Enter 1 for an event and 0 for censoring.",
-    defaultOptions: {},
-  },
-  {
-    operation: "partsOfWhole.shares",
-    version: 1,
-    schema: "partsOfWhole",
-    title: "Parts of whole",
-    summary:
-      "Normalize the included values to fractions and percentages. Blank or excluded parts are omitted.",
-    defaultOptions: {},
-  },
-  {
-    operation: "column.describe",
-    version: 1,
-    schema: "column",
-    title: "Descriptive statistics",
-    summary:
-      "N, exclusions, mean, SD, SEM, CI, quartiles, CV and geometric mean.",
-    defaultOptions: { confidenceLevel: 0.95, quartileMethod: "weibull" },
-  },
-  {
-    operation: "column.ttest",
-    version: 1,
-    schema: "column",
-    title: "t tests & nonparametric",
-    summary:
-      "Unpaired, Welch, paired, one-sample t test, Mann–Whitney and Wilcoxon.",
-    defaultOptions: {
-      testType: "unpaired",
-      tail: "twoSided",
-      confidenceLevel: 0.95,
-    },
-  },
-  {
-    operation: "column.one_way_anova",
-    version: 1,
-    schema: "column",
-    title: "One-way ANOVA",
-    summary:
-      "Ordinary, Welch, Brown–Forsythe, repeated-measures or Kruskal–Wallis with multiple comparisons.",
-    defaultOptions: {
-      model: "ordinary",
-      multipleComparisons: "tukey",
-      confidenceLevel: 0.95,
-    },
-  },
-  {
-    operation: "column.normality",
-    version: 1,
-    schema: "column",
-    title: "Normality & lognormality",
-    summary:
-      "Shapiro–Wilk, D'Agostino–Pearson, Anderson–Darling, Lilliefors and normal vs lognormal AICc.",
-    defaultOptions: { alpha: 0.05, testLognormal: true },
-  },
-  {
-    operation: "column.rout",
-    version: 1,
-    schema: "column",
-    title: "Identify outliers (ROUT)",
-    summary:
-      "Motulsky & Brown robust FDR outlier detection or Grubbs' test with cleaned output.",
-    defaultOptions: { method: "rout", qPercent: 1.0, alpha: 0.05 },
-  },
-  {
-    operation: "column.roc",
-    version: 1,
-    schema: "column",
-    title: "ROC curve",
-    summary:
-      "Empirical ROC curve, AUC with Hanley–McNeil & DeLong SE, Wilson CIs and Youden optimal cutoff.",
-    defaultOptions: {
-      controlColumn: 0,
-      patientColumn: 1,
-      direction: "higher",
-      confidenceLevel: 0.95,
-    },
-  },
-  {
-    operation: "grouped.two_way_anova",
-    version: 1,
-    schema: "grouped",
-    title: "Two-way ANOVA / REML",
-    summary:
-      "Type III two-way ANOVA or REML mixed-effects model with simultaneous multiple comparisons.",
-    defaultOptions: {
-      model: "ordinary",
-      repeatedFactor: "rows",
-      multipleComparisons: "tukey",
-      compareFamily: "withinRows",
-      confidenceLevel: 0.95,
-    },
-  },
-  {
-    operation: "xy.linear_regression",
-    version: 1,
-    schema: "xy",
-    title: "Simple linear regression",
-    summary:
-      "OLS or forced-origin line fit, 95% bands, runs test, lack-of-fit and slope comparison.",
-    defaultOptions: {
-      replicatesMode: "individual",
-      forceOrigin: false,
-      confidenceLevel: 0.95,
-    },
-  },
-  {
-    operation: "xy.nonlinear_regression",
-    version: 1,
-    schema: "xy",
-    title: "Nonlinear regression",
-    summary:
-      "Fit 4PL, 5PL, Michaelis–Menten, association, decay, binding, Gaussian or Lorentzian peaks, quadratic and custom equations.",
-    defaultOptions: {
-      model: "fourPL",
-      xScale: "linear",
-      weighting: "none",
-      objective: "leastSquares",
-      confidenceLevel: 0.95,
-    },
-  },
-  {
-    operation: "xy.compare_models",
-    version: 1,
-    schema: "xy",
-    title: "Compare models (F test & AICc)",
-    summary:
-      "Extra sum-of-squares F test and AICc comparing two equations or shared vs individual curves.",
-    defaultOptions: {
-      mode: "twoModels",
-      alpha: 0.05,
-      modelA: {
-        model: "fourPL",
-        xScale: "linear",
-        constraints: { HillSlope: { fixed: 1.0 } },
-      },
-      modelB: { model: "fourPL", xScale: "linear" },
-    },
-  },
-  {
-    operation: "xy.area_under_curve",
-    version: 1,
-    schema: "xy",
-    title: "Area under curve (AUC)",
-    summary:
-      "Exact baseline-crossing trapezoidal positive/negative/net AUC, replicate SE and peak table.",
-    defaultOptions: { baseline: 0, ignorePeaksBelow: 0 },
-  },
-  {
-    operation: "column.frequency",
-    version: 1,
-    schema: "column",
-    title: "Frequency distribution",
-    summary:
-      "Pool the range across samples. Bins include their left edge and the last bin includes the maximum.",
-    defaultOptions: { bins: 10 },
-  },
-  {
-    operation: "column.qq",
-    version: 1,
-    schema: "column",
-    title: "Normal Q–Q plot",
-    summary:
-      "Compare ordered observations with normal quantiles using sample mean and SD.",
-    defaultOptions: {},
-  },
-  {
-    operation: "column.goodness",
-    version: 1,
-    schema: "column",
-    title: "Observed vs. expected",
-    summary:
-      "Pearson goodness of fit. Match counts by row, omitting incomplete pairs. Expected totals must equal observed totals.",
-    defaultOptions: {},
-  },
-  {
-    operation: "column.stack",
-    version: 1,
-    schema: "column",
-    title: "Stack of P values",
-    summary: "Adjust all included P values together as one family.",
-    defaultOptions: { alpha: 0.05, correction: "bh" },
-  },
-  {
-    operation: "xy.calculus",
-    version: 1,
-    schema: "xy",
-    title: "Smooth, differentiate and integrate",
-    summary:
-      "Sort included row means by X. Smooth with a centered, edge-truncated mean. Differentiate and integrate the unsmoothed means across gaps. Dates use days.",
-    defaultOptions: { window: 3 },
-  },
-  {
-    operation: "variables.parallel",
-    version: 1,
-    schema: "multipleVariables",
-    title: "PCA parallel analysis",
-    summary:
-      "Retain consecutive components exceeding the 95th percentile of independently permuted columns.",
-    defaultOptions: { iterations: 100, seed: 42 },
-  },
-  {
-    operation: "variables.hierarchical",
-    version: 1,
-    schema: "multipleVariables",
-    title: "Hierarchical clustering",
-    summary:
-      "Cluster complete cases by Euclidean distance. Return leaf order and all merges.",
-    defaultOptions: { clusters: 2, linkage: "ward" },
-  },
-  {
-    operation: "variables.kmeans",
-    version: 1,
-    schema: "multipleVariables",
-    title: "K-means clustering",
-    summary:
-      "Seeded K-means++ starts with Euclidean distance. Return membership and centers in original units.",
-    defaultOptions: { clusters: 2, seed: 42, starts: 10 },
-  },
-  {
-    operation: "column.ratio",
-    version: 1,
-    schema: "column",
-    title: "Ratio paired t test",
-    summary:
-      "Two-sided t test on log A/B for complete positive pairs with a 95% confidence interval.",
-    defaultOptions: {},
-  },
-  {
-    operation: "column.agreement",
-    version: 1,
-    schema: "column",
-    title: "Bland–Altman plot",
-    summary:
-      "Compare paired methods using mean difference and limits of agreement at ±1.96 SD.",
-    defaultOptions: {},
-  },
-  {
-    operation: "column.ks",
-    version: 1,
-    schema: "column",
-    title: "Two-sample Kolmogorov–Smirnov",
-    summary:
-      "Two-sided comparison of two independent continuous distributions.",
-    defaultOptions: {},
-  },
-  {
-    operation: "column.friedman",
-    version: 1,
-    schema: "column",
-    title: "Friedman test",
-    summary:
-      "Match all populated columns by row. Use complete blocks and correct for ties. Report Kendall’s W.",
-    defaultOptions: {},
-  },
-  {
-    operation: "column.pairwise",
-    version: 1,
-    schema: "column",
-    title: "Pairwise comparisons",
-    summary:
-      "Compare all independent samples using unequal-variance methods or rank-based Dunn tests.",
-    defaultOptions: { postHoc: "gamesHowell" },
-  },
-  {
-    operation: "grouped.screen",
-    version: 1,
-    schema: "grouped",
-    title: "Multiple tests by row",
-    summary:
-      "Compare two groups of raw replicates, adjust across rows and plot log₂ fold change against adjusted P. Paired methods match subcolumns.",
-    defaultOptions: { correction: "bh", alpha: 0.05, screenMethod: "welch" },
-  },
-  {
-    operation: "contingency.trend",
-    version: 1,
-    schema: "contingency",
-    title: "Chi-square for trend",
-    summary:
-      "Cochran–Armitage test of the first outcome across equally spaced, ordered rows. Use two outcome columns.",
-    defaultOptions: {},
-  },
-  {
-    operation: "survival.comparison",
-    version: 1,
-    schema: "survival",
-    title: "Survival trend and risk sets",
-    summary:
-      "Log-rank trend in column order and numbers at risk. Two groups also yield hazard ratios assuming proportional hazards.",
-    defaultOptions: {},
-  },
-  {
-    operation: "variables.factorial",
-    version: 1,
-    schema: "multipleVariables",
-    title: "Three-way and multifactor ANOVA",
-    summary:
-      "Full factorial Type III model with all interactions. Use independent cases, replicated data and every combination of factor levels.",
-    defaultOptions: {},
-  },
-  {
-    operation: "column.power",
-    version: 1,
-    schema: "column",
-    title: "Sample size and power",
-    summary:
-      "Two-sided t test planning. N is per independent group or the number of pairs. Uses design parameters only.",
-    defaultOptions: {
-      n: 30,
-      power: 0.8,
-      alpha: 0.05,
-      effect: 0.5,
-      design: "independent",
-    },
-  },
-  {
-    operation: "column.monte_carlo",
-    version: 1,
-    schema: "column",
-    title: "Monte Carlo simulation",
-    summary:
-      "Simulate pooled t tests for two independent normal groups with unit SD. The table values are ignored.",
-    defaultOptions: {
-      iterations: 1000,
-      seed: 42,
-      n: 30,
-      alpha: 0.05,
-      effect: 0.5,
-    },
-  },
-  {
-    operation: "contingency.simulate",
-    version: 1,
-    schema: "contingency",
-    title: "Simulate 2 × 2 table",
-    summary:
-      "Generate independent binomial event counts for two groups using the parameters below. The source counts are ignored.",
-    defaultOptions: { nA: 50, nB: 50, probA: 0.3, probB: 0.5, seed: 42 },
-  },
+  item(
+    "variables.correlation",
+    "multipleVariables",
+    "Correlation matrix",
+    "See which variables rise and fall together.",
+    true,
+  ),
+  item(
+    "variables.pca",
+    "multipleVariables",
+    "Principal component analysis",
+    "Summarise many variables with a few components.",
+    true,
+  ),
+  item(
+    "variables.linear",
+    "multipleVariables",
+    "Multiple linear regression",
+    "Predict a measurement from several variables.",
+    true,
+  ),
+  item(
+    "variables.logistic",
+    "multipleVariables",
+    "Binary logistic regression",
+    "Predict a yes/no outcome from several variables.",
+    true,
+  ),
+  item(
+    "variables.poisson",
+    "multipleVariables",
+    "Poisson regression",
+    "Predict a count from several variables.",
+  ),
+  item(
+    "variables.cox",
+    "multipleVariables",
+    "Cox proportional hazards",
+    "Relate survival time to several variables.",
+  ),
+  item(
+    "variables.parallel",
+    "multipleVariables",
+    "PCA parallel analysis",
+    "Find how many principal components to keep.",
+  ),
+  item(
+    "variables.hierarchical",
+    "multipleVariables",
+    "Hierarchical clustering",
+    "Group similar rows into a tree.",
+  ),
+  item(
+    "variables.kmeans",
+    "multipleVariables",
+    "K-means clustering",
+    "Split rows into a set number of groups.",
+  ),
+  item(
+    "variables.factorial",
+    "multipleVariables",
+    "Three-way and multifactor ANOVA",
+    "Test 2 to 6 factors and their interactions.",
+  ),
+  item(
+    "nested.analyze",
+    "nested",
+    "Nested t test / one-way ANOVA",
+    "Compare groups when each has several subgroups of repeats.",
+    true,
+  ),
+  item(
+    "contingency.independence",
+    "contingency",
+    "Contingency analysis",
+    "Chi-square and Fisher's tests, relative risk and odds ratio. Put the exposed or test-positive group in the first row and the outcome in the first column.",
+    true,
+  ),
+  item(
+    "survival.kaplan_meier",
+    "survival",
+    "Kaplan–Meier survival",
+    "Survival curves, median survival and log-rank test. Enter 1 for an event and 0 for censored.",
+    true,
+  ),
+  item(
+    "partsOfWhole.shares",
+    "partsOfWhole",
+    "Parts of whole",
+    "Turn values into fractions and percentages.",
+    true,
+  ),
+  item(
+    "column.describe",
+    "column",
+    "Descriptive statistics",
+    "Mean, SD, SEM, median, quartiles and more for each column.",
+    true,
+  ),
+  item(
+    "column.ttest",
+    "column",
+    "t tests & nonparametric",
+    "Compare two groups, or one group with a known value.",
+    true,
+  ),
+  item(
+    "column.one_way_anova",
+    "column",
+    "One-way ANOVA",
+    "Compare three or more groups, matched or not, with multiple comparisons.",
+    true,
+  ),
+  item(
+    "column.normality",
+    "column",
+    "Normality & lognormality",
+    "Check whether values follow a bell-shaped distribution.",
+    true,
+  ),
+  item(
+    "column.rout",
+    "column",
+    "Identify outliers (ROUT)",
+    "Find values too far from the rest to be chance.",
+    true,
+  ),
+  item(
+    "column.roc",
+    "column",
+    "ROC curve",
+    "See how well a measurement separates patients from controls.",
+  ),
+  item(
+    "grouped.two_way_anova",
+    "grouped",
+    "Two-way ANOVA / mixed model",
+    "Test two factors and their interaction, matched or not.",
+    true,
+  ),
+  item(
+    "xy.linear_regression",
+    "xy",
+    "Simple linear regression",
+    "Fit a straight line and test whether its slope is zero.",
+    true,
+  ),
+  item(
+    "xy.nonlinear_regression",
+    "xy",
+    "Nonlinear regression",
+    "Fit a curve such as dose-response, enzyme kinetics, decay or your own equation.",
+    true,
+  ),
+  item(
+    "xy.compare_models",
+    "xy",
+    "Compare models (F test & AICc)",
+    "Find which equation fits better, or whether curves differ.",
+    true,
+  ),
+  item(
+    "xy.area_under_curve",
+    "xy",
+    "Area under curve (AUC)",
+    "Measure the area above a baseline and list the peaks.",
+    true,
+  ),
+  item(
+    "column.frequency",
+    "column",
+    "Frequency distribution",
+    "Count how many values fall in each range.",
+  ),
+  item(
+    "column.qq",
+    "column",
+    "Normal Q–Q plot",
+    "Compare values with a normal distribution by eye.",
+  ),
+  item(
+    "column.goodness",
+    "column",
+    "Observed vs. expected",
+    "Test whether counts match what you expected.",
+  ),
+  item(
+    "column.stack",
+    "column",
+    "Stack of P values",
+    "Correct a list of P values for multiple testing.",
+  ),
+  item(
+    "xy.calculus",
+    "xy",
+    "Smooth, differentiate and integrate",
+    "Smooth a curve and find its slope and running area.",
+  ),
+  item(
+    "column.ratio",
+    "column",
+    "Ratio paired t test",
+    "Compare matched pairs by their ratio.",
+  ),
+  item(
+    "column.agreement",
+    "column",
+    "Bland–Altman plot",
+    "Check how well two methods agree.",
+  ),
+  item(
+    "column.ks",
+    "column",
+    "Two-sample Kolmogorov–Smirnov",
+    "Compare the shape of two distributions.",
+  ),
+  item(
+    "column.friedman",
+    "column",
+    "Friedman test",
+    "Compare matched columns by rank. Also under One-way ANOVA, with comparisons.",
+  ),
+  item(
+    "column.pairwise",
+    "column",
+    "Pairwise comparisons",
+    "Compare every pair of groups with unequal spread. Also under One-way ANOVA.",
+  ),
+  item(
+    "grouped.screen",
+    "grouped",
+    "Multiple t tests (one per row)",
+    "Compare two groups in every row and correct for testing many rows.",
+    true,
+  ),
+  item(
+    "contingency.trend",
+    "contingency",
+    "Chi-square for trend",
+    "Test for a steady trend across ordered rows. Needs two outcome columns.",
+  ),
+  item(
+    "survival.comparison",
+    "survival",
+    "Survival trend and risk sets",
+    "Test for a trend across ordered groups and list numbers at risk.",
+  ),
+  item(
+    "column.power",
+    "column",
+    "Sample size and power",
+    "Plan how many subjects a t test needs. Ignores the table's values.",
+  ),
+  item(
+    "column.monte_carlo",
+    "column",
+    "Monte Carlo simulation",
+    "Simulate many t tests to see how often they succeed. Ignores the table's values.",
+  ),
+  item(
+    "contingency.simulate",
+    "contingency",
+    "Simulate 2 × 2 table",
+    "Generate random counts for two groups. Ignores the table's values.",
+  ),
+];
+
+/** Column analyses that also accept the data sets of XY and Grouped tables. */
+const BY_DATA_SET = new Set(
+  "agreement describe frequency friedman ks normality one_way_anova pairwise qq ratio rout ttest"
+    .split(" ")
+    .map((name) => "column." + name),
+);
+export const analysesFor = (kind: Kind) => [
+  ...ANALYSIS_CATALOG.filter((a) => a.schema === kind),
+  ...(kind === "xy" || kind === "column"
+    ? ANALYSIS_CATALOG.filter((a) => a.operation === "grouped.two_way_anova").map((a) => ({ ...a, common: false }))
+    : []),
+  ...(kind === "xy" || kind === "grouped"
+    ? ANALYSIS_CATALOG.filter((a) => BY_DATA_SET.has(a.operation)).map((a) => ({ ...a, common: false }))
+    : []),
 ];
 
 export type ValueModeOption =

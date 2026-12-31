@@ -24,6 +24,11 @@ pub fn save(writer: impl Write + Seek, data: &str) -> Result<(), String> {
     z.finish().map_err(|e| e.to_string())?;
     Ok(())
 }
+/// Prism's own files are ZIP containers too, so look for Graphy's manifest.
+pub fn is_graphy(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK")
+        && ZipArchive::new(Cursor::new(bytes)).is_ok_and(|z| z.index_for_name("manifest.json").is_some())
+}
 pub fn open(bytes: Vec<u8>) -> Result<String, String> {
     if !bytes.starts_with(b"PK") {
         return Ok(String::from_utf8(bytes)
@@ -67,5 +72,9 @@ mod tests {
             assert_eq!(open(out.into_inner()).unwrap(), src);
         }
         assert!(open(b"PK broken".to_vec()).is_err());
+        assert!(!is_graphy(b"PK broken"));
+        let mut out = Cursor::new(Vec::new());
+        save(&mut out, r#"{"fileVersion":4,"x":1}"#).unwrap();
+        assert!(is_graphy(out.get_ref()));
     }
 }

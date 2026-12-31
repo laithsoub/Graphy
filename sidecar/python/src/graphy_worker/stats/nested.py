@@ -9,8 +9,10 @@ import numpy as np
 import pyarrow as pa
 from scipy import optimize, stats as sp_stats
 
-from ..errors import InvalidInputError
+from ..errors import InvalidInputError, NumericalFailureError
+from . import multiple as mc
 from .common import AnalysisContext, clean_scalars, make_table, significance_stars
+from .one_way_anova import POOLED
 
 
 def _eval_nested_reml(
@@ -63,56 +65,6 @@ def _eval_nested_reml(
     return neg2ll, sigma_res2, sigma_sub2, mu, var_mu
 
 
-def _satterthwaite_df(
-    clusters: list[tuple[int, np.ndarray]],
-    k_groups: int,
-    sigma_sub2: float,
-    sigma_res2: float,
-) -> float:
-    """
-    Effective denominator DF for the fixed group effect using Satterthwaite approximation
-    for the cluster-level mean squares (exact M - K when balanced, and smoothly adapts when
-    subcolumn sizes differ or sigma_sub^2 approaches the boundary).
-    """
-    m_clusters = len(clusters)
-    n_tot = sum(int(v.size) for _, v in clusters)
-    df_cluster = max(1.0, float(m_clusters - k_groups))
-    df_resid = max(1.0, float(n_tot - m_clusters))
-
-    # Effective per-cluster sample size n0 (Sokal & Rohlf / Snedecor-Cochran)
-    n_by_group = [0] * k_groups
-    sum_n2_by_group = [0.0] * k_groups
-    for g, v in clusters:
-        n_by_group[g] += int(v.size)
-        sum_n2_by_group[g] += float(v.size) ** 2
-    denom = float(m_clusters - k_groups)
-    if denom > 0 and all(ng > 0 for ng in n_by_group):
-        n0 = (n_tot - sum(s2 / ng for s2, ng in zip(sum_n2_by_group, n_by_group))) / denom
-    else:
-        n0 = n_tot / max(1, m_clusters)
-    n0 = max(1.0, n0)
-
-    # Satterthwaite combination of MS_sub (= sigma_res^2 + n0 * sigma_sub^2) and MS_res
-    ms_sub = sigma_res2 + n0 * sigma_sub2
-    if sigma_sub2 <= 1e-12 * max(1.0, sigma_res2):
-        # Boundary singular fit: subcolumn random effect is zero; pool residual DF
-        return float(n_tot - k_groups)
-
-    # Check if design is perfectly balanced
-    sizes = {int(v.size) for _, v in clusters}
-    if len(sizes) == 1:
-        return df_cluster
-
-    # General Satterthwaite approximation for variance of group-mean contrast
-    gamma = sigma_sub2 / max(1e-18, sigma_res2)
-    weights = np.array([v.size / (1.0 + v.size * gamma) for _, v in clusters], dtype=np.float64)
-    # Effective degrees of freedom bounded between df_cluster and n_tot - k_groups
-    w_var_num = (ms_sub ** 2)
-    w_var_den = (ms_sub ** 2) / df_cluster + ((n0 - 1.0) * sigma_res2 / n0) ** 2 / df_resid
-    eff_df = w_var_num / max(1e-18, w_var_den)
-    return float(min(float(n_tot - k_groups), max(1.0, eff_df)))
-
-
 def run_nested_analyze(
     inputs: dict[str, tuple[dict[str, Any], pa.Table]],
     options: dict[str, Any],
@@ -130,8 +82,8 @@ def run_nested_analyze(
     alpha = 1.0 - confidence
     ci_pct = int(round(confidence * 100))
     mc_method = str(options.get("multipleComparisons", "tukey"))
-    if mc_method not in ("tukey", "sidak", "none"):
-        raise InvalidInputError("multipleComparisons must be 'tukey', 'sidak', or 'none'.")
+    if mc_method != "none" and mc_method not in POOLED:
+        raise InvalidInputError("Choose a multiple comparisons test.", {"field": "multipleComparisons"})
 
     group_descs: list[dict[str, Any]] = list(descriptor["groups"])
     active_groups: list[tuple[int, str, str, list[tuple[int, np.ndarray]]]] = []
@@ -167,6 +119,13 @@ def run_nested_analyze(
             "Nested analysis requires more populated subcolumns (clusters) than groups."
         )
 
+    # Work in units of the data's own spread, so tiny or huge measurement units fit equally well.
+    pooled = np.concatenate([arr for _, arr in clusters_flat])
+    centre, unit = float(pooled.mean()), float(pooled.std())
+    if unit == 0.0:
+        raise InvalidInputError("Every value is the same, so there is nothing to compare.")
+    clusters_flat = [(g, (arr - centre) / unit) for g, arr in clusters_flat]
+
     # 1D profiled REML optimization over log(gamma) + exact boundary check at gamma = 0
     neg2_0, sres2_0, ssub2_0, mu_0, vmu_0 = _eval_nested_reml(0.0, clusters_flat, k_groups)
 
@@ -190,18 +149,26 @@ def run_nested_analyze(
         sigma_res2, sigma_sub2, mu_hat, var_mu = sres2_0, 0.0, mu_0, vmu_0
         ctx.warn(
             "singularFit",
-            "Estimated subcolumn variance component is 0 (singular boundary fit); subcolumn variance was clamped to 0.",
+            "Subcolumns within a group do not differ more than their values do, so their variance is estimated as zero.",
         )
     else:
         gamma_hat = gamma_opt
         sigma_res2, sigma_sub2, mu_hat, var_mu = sres2_opt, ssub2_opt, mu_opt, vmu_opt
 
+    if sigma_res2 <= 1e-17:
+        raise NumericalFailureError(
+            "Values within the subcolumns do not vary, so the nested model cannot be fitted.", {"reason": "zeroResidualVariance"}
+        )
+    mu_hat = mu_hat * unit + centre
+    var_mu, sigma_res2, sigma_sub2 = var_mu * unit**2, sigma_res2 * unit**2, sigma_sub2 * unit**2
+
     icc = sigma_sub2 / (sigma_sub2 + sigma_res2) if (sigma_sub2 + sigma_res2) > 0 else 0.0
-    df_den = _satterthwaite_df(clusters_flat, k_groups, sigma_sub2, sigma_res2)
+    # Subcolumns are the independent units, so they set the df even if their variance is estimated as zero.
+    df_den = float(m_clusters - k_groups)
     df_num = k_groups - 1
 
     # Wald F statistic for H0: mu_0 = mu_1 = ... = mu_{K-1}
-    inv_var = 1.0 / np.maximum(1e-18, var_mu)
+    inv_var = 1.0 / var_mu
     grand_mu = float(np.sum(inv_var * mu_hat) / np.sum(inv_var))
     chi2_wald = float(np.sum(inv_var * (mu_hat - grand_mu) ** 2))
     f_stat = chi2_wald / df_num
@@ -270,49 +237,22 @@ def run_nested_analyze(
         )
 
     # Pairwise multiple comparisons
-    comp_rows: list[list[Any]] = []
-    comp_scalars: dict[str, Any] = {}
-    pairs = [(i, j) for i in range(k_groups) for j in range(i + 1, k_groups)]
-    m_pairs = len(pairs)
-
-    if mc_method != "none" and m_pairs > 0:
-        for i, j in pairs:
-            orig_i, _, title_i, _ = active_groups[i]
-            orig_j, _, title_j, _ = active_groups[j]
-            diff = float(mu_hat[i] - mu_hat[j])
-            se_d = math.sqrt(float(var_mu[i] + var_mu[j]))
-            t_abs = abs(diff) / se_d if se_d > 0 else 0.0
-            raw_p = float(2.0 * sp_stats.t.sf(t_abs, df_den))
-
-            if mc_method == "tukey" and k_groups >= 3:
-                q_stat = t_abs * math.sqrt(2.0)
-                adj_p = float(sp_stats.studentized_range.sf(q_stat, k_groups, df_den))
-                q_crit = float(sp_stats.studentized_range.ppf(1.0 - alpha, k_groups, df_den))
-                half = (q_crit / math.sqrt(2.0)) * se_d
-            elif mc_method == "sidak":
-                adj_p = min(1.0, 1.0 - (1.0 - raw_p) ** m_pairs)
-                alpha_sid = 1.0 - (1.0 - alpha) ** (1.0 / m_pairs)
-                t_crit = float(sp_stats.t.ppf(1.0 - alpha_sid / 2.0, df_den))
-                half = t_crit * se_d
-            else:
-                adj_p = raw_p
-                t_crit = float(sp_stats.t.ppf(1.0 - alpha / 2.0, df_den))
-                half = t_crit * se_d
-
-            stars = significance_stars(adj_p)
-            lbl = f"{title_i} vs. {title_j}"
-            key = f"{orig_i}_vs_{orig_j}"
-            comp_rows.append([lbl, diff, se_d, diff - half, diff + half, raw_p, adj_p, stars])
-            comp_scalars[key] = {
-                "label": lbl,
-                "groupA": orig_i,
-                "groupB": orig_j,
-                "meanDiff": diff,
-                "se": se_d,
-                "pValue": raw_p,
-                "adjustedP": adj_p,
-                "stars": stars,
-            }
+    ids_index = {gid: orig for orig, gid, _, _ in active_groups}
+    records: list[dict[str, Any]] = []
+    if mc_method != "none":
+        ids = [gid for _, gid, _, _ in active_groups]
+        chosen, _ = mc.choose_pairs(ids, mc_method, options)
+        pairs = [
+            mc.Pair(
+                ids[i], ids[j], f"{active_groups[i][2]} vs. {active_groups[j][2]}", float(mu_hat[i] - mu_hat[j]),
+                math.sqrt(float(var_mu[i] + var_mu[j])), df_den,
+                # Dunnett's correlations follow the precision of each mean.
+                n_a=sigma_res2 / float(var_mu[i]), n_b=sigma_res2 / float(var_mu[j]),
+            )
+            for i, j in chosen
+        ]
+        records = mc.evaluate(pairs, mc_method, alpha, k_groups)
+    comp_scalars = {f"{ids_index[r['groupA']]}_vs_{ids_index[r['groupB']]}": r for r in records} if records else {}
 
     # Variance components & per-cluster summaries
     total_v = sigma_sub2 + sigma_res2
@@ -339,21 +279,7 @@ def run_nested_analyze(
         ],
         summary_rows,
     )
-    comp_tbl = make_table(
-        "nested_comparisons",
-        f"Multiple comparisons ({mc_method})",
-        [
-            ("comparison", "Comparison", "string"),
-            ("diff", "Mean diff", "float64"),
-            ("se", "SE of diff", "float64"),
-            ("ciLo", f"{ci_pct}% CI lo", "float64"),
-            ("ciHi", f"{ci_pct}% CI hi", "float64"),
-            ("pValue", "Unadjusted P", "float64"),
-            ("adjustedP", "Adjusted P", "float64"),
-            ("stars", "Summary", "string"),
-        ],
-        comp_rows,
-    )
+    comp_tbl = mc.comparison_table(records, mc_method, alpha)
     var_tbl = make_table(
         "nested_variance_components",
         "Variance components (REML)",

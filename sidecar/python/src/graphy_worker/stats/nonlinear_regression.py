@@ -485,6 +485,10 @@ def fit_single_series(
 
     robust = is_robust(options)
     size = float(np.linalg.norm(w_sqrt * y))
+    if size == 0.0:
+        raise InvalidInputError(
+            f"Every Y value in {series.title} is zero, so there is no curve to fit.", {"column": series.id}
+        )
     tie = 1e-10 * size * size
     best_res = None
     if robust:

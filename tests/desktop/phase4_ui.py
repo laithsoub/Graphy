@@ -54,6 +54,8 @@ with sync_playwright() as pw:
         paste(valid)
         expect(cell).to_have_value(valid.split("\t")[0])
         click("Analyze")
+        if kind != "Parts of whole":
+            page.locator(".analyzeForm .quiet").click()
         expect(page.locator(".opItem")).to_have_count({"Contingency":3,"Survival":2,"Parts of whole":1}[kind])
         expect(page.locator(".opItem[aria-pressed=true]")).to_contain_text(operation)
         click("Run analysis")

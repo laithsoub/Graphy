@@ -7,7 +7,6 @@ from xml.etree import ElementTree as ET
 import pytest
 import pypdfium2 as pdfium
 from PIL import Image
-from graphy_worker.data_tools import create, pzfx, read_sheet, write_sheet
 from graphy_worker.transfer import run
 
 SVG = """<svg xmlns="http://www.w3.org/2000/svg" width="72pt" height="36pt" viewBox="0 0 72 36" font-family="Arial">
@@ -69,37 +68,43 @@ def test_reject_external_image_and_preserve_file(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "kind,table_type", [("column", "OneWay"), ("grouped", "TwoWay"), ("xy", "XY")]
+    "fmt, name, mode, expected",
+    [
+        ("jpg", "JPEG", "RGB", "RGB"), ("jpg", "JPEG", "CMYK", "CMYK"), ("bmp", "BMP", "RGB", "RGB"),
+        ("png", "PNG", "Gray", "L"), ("tiff", "TIFF", "Gray", "L"),
+    ],
 )
-def test_prism_data(kind, table_type):
-    schema = create("Title", kind, ["First", "Second"], [[1, 2]])["schema"]
-    root = ET.fromstring(
-        pzfx(
-            dict(
-                schema=schema,
-                title="A & B",
-                values=[[1, 2], [None, 4]],
-                excluded=[[0, 1]],
-            )
-        )
-    )
-    tab = root.find("{*}Table")
-    assert tab.attrib["TableType"] == table_type
-    assert tab.find("{*}Title").text == "A & B"
-    assert [d.text for d in tab.findall(".//{*}d")] == ["1", None, "2*", "4"]
+def test_other_image_formats(tmp_path, fmt, name, mode, expected):
+    with Image.open(figure(tmp_path, fmt, dpi=100, mode=mode)) as img:
+        assert (img.format, img.mode, img.size) == (name, expected, (100, 50))
+        assert round(float(img.info["dpi"][0])) == 100
 
 
-@pytest.mark.parametrize("fmt", ["xlsx", "csv", "tsv"])
-def test_table_exchange(tmp_path, fmt):
-    schema = create("Title", "column", ["=A1", "Dose"], [[1, 2]])["schema"]
-    sheet = dict(schema=schema, title="t", values=[[1, 2], [3, 4]], excluded=[[1, 0]])
-    path = tmp_path / ("trial." + fmt)
-    write_sheet(sheet, path, fmt)
-    result = read_sheet(dict(title="Imported", kind="column"), path)
-    assert result["text"] == "1\t2\n\t4\n"
-    assert result["schema"]["columns"][0]["title"] == (
-        "=A1" if fmt == "xlsx" else "'=A1"
-    )
+@pytest.mark.parametrize("fmt", ["png", "tiff"])
+def test_transparent_background(tmp_path, fmt):
+    with Image.open(figure(tmp_path, fmt, dpi=300, background="transparent")) as img:
+        assert img.mode == "RGBA"
+        alpha = img.getchannel("A")
+        assert alpha.getextrema() == (0, 255)
+    for bad in (dict(fmt="jpg", background="transparent"), dict(fmt="bmp", mode="CMYK"), dict(fmt="png", dpi=5)):
+        with pytest.raises(ValueError):
+            figure(tmp_path, bad.pop("fmt"), **bad)
+
+
+def test_svg_is_kept_as_drawn(tmp_path):
+    text = figure(tmp_path, "svg").read_text("utf-8")
+    assert text.startswith("<?xml") and ET.fromstring(text.encode()).tag.endswith("svg")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows metafiles need GDI")
+def test_placeable_metafile(tmp_path):
+    data = figure(tmp_path, "wmf").read_bytes()
+    assert data[:4] == b"\xd7\xcd\xc6\x9a" and len(data) > 100
+    words = [int.from_bytes(data[i : i + 2], "little") for i in range(0, 22, 2)]
+    total = 0
+    for word in words[:10]:
+        total ^= word
+    assert total == words[10]
 
 
 def test_transfer_protocol(tmp_path):

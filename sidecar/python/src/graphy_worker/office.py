@@ -53,6 +53,41 @@ def write_emf(page, out):
         delete(handle)
 
 
+def write_wmf(page, out):
+    """A placeable Windows metafile, converted from the same drawing as the EMF."""
+    import struct
+    import tempfile
+    from pathlib import Path
+
+    gdi = c.WinDLL("gdi32", use_last_error=True)
+    load = bind(gdi, "GetEnhMetaFileW", w.HANDLE, w.LPCWSTR)
+    delete = bind(gdi, "DeleteEnhMetaFile", w.BOOL, w.HANDLE)
+    convert = bind(gdi, "GetWinMetaFileBits", w.UINT, w.HANDLE, w.UINT, c.c_void_p, c.c_int, w.HDC)
+    create = bind(gdi, "CreateCompatibleDC", w.HDC, w.HDC)
+    drop = bind(gdi, "DeleteDC", w.BOOL, w.HDC)
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / "page.emf"
+        write_emf(page, source)
+        handle, dc = check(load(str(source))), check(create(None))
+        try:
+            size = check(convert(handle, 0, None, 8, dc))
+            bits = (c.c_ubyte * size)()
+            check(convert(handle, size, bits, 8, dc))
+        finally:
+            drop(dc)
+            delete(handle)
+    # The placeable header gives the size, here in units of 1/1440 inch or coarser.
+    width, height = page.get_size()
+    inch = min(1440, int(32767 * 72 / max(width, height)))
+    head = struct.pack(
+        "<LHhhhhHL", 0x9AC6CDD7, 0, 0, 0, round(width * inch / 72), round(height * inch / 72), inch, 0
+    )
+    total = 0
+    for word in struct.unpack("<10H", head):
+        total ^= word
+    out.write_bytes(head + struct.pack("<H", total) + bytes(bits))
+
+
 def clipboard(path, svg, pdf):
     ui = c.WinDLL("user32", use_last_error=True)
     mem = c.WinDLL("kernel32", use_last_error=True)

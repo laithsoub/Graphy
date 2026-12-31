@@ -11,6 +11,7 @@ from scipy import stats as sp_stats
 
 from ..errors import InvalidInputError, NumericalFailureError
 from ..protocol import sanitize_float
+from . import exact, multiple as mc, repeated
 from .common import (
     AnalysisContext,
     ColumnSeries,
@@ -21,289 +22,54 @@ from .common import (
 )
 
 
-def _holm_sidak_adjust(raw_p: list[float]) -> list[float]:
-    """Prism exact Holm-Sidak step-down multiplicity-adjusted p-values."""
-    m = len(raw_p)
-    if m == 0:
-        return []
-    order = sorted(range(m), key=lambda idx: raw_p[idx])
-    adjusted = [0.0] * m
-    running_max = 0.0
-    for rank, idx in enumerate(order):
-        remaining = m - rank
-        p = min(1.0, max(0.0, raw_p[idx]))
-        # 1 - (1 - p)^remaining computed accurately near p=0 via -expm1(remaining * log1p(-p))
-        adj = 1.0 if p >= 1.0 else -math.expm1(remaining * math.log1p(-p))
-        running_max = max(running_max, min(1.0, adj))
-        adjusted[idx] = running_max
-    return adjusted
+MODELS = ("ordinary", "welch", "brownForsythe", "repeatedMeasures", "kruskalWallis", "friedman")
+POOLED = ("tukey", "dunnett", "sidak", "bonferroni", "holmSidak", "bh", "by", "bky", "lsd")
+UNEQUAL = ("gamesHowell", "dunnettT3", "tamhaneT2", "bh", "by", "bky", "lsd")
 
 
-def _bh_fdr_adjust(raw_p: list[float]) -> list[float]:
-    """Benjamini-Hochberg FDR q-values."""
-    m = len(raw_p)
-    if m == 0:
-        return []
-    order = sorted(range(m), key=lambda idx: raw_p[idx], reverse=True)
-    q_vals = [1.0] * m
-    running_min = 1.0
-    for pos, idx in enumerate(order):
-        rank = m - pos  # 1-based rank in ascending order
-        val = min(1.0, raw_p[idx] * m / rank)
-        running_min = min(running_min, val)
-        q_vals[idx] = running_min
-    return q_vals
-
-
-def _build_pairs(
-    active: list[ColumnSeries],
-    mc_method: str,
-    control_id: str | None,
-) -> list[tuple[int, int]]:
-    k = len(active)
-    if mc_method == "dunnett":
-        ctrl_idx = 0
-        if control_id is not None:
-            matches = [i for i, c in enumerate(active) if c.id == control_id]
-            if not matches:
-                raise InvalidInputError(f"Unknown controlColumn '{control_id}'.")
-            ctrl_idx = matches[0]
-        return [(ctrl_idx, j) for j in range(k) if j != ctrl_idx]
-    return [(i, j) for i in range(k) for j in range(i + 1, k)]
-
-
-def _ordinary_multiple_comparisons(
-    active: list[ColumnSeries],
-    ms_res: float,
-    df_res: float,
-    mc_method: str,
-    alpha: float,
-    control_id: str | None,
+def _comparisons(
+    active: list[ColumnSeries], method: str, options: dict[str, Any], alpha: float, error, means=None, sizes=None
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    k = len(active)
-    pairs = _build_pairs(active, mc_method, control_id)
-    m = len(pairs)
-    if mc_method == "none" or m == 0:
-        return [], make_table("multiple_comparisons", "Multiple comparisons", [("pair", "Comparison", "string")], [])
-
-    means = [float(np.mean(c.values)) for c in active]
-    ns = [int(c.values.size) for c in active]
-
-    if mc_method == "dunnett":
-        ctrl_idx = pairs[0][0]
-        sample_indices = [j for _, j in pairs]
-        samples = [active[j].values for j in sample_indices]
-        control = active[ctrl_idx].values
-        res = sp_stats.dunnett(*samples, control=control, alternative="two-sided")
-        ci = res.confidence_interval(confidence_level=1.0 - alpha)
-        rows_out = []
-        records = []
-        for idx, j in enumerate(sample_indices):
-            diff = means[j] - means[ctrl_idx]
-            se = math.sqrt(ms_res * (1.0 / ns[j] + 1.0 / ns[ctrl_idx]))
-            q_stat = float(res.statistic[idx])
-            adj_p = float(res.pvalue[idx])
-            ci_lo = float(ci.low[idx])
-            ci_hi = float(ci.high[idx])
-            stars = significance_stars(adj_p)
-            label = f"{active[j].title} vs. {active[ctrl_idx].title}"
-            records.append(
-                {
-                    "groupA": active[j].id,
-                    "groupB": active[ctrl_idx].id,
-                    "label": label,
-                    "meanDiff": diff,
-                    "seDiff": se,
-                    "statistic": q_stat,
-                    "df": df_res,
-                    "adjustedP": adj_p,
-                    "ciLower": ci_lo,
-                    "ciUpper": ci_hi,
-                    "significant": bool(adj_p < alpha),
-                    "stars": stars,
-                }
+    """Compare group means. `error(i, j)` gives the SE and df, optionally preceded by the difference."""
+    if method == "none":
+        return [], mc.comparison_table([], method, alpha)
+    means = [float(np.mean(c.values)) for c in active] if means is None else means
+    sizes = [int(c.values.size) for c in active] if sizes is None else sizes
+    chosen, _ = mc.choose_pairs([c.id for c in active], method, options)
+    pairs = []
+    for i, j in chosen:
+        *diff, se, df = error(i, j)
+        pairs.append(
+            mc.Pair(
+                active[i].id, active[j].id, f"{active[i].title} vs. {active[j].title}",
+                diff[0] if diff else means[i] - means[j], se, df, n_a=sizes[i], n_b=sizes[j],
             )
-            rows_out.append([label, diff, se, q_stat, df_res, ci_lo, ci_hi, adj_p, stars])
-        ci_pct = int(round((1.0 - alpha) * 100))
-        tbl = make_table(
-            "multiple_comparisons",
-            "Dunnett's multiple comparisons test",
-            [
-                ("comparison", "Comparison", "string"),
-                ("meanDiff", "Mean diff.", "float64"),
-                ("seDiff", "SE of diff.", "float64"),
-                ("stat", "q / t", "float64"),
-                ("df", "df", "float64"),
-                ("ciLower", f"{ci_pct}% CI lower", "float64"),
-                ("ciUpper", f"{ci_pct}% CI upper", "float64"),
-                ("adjustedP", "Adjusted P", "float64"),
-                ("stars", "Summary", "string"),
-            ],
-            rows_out,
         )
-        return records, tbl
+    records = mc.evaluate(pairs, method, alpha, len(active))
+    return records, mc.comparison_table(records, method, alpha)
 
-    raw_stats: list[tuple[int, int, float, float, float, float]] = []
-    for i, j in pairs:
-        diff = means[i] - means[j]
-        se_t = math.sqrt(ms_res * (1.0 / ns[i] + 1.0 / ns[j]))
-        t_val = abs(diff) / se_t if se_t > 0 else 0.0
-        raw_p = float(2.0 * sp_stats.t.sf(t_val, df_res)) if se_t > 0 else (1.0 if diff == 0 else 0.0)
-        raw_stats.append((i, j, diff, se_t, t_val, raw_p))
 
-    records = []
-    rows_out = []
-    if mc_method == "tukey":
-        q_crit = float(sp_stats.studentized_range.ppf(1.0 - alpha, k, df_res))
-        title = "Tukey's multiple comparisons test"
-        for i, j, diff, se_t, _, _ in raw_stats:
-            se_q = se_t / math.sqrt(2.0)  # sqrt((MS_res/2)*(1/ni + 1/nj))
-            q_val = abs(diff) / se_q if se_q > 0 else 0.0
-            adj_p = float(sp_stats.studentized_range.sf(q_val, k, df_res)) if se_q > 0 else (1.0 if diff == 0 else 0.0)
-            ci_lo = diff - q_crit * se_q
-            ci_hi = diff + q_crit * se_q
-            stars = significance_stars(adj_p)
-            label = f"{active[i].title} vs. {active[j].title}"
-            records.append(
-                {
-                    "groupA": active[i].id,
-                    "groupB": active[j].id,
-                    "label": label,
-                    "meanDiff": diff,
-                    "seDiff": se_t,
-                    "q": q_val,
-                    "df": df_res,
-                    "adjustedP": adj_p,
-                    "ciLower": ci_lo,
-                    "ciUpper": ci_hi,
-                    "significant": bool(adj_p < alpha),
-                    "stars": stars,
-                }
-            )
-            rows_out.append([label, diff, se_t, q_val, df_res, ci_lo, ci_hi, adj_p, stars])
-    elif mc_method in ("sidak", "bonferroni", "holmSidak", "bh"):
-        raw_ps = [x[5] for x in raw_stats]
-        if mc_method == "bonferroni":
-            adj_ps = [min(1.0, p * m) for p in raw_ps]
-            t_crit = float(sp_stats.t.ppf(1.0 - alpha / (2.0 * m), df_res))
-            title = "Bonferroni's multiple comparisons test"
-        elif mc_method == "sidak":
-            adj_ps = [1.0 if p >= 1.0 else -math.expm1(m * math.log1p(-p)) for p in raw_ps]
-            alpha_s = 1.0 - (1.0 - alpha) ** (1.0 / m)
-            t_crit = float(sp_stats.t.ppf(1.0 - alpha_s / 2.0, df_res))
-            title = "Šídák's multiple comparisons test"
-        elif mc_method == "holmSidak":
-            adj_ps = _holm_sidak_adjust(raw_ps)
-            t_crit = None
-            title = "Holm–Šídák's multiple comparisons test"
-        else:
-            adj_ps = _bh_fdr_adjust(raw_ps)
-            t_crit = None
-            title = "Benjamini–Hochberg FDR multiple comparisons"
+def _mc_scalars(method: str, records: list[dict[str, Any]]) -> dict[str, Any]:
+    return clean_scalars({"method": method, "comparisons": {f"{r['groupA']}_vs_{r['groupB']}": r for r in records}})
 
-        for (i, j, diff, se_t, t_val, _), adj_p in zip(raw_stats, adj_ps):
-            ci_lo = diff - t_crit * se_t if t_crit is not None else None
-            ci_hi = diff + t_crit * se_t if t_crit is not None else None
-            stars = significance_stars(adj_p)
-            label = f"{active[i].title} vs. {active[j].title}"
-            records.append(
-                {
-                    "groupA": active[i].id,
-                    "groupB": active[j].id,
-                    "label": label,
-                    "meanDiff": diff,
-                    "seDiff": se_t,
-                    "t": t_val,
-                    "df": df_res,
-                    "adjustedP": adj_p,
-                    "ciLower": ci_lo,
-                    "ciUpper": ci_hi,
-                    "significant": bool(adj_p < alpha),
-                    "stars": stars,
-                }
-            )
-            rows_out.append([label, diff, se_t, t_val, df_res, ci_lo, ci_hi, adj_p, stars])
-    else:
-        raise InvalidInputError(f"Unsupported multipleComparisons method '{mc_method}'.")
 
-    ci_pct = int(round((1.0 - alpha) * 100))
-    tbl = make_table(
-        "multiple_comparisons",
-        title,
+def _matched_rows(active: list[ColumnSeries]) -> np.ndarray:
+    """Rows x columns, NaN where a value is missing or excluded. Rows without values are dropped."""
+    grid = np.array(
         [
-            ("comparison", "Comparison", "string"),
-            ("meanDiff", "Mean diff.", "float64"),
-            ("seDiff", "SE of diff.", "float64"),
-            ("stat", "q / t", "float64"),
-            ("df", "df", "float64"),
-            ("ciLower", f"{ci_pct}% CI lower", "float64"),
-            ("ciUpper", f"{ci_pct}% CI upper", "float64"),
-            ("adjustedP", "Adjusted P / q", "float64"),
-            ("stars", "Summary", "string"),
+            [np.nan if v is None or x else float(v) for v, x in zip(c.raw_values, c.excluded_flags)]
+            for c in active
         ],
-        rows_out,
-    )
-    return records, tbl
+        dtype=np.float64,
+    ).T
+    return grid[~np.isnan(grid).all(axis=1)]
 
 
-def _games_howell(active: list[ColumnSeries], alpha: float) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    k = len(active)
-    means = [float(np.mean(c.values)) for c in active]
-    vars_ = [float(np.var(c.values, ddof=1)) for c in active]
-    ns = [int(c.values.size) for c in active]
-    records = []
-    rows_out = []
-    for i in range(k):
-        for j in range(i + 1, k):
-            diff = means[i] - means[j]
-            vi_ni = vars_[i] / ns[i]
-            vj_nj = vars_[j] / ns[j]
-            se_t = math.sqrt(vi_ni + vj_nj)
-            se_q = se_t / math.sqrt(2.0)
-            denom = (vi_ni * vi_ni) / (ns[i] - 1) + (vj_nj * vj_nj) / (ns[j] - 1)
-            df = ((vi_ni + vj_nj) ** 2) / denom if denom > 0 else float(ns[i] + ns[j] - 2)
-            q_val = abs(diff) / se_q if se_q > 0 else 0.0
-            adj_p = float(sp_stats.studentized_range.sf(q_val, k, df)) if se_q > 0 else (1.0 if diff == 0 else 0.0)
-            q_crit = float(sp_stats.studentized_range.ppf(1.0 - alpha, k, df))
-            ci_lo = diff - q_crit * se_q
-            ci_hi = diff + q_crit * se_q
-            stars = significance_stars(adj_p)
-            label = f"{active[i].title} vs. {active[j].title}"
-            records.append(
-                {
-                    "groupA": active[i].id,
-                    "groupB": active[j].id,
-                    "label": label,
-                    "meanDiff": diff,
-                    "seDiff": se_t,
-                    "q": q_val,
-                    "df": df,
-                    "adjustedP": adj_p,
-                    "ciLower": ci_lo,
-                    "ciUpper": ci_hi,
-                    "significant": bool(adj_p < alpha),
-                    "stars": stars,
-                }
-            )
-            rows_out.append([label, diff, se_t, q_val, df, ci_lo, ci_hi, adj_p, stars])
-    ci_pct = int(round((1.0 - alpha) * 100))
-    tbl = make_table(
-        "multiple_comparisons",
-        "Games–Howell's multiple comparisons test",
-        [
-            ("comparison", "Comparison", "string"),
-            ("meanDiff", "Mean diff.", "float64"),
-            ("seDiff", "SE of diff.", "float64"),
-            ("stat", "q", "float64"),
-            ("df", "df", "float64"),
-            ("ciLower", f"{ci_pct}% CI lower", "float64"),
-            ("ciUpper", f"{ci_pct}% CI upper", "float64"),
-            ("adjustedP", "Adjusted P", "float64"),
-            ("stars", "Summary", "string"),
-        ],
-        rows_out,
-    )
-    return records, tbl
+def _shapiro_residuals(residuals: np.ndarray) -> list[Any]:
+    if residuals.size < 3 or residuals.size > 5000 or float(np.ptp(residuals)) == 0.0:
+        return []
+    w, p = sp_stats.shapiro(residuals)
+    return ["Shapiro–Wilk test of residuals", float(w), None, None, float(p), significance_stars(float(p))]
 
 
 def run_column_one_way_anova(
@@ -317,17 +83,22 @@ def run_column_one_way_anova(
     _, columns = extract_column_table(descriptor, table)
 
     model = str(options.get("model", "ordinary"))
+    if model not in MODELS:
+        raise InvalidInputError("Choose a valid one-way ANOVA test.", {"field": "model"})
     confidence = float(options.get("confidenceLevel", 0.95))
     if not (0.5 <= confidence < 1.0):
         raise InvalidInputError("confidenceLevel must be in [0.5, 1.0).")
     alpha = 1.0 - confidence
-    mc_method = str(
-        options.get(
-            "multipleComparisons",
-            "gamesHowell" if model in ("welch", "brownForsythe") else ("dunn" if model == "kruskalWallis" else "tukey"),
+    ranks = model in ("kruskalWallis", "friedman")
+    unequal = model in ("welch", "brownForsythe")
+    method = str(options.get("multipleComparisons", "gamesHowell" if unequal else "dunn" if ranks else "tukey"))
+    allowed = ("dunn",) if ranks else UNEQUAL if unequal else POOLED
+    if method != "none" and method not in allowed:
+        raise InvalidInputError(
+            f"{mc.TITLES.get(method, method)} comparisons do not fit this test. "
+            f"Choose one of: {', '.join(mc.TITLES[m] for m in allowed)}.",
+            {"field": "multipleComparisons"},
         )
-    )
-    control_id = options.get("controlColumn")
 
     active = [c for c in columns if c.values.size > 0]
     if len(active) < 2:
@@ -375,8 +146,9 @@ def run_column_one_way_anova(
             ctx.warn("bartlettUndefined", "Bartlett's test requires >= 2 values and non-zero variance in each group.")
 
         ctx.report_progress(0.5)
-        mc_records, mc_table = _ordinary_multiple_comparisons(
-            active, ms_res, float(df_res), mc_method, alpha, control_id
+        mc_records, mc_table = _comparisons(
+            active, method, options, alpha,
+            lambda i, j: (math.sqrt(ms_res * (1.0 / ns[i] + 1.0 / ns[j])), float(df_res)),
         )
         ctx.report_progress(1.0)
 
@@ -398,9 +170,10 @@ def run_column_one_way_anova(
                 ["Total", ss_total, df_total, None, None, None, None],
             ],
         )
+        normal = _shapiro_residuals(np.concatenate([c.values - np.mean(c.values) for c in active]))
         var_table = make_table(
             "variance_tests",
-            "Tests for homogeneity of variance",
+            "Equal variances and normality",
             [
                 ("test", "Test", "string"),
                 ("stat", "Statistic", "float64"),
@@ -412,6 +185,7 @@ def run_column_one_way_anova(
             [
                 ["Brown–Forsythe test", bf_stat, df_treat, df_res, bf_p, significance_stars(bf_p)],
                 ["Bartlett's test", bart_stat, df_treat, None, bart_p, significance_stars(bart_p)],
+                *([normal] if normal else []),
             ],
         )
         scalars = clean_scalars(
@@ -438,9 +212,7 @@ def run_column_one_way_anova(
                 }
             }
         )
-        mc_scalars = clean_scalars(
-            {"method": mc_method, "comparisons": {f"{r['groupA']}_vs_{r['groupB']}": r for r in mc_records}}
-        )
+        mc_scalars = _mc_scalars(method, mc_records)
         return [
             {"id": "anova", "title": "ANOVA table", "scalars": scalars, "tables": [anova_table]},
             {"id": "multipleComparisons", "title": "Multiple comparisons", "scalars": mc_scalars, "tables": [mc_table]},
@@ -451,7 +223,7 @@ def run_column_one_way_anova(
         for c in active:
             if c.values.size < 2 or float(np.var(c.values, ddof=1)) == 0.0:
                 raise InvalidInputError(
-                    f"{model} ANOVA requires at least 2 observations and non-zero variance in {c.title}.",
+                    f"This test needs at least 2 values that are not all equal in {c.title}.",
                     {"column": c.id},
                 )
         ns = np.array([c.values.size for c in active], dtype=np.float64)
@@ -482,7 +254,9 @@ def run_column_one_way_anova(
             title = "Brown–Forsythe ANOVA test"
 
         stars = significance_stars(p_val)
-        mc_records, mc_table = _games_howell(active, alpha) if mc_method != "none" else ([], make_table("multiple_comparisons", "Multiple comparisons", [("pair", "Comparison", "string")], []))
+        mc_records, mc_table = _comparisons(
+            active, method, options, alpha, lambda i, j: repeated.welch(active[i].values, active[j].values)
+        )
         ctx.report_progress(1.0)
         anova_table = make_table(
             "welch_bf_anova",
@@ -512,9 +286,7 @@ def run_column_one_way_anova(
                 }
             }
         )
-        mc_scalars = clean_scalars(
-            {"method": mc_method, "comparisons": {f"{r['groupA']}_vs_{r['groupB']}": r for r in mc_records}}
-        )
+        mc_scalars = _mc_scalars(method, mc_records)
         return [
             {"id": "anova", "title": "ANOVA table", "scalars": scalars, "tables": [anova_table]},
             {"id": "multipleComparisons", "title": "Multiple comparisons", "scalars": mc_scalars, "tables": [mc_table]},
@@ -522,183 +294,177 @@ def run_column_one_way_anova(
         ]
 
     if model == "repeatedMeasures":
-        # Complete-case matrix across all columns aligned by rowId
-        n_rows_total = len(active[0].raw_values)
-        matrix_rows = []
-        for r in range(n_rows_total):
-            vals = []
-            valid = True
-            for c in active:
-                v = c.raw_values[r]
-                if v is None or c.excluded_flags[r]:
-                    valid = False
-                    break
-                vals.append(v)
-            if valid:
-                matrix_rows.append(vals)
-        n_subj = len(matrix_rows)
+        grid = _matched_rows(active)
+        n_subj = len(grid)
         if n_subj < 2:
-            raise InvalidInputError("Repeated-measures one-way ANOVA requires at least 2 complete rows across all columns.")
-        mat = np.asarray(matrix_rows, dtype=np.float64)  # shape (n_subj, k)
-        grand = float(np.mean(mat))
-        treat_means = np.mean(mat, axis=0)
-        subj_means = np.mean(mat, axis=1)
-        ss_treat = float(n_subj * np.sum((treat_means - grand) ** 2))
-        ss_subj = float(k * np.sum((subj_means - grand) ** 2))
-        ss_total = float(np.sum((mat - grand) ** 2))
-        ss_res = max(0.0, ss_total - ss_treat - ss_subj)
-        df_treat = k - 1
-        df_subj = n_subj - 1
-        df_res = (k - 1) * (n_subj - 1)
-        ms_treat = ss_treat / df_treat
-        ms_subj = ss_subj / df_subj
-        ms_res = ss_res / df_res
-        f_treat = ms_treat / ms_res if ms_res > 0 else 0.0
-        f_subj = ms_subj / ms_res if ms_res > 0 else 0.0
-
-        # Geisser-Greenhouse epsilon from double-centered covariance matrix
-        cov = np.cov(mat, rowvar=False, ddof=1)
-        row_m = np.mean(cov, axis=1, keepdims=True)
-        col_m = np.mean(cov, axis=0, keepdims=True)
-        dc = cov - row_m - col_m + np.mean(cov)
-        trace_dc = float(np.trace(dc))
-        sum_sq_dc = float(np.sum(dc * dc))
-        if k > 2 and sum_sq_dc > 0.0:
-            gg_eps = (trace_dc * trace_dc) / ((k - 1) * sum_sq_dc)
-            gg_eps = max(1.0 / (k - 1), min(1.0, gg_eps))
+            raise InvalidInputError("Repeated-measures ANOVA needs at least 2 rows, one row per subject.")
+        if (np.sum(~np.isnan(grid), axis=0) < 2).any():
+            raise InvalidInputError("Repeated-measures ANOVA needs at least 2 values in every column.")
+        if (np.sum(~np.isnan(grid), axis=1) >= 2).sum() < 2:
+            raise InvalidInputError("Values are not matched: at least 2 rows need values in two or more columns.")
+        sphericity = bool(options.get("assumeSphericity", False))
+        gaps = bool(np.isnan(grid).any())
+        fit = repeated.fit(grid[:, :, None], np.zeros(n_subj, dtype=int), "rows", sphericity, gaps)
+        if gaps:
+            ctx.warn("mixedModel", "Some values are missing, so a mixed-effects model was used. Every subject is still included.")
+        effect = fit.effects["row"]
+        stars = significance_stars(effect.p)
+        note = "sphericity assumed" if sphericity else "Geisser–Greenhouse correction"
+        rows_out: list[list[Any]] = []
+        subject = fit.subject_terms[0] if fit.subject_terms else None
+        if subject is not None:
+            rows_out = [
+                ["Treatment (between columns)", effect.ss, effect.dfn, effect.ss / effect.dfn, effect.f, effect.p, stars],
+                ["Individual (between rows)", subject.ss, subject.df, subject.ms, subject.f, subject.p, significance_stars(subject.p)],
+                ["Residual", fit.residual_ss, effect.dfd, fit.residual_ss / effect.dfd, None, None, None],
+                ["Total", fit.total_ss, float(fit.total_df), None, None, None, None],
+            ]
+            columns_out = [
+                ("source", "Source of variation", "string"), ("ss", "SS", "float64"), ("df", "DF", "float64"),
+                ("ms", "MS", "float64"), ("f", "F", "float64"), ("pValue", "P value", "float64"), ("stars", "Summary", "string"),
+            ]
         else:
-            gg_eps = 1.0
+            rows_out = [["Treatment (between columns)", effect.dfn, effect.dfd, effect.f, effect.p, stars]]
+            columns_out = [
+                ("source", "Fixed effect", "string"), ("dfn", "DFn", "float64"), ("dfd", "DFd", "float64"),
+                ("f", "F", "float64"), ("pValue", "P value", "float64"), ("stars", "Summary", "string"),
+            ]
+        title = "Mixed-effects analysis" if gaps else "Repeated-measures one-way ANOVA"
+        tables = [make_table("rm_anova_table", f"{title} ({note})", columns_out, rows_out)]
+        if fit.variances:
+            tables.append(_variance_table(fit))
+        ctx.report_progress(0.6)
 
-        p_treat_sph = float(sp_stats.f.sf(f_treat, df_treat, df_res))
-        p_treat_gg = float(sp_stats.f.sf(f_treat, df_treat * gg_eps, df_res * gg_eps))
-        p_subj = float(sp_stats.f.sf(f_subj, df_subj, df_res))
-        stars = significance_stars(p_treat_gg)
+        def error(i: int, j: int) -> tuple[float, float]:
+            if sphericity:
+                weights = np.zeros((k, 1))
+                weights[i], weights[j] = 1.0, -1.0
+                return repeated.weights_error(fit, weights)
+            found = repeated.individual_error(grid[:, i], grid[:, j], True)
+            if found is None:
+                raise InvalidInputError(
+                    f"{active[i].title} and {active[j].title} share fewer than 2 rows, so they cannot be compared."
+                )
+            return found
+
+        means = [float(v) for v in (fit.cells[:, 0] if fit.cells is not None else np.nanmean(grid, axis=0))]
+        mc_records, mc_table = _comparisons(active, method, options, alpha, error, means, [n_subj] * k)
         ctx.report_progress(1.0)
-
-        anova_table = make_table(
-            "rm_anova_table",
-            "Repeated-measures one-way ANOVA (Geisser–Greenhouse)",
-            [
-                ("source", "Source of variation", "string"),
-                ("ss", "SS", "float64"),
-                ("df", "DF", "float64"),
-                ("ms", "MS", "float64"),
-                ("f", "F", "float64"),
-                ("pValue", "P value", "float64"),
-                ("stars", "Summary", "string"),
-            ],
-            [
-                ["Treatment (between columns)", ss_treat, float(df_treat) * gg_eps, ms_treat, f_treat, p_treat_gg, stars],
-                ["Individual (subject)", ss_subj, float(df_subj), ms_subj, f_subj, p_subj, significance_stars(p_subj)],
-                ["Residual", ss_res, float(df_res) * gg_eps, ms_res, None, None, None],
-                ["Total", ss_total, float(n_subj * k - 1), None, None, None, None],
-            ],
-        )
+        subject_scalars = {"fSubject": subject.f, "pSubject": subject.p} if subject is not None else {"variances": fit.variances}
+        plain = float(sp_stats.f.sf(effect.f, effect.df, effect.dfd / (effect.epsilon or 1.0)))
         scalars = clean_scalars(
             {
                 "anova": {
-                    "model": "repeatedMeasures",
+                    "model": "mixed" if gaps else "repeatedMeasures",
                     "nSubjects": n_subj,
-                    "geisserGreenhouseEpsilon": gg_eps,
-                    "f": f_treat,
-                    "dfTreatment": df_treat,
-                    "dfResidual": df_res,
-                    "pValue": p_treat_gg,
-                    "pValueSphericity": p_treat_sph,
-                    "fSubject": f_subj,
-                    "pSubject": p_subj,
-                    "significant": bool(p_treat_gg < alpha),
+                    "assumeSphericity": sphericity,
+                    "geisserGreenhouseEpsilon": 1.0 if effect.epsilon is None else effect.epsilon,
+                    "f": effect.f,
+                    "dfTreatment": effect.df,
+                    "dfResidual": fit.residual_df,
+                    "pValue": effect.p,
+                    "pValueSphericity": plain,
+                    **subject_scalars,
+                    "significant": bool(effect.p < alpha),
                     "stars": stars,
                 }
             }
         )
         return [
-            {"id": "anova", "title": "ANOVA table", "scalars": scalars, "tables": [anova_table]},
-            {"id": "multipleComparisons", "title": "Multiple comparisons", "scalars": {}, "tables": []},
+            {"id": "anova", "title": "ANOVA table", "scalars": scalars, "tables": tables},
+            {"id": "multipleComparisons", "title": "Multiple comparisons", "scalars": _mc_scalars(method, mc_records), "tables": [mc_table]},
             {"id": "variances", "title": "Variance & diagnostics", "scalars": {}, "tables": []},
         ]
 
     if model == "kruskalWallis":
-        stat, p_val = sp_stats.kruskal(*[c.values for c in active])
-        stat, p_val = float(stat), float(p_val)
-        df = k - 1
-        stars = significance_stars(p_val)
+        values = [c.values for c in active]
+        sizes = [int(v.size) for v in values]
+        everything = np.concatenate(values)
+        if float(np.ptp(everything)) == 0.0:
+            raise InvalidInputError("Every value is the same, so the groups cannot be ranked.")
+        stat, approx = (float(v) for v in sp_stats.kruskal(*values))
+        p_exact = exact.kruskal_exact(values) if everything.size <= 40 and exact.kruskal_partitions(sizes) < 1e9 else None
+        p_val = approx if p_exact is None else p_exact
+        ranked = sp_stats.rankdata(everything)
+        offsets = np.cumsum([0, *sizes])
+        mean_ranks = [float(ranked[offsets[i] : offsets[i + 1]].mean()) for i in range(k)]
+        return _rank_result(
+            ctx, active, method, options, alpha, model, "Kruskal–Wallis test", "Kruskal–Wallis statistic (H)", "h", stat,
+            p_val, p_exact is not None, f"Groups = {k}, total N = {everything.size}", mean_ranks, sizes,
+            mc.tie_corrected_variance(everything),
+        )
 
-        # Dunn's post-hoc test on mean ranks with tie correction + Bonferroni adjustment
-        all_vals = np.concatenate([c.values for c in active])
-        total_n = int(all_vals.size)
-        ranks = sp_stats.rankdata(all_vals)
-        _, counts = np.unique(all_vals, return_counts=True)
-        tie_term = float(np.sum(counts ** 3 - counts)) / (12.0 * (total_n - 1)) if total_n > 1 else 0.0
-        base_var = total_n * (total_n + 1.0) / 12.0 - tie_term
-        mean_ranks = []
-        offset = 0
-        for c in active:
-            n_i = int(c.values.size)
-            mean_ranks.append(float(np.mean(ranks[offset : offset + n_i])))
-            offset += n_i
-
-        pairs = [(i, j) for i in range(k) for j in range(i + 1, k)]
-        m = len(pairs)
-        mc_records = []
-        mc_rows = []
-        if mc_method != "none":
-            for i, j in pairs:
-                diff = mean_ranks[i] - mean_ranks[j]
-                se = math.sqrt(base_var * (1.0 / active[i].values.size + 1.0 / active[j].values.size))
-                z = abs(diff) / se if se > 0 else 0.0
-                raw_p = float(2.0 * sp_stats.norm.sf(z))
-                adj_p = min(1.0, raw_p * m)
-                st = significance_stars(adj_p)
-                label = f"{active[i].title} vs. {active[j].title}"
-                mc_records.append(
-                    {
-                        "groupA": active[i].id,
-                        "groupB": active[j].id,
-                        "label": label,
-                        "meanRankDiff": diff,
-                        "z": z,
-                        "adjustedP": adj_p,
-                        "significant": bool(adj_p < alpha),
-                        "stars": st,
-                    }
-                )
-                mc_rows.append([label, diff, z, adj_p, st])
-        ctx.report_progress(1.0)
-        kw_table = make_table(
-            "kruskal_wallis",
-            "Kruskal–Wallis test",
-            [("metric", "Parameter", "string"), ("value", "Value", "float64"), ("note", "Notes", "string")],
-            [
-                ["Kruskal–Wallis statistic (H)", stat, None],
-                ["df", float(df), f"Groups = {k}, Total N = {total_n}"],
-                ["P value", p_val, stars],
-            ],
-        )
-        mc_table = make_table(
-            "multiple_comparisons",
-            "Dunn's multiple comparisons test",
-            [
-                ("comparison", "Comparison", "string"),
-                ("rankDiff", "Mean rank diff.", "float64"),
-                ("z", "Z", "float64"),
-                ("adjustedP", "Adjusted P", "float64"),
-                ("stars", "Summary", "string"),
-            ],
-            mc_rows,
-        )
-        scalars = clean_scalars(
-            {"anova": {"model": "kruskalWallis", "h": stat, "df": df, "pValue": p_val, "significant": bool(p_val < alpha), "stars": stars}}
-        )
-        mc_scalars = clean_scalars(
-            {"method": "dunn", "comparisons": {f"{r['groupA']}_vs_{r['groupB']}": r for r in mc_records}}
-        )
-        return [
-            {"id": "anova", "title": "ANOVA table", "scalars": scalars, "tables": [kw_table]},
-            {"id": "multipleComparisons", "title": "Multiple comparisons", "scalars": mc_scalars, "tables": [mc_table]},
-            {"id": "variances", "title": "Variance & diagnostics", "scalars": {}, "tables": []},
-        ]
-
-    raise InvalidInputError(
-        f"Unsupported model '{model}'. Expected ordinary, welch, brownForsythe, repeatedMeasures, or kruskalWallis."
+    grid = _matched_rows(active)
+    complete = grid[~np.isnan(grid).any(axis=1)]
+    if len(complete) < 2 or k < 3:
+        raise InvalidInputError("Friedman's test needs at least 3 columns and 2 complete rows.")
+    if len(complete) < len(grid):
+        ctx.warn("incompleteRows", f"Friedman's test uses complete rows only. {len(grid) - len(complete)} row(s) were left out.")
+    ranked = np.apply_along_axis(sp_stats.rankdata, 1, complete)
+    spread = float(((ranked - (k + 1) / 2.0) ** 2).sum())
+    if spread == 0.0:
+        raise InvalidInputError("All columns are tied within every row, so they cannot be ranked.")
+    n = len(complete)
+    sums = ranked.sum(0)
+    stat = float((k - 1) * ((sums - n * (k + 1) / 2.0) ** 2).sum() / spread)
+    p_exact = exact.friedman_exact(ranked)
+    p_val = float(sp_stats.chi2.sf(stat, k - 1)) if p_exact is None else p_exact
+    # Mean ranks differ with variance k(k+1)/(6n) for a pair; Pair weighting halves it per group.
+    return _rank_result(
+        ctx, active, method, options, alpha, model, "Friedman test", "Friedman statistic", "chi2", stat, p_val,
+        p_exact is not None, f"Columns = {k}, complete rows = {n}", [float(v) / n for v in sums], [n] * k, k * (k + 1) / 12.0,
     )
+
+
+def _variance_table(fit: repeated.Fit) -> dict[str, Any]:
+    names = {
+        "subject": "Subject", "rowBySubject": "Row factor × subject", "columnBySubject": "Column factor × subject",
+    }
+    rows = [[names[key], math.sqrt(value), value] for key, value in fit.variances.items()]
+    rows.append(["Residual", math.sqrt(fit.residual_ms), fit.residual_ms])
+    return make_table(
+        "random_effects", "Random effects",
+        [("source", "Random effect", "string"), ("sd", "SD", "float64"), ("variance", "Variance", "float64")], rows,
+    )
+
+
+def _rank_result(
+    ctx, active, method, options, alpha, model, title, stat_name, key, stat, p_val, is_exact, note, mean_ranks, sizes, variance
+) -> list[dict[str, Any]]:
+    k = len(active)
+    stars = significance_stars(p_val)
+    records, table = [], mc.comparison_table([], method, alpha)
+    if method != "none":
+        pairs, _ = mc.choose_pairs([c.id for c in active], method, options)
+        records, table = mc.dunn(
+            [c.id for c in active], [c.title for c in active], mean_ranks, sizes, variance, pairs, alpha
+        )
+    ctx.report_progress(1.0)
+    kind = "exact" if is_exact else "approximate"
+    main = make_table(
+        model, title,
+        [("metric", "Parameter", "string"), ("value", "Value", "float64"), ("note", "Notes", "string")],
+        [
+            [stat_name, stat, None],
+            ["df", float(k - 1), note],
+            [f"P value ({kind})", p_val, stars],
+        ],
+    )
+    ranks = make_table(
+        "mean_ranks", "Mean ranks",
+        [("group", "Group", "string"), ("n", "N", "int64"), ("meanRank", "Mean rank", "float64")],
+        [[c.title, n, r] for c, n, r in zip(active, sizes, mean_ranks)],
+    )
+    scalars = clean_scalars(
+        {
+            "anova": {
+                "model": model, key: stat, "df": k - 1, "pValue": p_val, "pValueMethod": kind,
+                "significant": bool(p_val < alpha), "stars": stars,
+            }
+        }
+    )
+    return [
+        {"id": "anova", "title": "ANOVA table", "scalars": scalars, "tables": [main, ranks]},
+        {"id": "multipleComparisons", "title": "Multiple comparisons", "scalars": _mc_scalars(method, records), "tables": [table]},
+        {"id": "variances", "title": "Variance & diagnostics", "scalars": {}, "tables": []},
+    ]

@@ -11,6 +11,7 @@ from scipy import stats as sp_stats
 
 from ..errors import InvalidInputError, NumericalFailureError
 from ..protocol import sanitize_float
+from . import exact
 from .common import (
     AnalysisContext,
     ColumnSeries,
@@ -32,7 +33,9 @@ def _select_columns(columns: list[ColumnSeries], requested: list[str] | None, co
                 raise InvalidInputError(f"Unknown column '{cid}'.", {"column": cid})
             chosen.append(by_id[cid])
     else:
-        chosen = columns[:count] if count is not None else list(columns)
+        if count is not None and len(columns) > count:
+            raise InvalidInputError(f"This table has {len(columns)} columns. Choose the {count} to compare.", {"field": "columns"})
+        chosen = list(columns)
     if count is not None and len(chosen) != count:
         raise InvalidInputError(f"This test requires exactly {count} columns (received {len(chosen)}).")
     return chosen
@@ -53,6 +56,59 @@ def _t_pvalue(t_stat: float, df: float, tail: str) -> float:
     return float(sp_stats.t.cdf(t_stat, df))
 
 
+def _signed_rank(nonzero: np.ndarray, alternative: str) -> tuple[float, float, str, float, float]:
+    """Signed-rank sum W, P, how P was found, and the positive and negative rank sums."""
+    ranks = sp_stats.rankdata(np.abs(nonzero))
+    up, down = float(ranks[nonzero > 0].sum()), float(ranks[nonzero < 0].sum())
+    if nonzero.size <= 500:
+        _, p = exact.signed_rank_exact(nonzero, alternative)
+        return up - down, p, "exact", up, down
+    res = sp_stats.wilcoxon(nonzero, alternative=alternative, zero_method="wilcox", method="asymptotic", correction=True)
+    return up - down, float(res.pvalue), "approximate", up, down
+
+
+def _one_sample_wilcoxon(
+    selected: list[ColumnSeries], options: dict[str, Any], tail: str, alpha: float, ctx: AnalysisContext
+) -> list[dict[str, Any]]:
+    target = float(options.get("hypotheticalMean", 0.0))
+    if not math.isfinite(target):
+        raise InvalidInputError("Enter the hypothetical median.", {"field": "hypotheticalMean"})
+    scalars: dict[str, Any] = {}
+    rows: list[list[Any]] = []
+    for col in selected:
+        ctx.check_cancelled()
+        nonzero = col.values[col.values != target] - target
+        if col.values.size < 2 or not nonzero.size:
+            raise InvalidInputError(
+                f"{col.title} needs at least 2 values, and some must differ from {target:g}.", {"column": col.id}
+            )
+        if nonzero.size < col.values.size:
+            ctx.warn("zeroDifferences", f"{col.values.size - nonzero.size} value(s) equal to {target:g} were ignored in {col.title}.")
+        w, p, method, up, down = _signed_rank(nonzero, _tail_to_scipy(tail))
+        median = float(np.median(col.values))
+        stars = significance_stars(p)
+        scalars[col.id] = clean_scalars(
+            {
+                "testType": "oneSampleWilcoxon", "hypotheticalMedian": target, "n": int(col.values.size), "median": median,
+                "difference": median - target, "statistic": w, "positiveRanks": up, "negativeRanks": down,
+                "pValue": p, "method": method, "significant": bool(p < alpha), "stars": stars,
+            }
+        )
+        rows.append([col.title, int(col.values.size), median, target, median - target, w, up, down, p, stars, method])
+    ctx.report_progress(1.0)
+    table = make_table(
+        "one_sample_wilcoxon", "Wilcoxon signed-rank test",
+        [
+            ("column", "Group", "string"), ("n", "N", "int64"), ("median", "Actual median", "float64"),
+            ("target", "Theoretical median", "float64"), ("diff", "Discrepancy", "float64"),
+            ("w", "Sum of signed ranks (W)", "float64"), ("up", "Positive ranks", "float64"), ("down", "Negative ranks", "float64"),
+            ("pValue", "P value", "float64"), ("stars", "Summary", "string"), ("method", "P value type", "string"),
+        ],
+        rows,
+    )
+    return [{"id": "summary", "title": "Test summary", "scalars": scalars, "tables": [table]}]
+
+
 def run_column_ttest(
     inputs: dict[str, tuple[dict[str, Any], pa.Table]],
     options: dict[str, Any],
@@ -71,6 +127,9 @@ def run_column_ttest(
         raise InvalidInputError("confidenceLevel must be in [0.5, 1.0).")
     alpha = 1.0 - confidence
     req_cols = options.get("columns")
+
+    if test_type == "oneSampleWilcoxon":
+        return _one_sample_wilcoxon(_select_columns(columns, req_cols, None), options, tail, alpha, ctx)
 
     if test_type == "oneSample":
         mu0 = float(options.get("hypotheticalMean", 0.0))
@@ -196,15 +255,19 @@ def run_column_ttest(
     if test_type in ("unpaired", "welch"):
         a = col_a.values
         b = col_b.values
-        if a.size < 2 or b.size < 2:
-            bad = col_a if a.size < 2 else col_b
+        # A pooled SD needs only one group to have replicates. Welch needs both.
+        need = 2 if test_type == "welch" else 1
+        if min(a.size, b.size) < need or a.size + b.size < 3:
+            bad = col_a if a.size < b.size else col_b
             raise InvalidInputError(
                 f"Need at least 2 included values in {bad.title}.",
                 {"column": bad.id, "reason": "insufficientN"},
             )
+        if min(a.size, b.size) == 1:
+            ctx.warn("singleValue", "One group has a single value, so its spread is unknown and assumed equal to the other group's.")
         na, nb = int(a.size), int(b.size)
         mean_a, mean_b = float(np.mean(a)), float(np.mean(b))
-        var_a, var_b = float(np.var(a, ddof=1)), float(np.var(b, ddof=1))
+        var_a, var_b = (float(np.var(v, ddof=1)) if v.size > 1 else 0.0 for v in (a, b))
         sd_a, sd_b = math.sqrt(var_a), math.sqrt(var_b)
         sem_a, sem_b = sd_a / math.sqrt(na), sd_b / math.sqrt(nb)
         # Difference matches Prism convention: Column B - Column A
@@ -461,13 +524,15 @@ def run_column_ttest(
         if a.size < 1 or b.size < 1:
             raise InvalidInputError("Mann–Whitney test requires at least 1 included observation per group.")
         # Note: pass (b, a) so 'greater' tests B > A consistently with difference = B - A.
-        has_ties = len(np.unique(np.concatenate([a, b]))) < (a.size + b.size)
-        method = "asymptotic" if has_ties or (a.size + b.size > 40) else "exact"
-        res = sp_stats.mannwhitneyu(b, a, alternative=scipy_alt, method=method)
+        if float(np.ptp(np.concatenate([a, b]))) == 0.0:
+            raise InvalidInputError("Every value is the same, so the groups cannot be ranked.")
+        method = "exact" if a.size * b.size <= 20_000 else "approximate"
+        res = sp_stats.mannwhitneyu(b, a, alternative=scipy_alt, method="asymptotic")
         u_b = float(res.statistic)
         u_a = float(a.size * b.size - u_b)
         u_min = min(u_a, u_b)
-        p_val = float(res.pvalue)
+        p_val = exact.mann_whitney_exact(a, b, scipy_alt) if method == "exact" else float(res.pvalue)
+        ranked = sp_stats.rankdata(np.concatenate([a, b]))
         # Hodges-Lehmann median of all pairwise differences (B - A)
         hl_diff = float(np.median(b[:, None] - a[None, :]))
         stars = significance_stars(p_val)
@@ -480,6 +545,8 @@ def run_column_ttest(
                     "u": u_min,
                     "uA": u_a,
                     "uB": u_b,
+                    "rankSumA": float(ranked[: a.size].sum()),
+                    "rankSumB": float(ranked[a.size :].sum()),
                     "pValue": p_val,
                     "significant": bool(p_val < alpha),
                     "stars": stars,
@@ -496,6 +563,8 @@ def run_column_ttest(
             [
                 ["P value", p_val, f"{stars} ({method})"],
                 ["Mann–Whitney U", u_min, None],
+                [f"Sum of ranks ({col_a.title})", float(ranked[: a.size].sum()), None],
+                [f"Sum of ranks ({col_b.title})", float(ranked[a.size :].sum()), None],
                 [f"Median ({col_a.title})", float(np.median(a)), f"N = {a.size}"],
                 [f"Median ({col_b.title})", float(np.median(b)), f"N = {b.size}"],
                 ["Hodges–Lehmann difference (B − A)", hl_diff, None],
@@ -515,15 +584,21 @@ def run_column_ttest(
                 continue
             pairs_a.append(va)
             pairs_b.append(vb)
+        dropped = sum(
+            (va is not None and not ea) != (vb is not None and not eb)
+            for va, ea, vb, eb in zip(col_a.raw_values, col_a.excluded_flags, col_b.raw_values, col_b.excluded_flags)
+        )
+        if dropped:
+            ctx.warn("droppedIncompletePairs", f"{dropped} row(s) have only one value of the pair and were left out.")
         if len(pairs_a) < 2:
             raise InvalidInputError("Wilcoxon matched-pairs test requires at least 2 complete pairs.")
         diffs = np.asarray(pairs_b, dtype=np.float64) - np.asarray(pairs_a, dtype=np.float64)
         nonzero = diffs[diffs != 0.0]
         if nonzero.size == 0:
             raise InvalidInputError("All paired differences are zero; Wilcoxon test is undefined.")
-        res = sp_stats.wilcoxon(nonzero, alternative=scipy_alt, zero_method="wilcox")
-        p_val = float(res.pvalue)
-        stat = float(res.statistic)
+        stat, p_val, method, up, down = _signed_rank(nonzero, scipy_alt)
+        if nonzero.size < diffs.size:
+            ctx.warn("zeroDifferences", f"{diffs.size - nonzero.size} pair(s) with no difference were ignored.")
         stars = significance_stars(p_val)
         ctx.report_progress(1.0)
         scalars = clean_scalars(
@@ -533,6 +608,9 @@ def run_column_ttest(
                     "nPairs": len(pairs_a),
                     "nNonZeroPairs": int(nonzero.size),
                     "statistic": stat,
+                    "positiveRanks": up,
+                    "negativeRanks": down,
+                    "method": method,
                     "pValue": p_val,
                     "significant": bool(p_val < alpha),
                     "stars": stars,
@@ -545,8 +623,10 @@ def run_column_ttest(
             "Wilcoxon matched-pairs signed-rank test",
             [("metric", "Parameter", "string"), ("value", "Value", "float64"), ("note", "Notes", "string")],
             [
-                ["P value", p_val, stars],
-                ["Wilcoxon statistic (W)", stat, f"Non-zero pairs = {nonzero.size}"],
+                ["P value", p_val, f"{stars} ({method})"],
+                ["Sum of signed ranks (W)", stat, f"Non-zero pairs = {nonzero.size}"],
+                ["Sum of positive ranks", up, None],
+                ["Sum of negative ranks", down, None],
                 ["Median of differences (B − A)", float(np.median(diffs)), f"Total pairs = {len(pairs_a)}"],
             ],
         )
@@ -556,5 +636,5 @@ def run_column_ttest(
         ]
 
     raise InvalidInputError(
-        f"Unsupported testType '{test_type}'. Expected unpaired, welch, paired, oneSample, mannWhitney, or wilcoxon."
+        f"Unsupported testType '{test_type}'. Expected unpaired, welch, paired, oneSample, oneSampleWilcoxon, mannWhitney, or wilcoxon."
     )

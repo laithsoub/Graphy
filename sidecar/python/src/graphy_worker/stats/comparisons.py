@@ -2,8 +2,9 @@
 
 from itertools import combinations
 import numpy as np
-from scipy import stats, special, integrate
+from scipy import stats, special
 from .explore import F, I, S, B, columns, two_columns, output, require, adjust
+from . import exact
 from .common import sample
 
 
@@ -121,11 +122,11 @@ def friedman(inputs, opts, ctx):
         np.any(np.ptp(arrays, axis=0) > 0), "All conditions are tied within each block."
     )
     chi, p = stats.friedmanchisquare(*arrays)
-    if n <= 10 or k <= 6:
-        ctx.warn(
-            "approximation",
-            "The chi-square approximation can be inaccurate for small samples or few conditions.",
-        )
+    found = exact.friedman_exact(np.apply_along_axis(stats.rankdata, 0, np.array(arrays)).T)
+    if found is not None:
+        p = found
+    elif n <= 10:
+        ctx.warn("approximation", "The P value is approximate and can be inaccurate for so few rows.")
     w = chi / (n * (k - 1))
     return [
         output(
@@ -137,7 +138,7 @@ def friedman(inputs, opts, ctx):
                 ("k", "Conditions", I),
                 ("chi2", "χ²", F),
                 ("df", "df", I),
-                ("p", "Asymptotic P", F),
+                ("p", "Exact P" if found is not None else "Approximate P", F),
                 ("w", "Kendall W", F),
             ],
             [[n, k, chi, k - 1, p, w]],
@@ -149,29 +150,9 @@ def friedman(inputs, opts, ctx):
 
 def dunnett_t3(x, y, m):
     """Studentized maximum modulus tail with m contrasts and Welch df."""
-    a = x.var(ddof=1) / len(x)
-    b = y.var(ddof=1) / len(y)
+    a, b = x.var(ddof=1) / len(x), y.var(ddof=1) / len(y)
     df = (a + b) ** 2 / (a * a / (len(x) - 1) + b * b / (len(y) - 1))
-    t = abs(x.mean() - y.mean()) / np.sqrt(a + b)
-    if t == 0:
-        return 1.0
-    # Integrate over the common chi-square denominator in log scale.
-    shape = df / 2
-    mode = np.log(shape)
-
-    def density(u):
-        z = np.exp(u)
-        tail = special.erfc(t * np.sqrt(z / df))
-        conditional = 1.0 if tail >= 1 else -np.expm1(m * np.log1p(-tail))
-        return conditional * np.exp(shape * u - z - special.gammaln(shape))
-
-    # Split near the mode so sharply concentrated chi-square densities resolve.
-    width = 1 / np.sqrt(shape)
-    knots = [mode + i * width for i in [-60, -10, -2, 0, 2, 10, 60]]
-    value = sum(
-        integrate.quad(density, l, r, epsabs=1e-14)[0] for l, r in zip(knots, knots[1:])
-    )
-    return min(1.0, value)
+    return exact.max_modulus_sf(abs(x.mean() - y.mean()) / np.sqrt(a + b), m, df)
 
 
 def pairwise(inputs, opts, ctx):
@@ -248,136 +229,137 @@ def pairwise(inputs, opts, ctx):
     ]
 
 
+SCREENS = {
+    "unpaired": "Unpaired t tests",
+    "welch": "Welch t tests",
+    "paired": "Paired t tests",
+    "ratioPaired": "Ratio paired t tests",
+    "mannWhitney": "Mann–Whitney tests",
+    "wilcoxon": "Wilcoxon matched-pairs tests",
+}
+
+
+def _summary(values):
+    return len(values), float(values.mean()), float(values.var(ddof=1)) if len(values) > 1 else 0.0
+
+
 def screen(inputs, opts, ctx):
     d, t = sample(inputs, "grouped.v1")
     groups = d["groups"]
-    require(
-        len(groups) == 2
-        and all(
-            g.get("layout") not in ("meanSdN", "meanSemN", "meanUpperLower")
-            and g["replicates"] >= 2
-            for g in groups
-        ),
-        "Use exactly two groups with raw replicates.",
-    )
+    require(len(groups) == 2, "Multiple t tests compare two groups. Choose two data sets.")
     method = opts.get("screenMethod", "welch")
-    require(
-        method in ("welch", "paired", "mannWhitney", "wilcoxon"),
-        "Unknown screening method.",
-    )
+    require(method in SCREENS, "Choose which test to run on each row.")
     alpha = opts.get("alpha", 0.05)
+    require(type(alpha) in (float, int) and 0 < alpha < 1, "Threshold must be between zero and one.")
+    paired = method in ("paired", "ratioPaired", "wilcoxon")
+    layouts = {g.get("layout") for g in groups}
+    summary = bool(layouts & {"meanSdN", "meanSemN"})
+    require("meanUpperLower" not in layouts, "This table has no N, so tests cannot be run on it.")
     require(
-        type(alpha) in (float, int) and 0 < alpha < 1,
-        "Threshold must be between zero and one.",
+        not summary or method in ("unpaired", "welch"),
+        "This table holds means with SD or SEM, so only unpaired t tests are possible.",
     )
-    paired = method in ("paired", "wilcoxon")
+    if not summary:
+        require(all(g["replicates"] >= 2 for g in groups), "Each row needs at least two replicates per group.")
     require(
         not paired or groups[0]["replicates"] == groups[1]["replicates"],
         "Use matching replicate counts for paired analyses.",
     )
     require(t.num_rows <= 25000, "Use at most 25,000 rows per screen.")
-    arrays = []
-    for i, g in enumerate(groups):
-        fields = [f"g{i}_r{j}" for j in range(g["replicates"])]
-        arrays.append(
-            np.column_stack(
-                [
-                    np.where(t[f + "_excluded"].to_numpy(), np.nan, t[f].to_numpy())
-                    for f in fields
-                ]
-            )
+    arrays = [
+        np.column_stack(
+            [
+                np.where(t[f"g{i}_r{j}_excluded"].to_numpy(), np.nan, t[f"g{i}_r{j}"].to_numpy())
+                for j in range(3 if summary else g["replicates"])
+            ]
         )
-    rows = []
-    effects = []
-    skipped = 0
+        for i, g in enumerate(groups)
+    ]
+    rows, effects, skipped = [], [], []
     for i, (a, b) in enumerate(zip(*arrays)):
         if i % 64 == 0:
             ctx.check_cancelled()
             ctx.report_progress(0.9 * i / t.num_rows)
-        ma = np.isfinite(a)
-        mb = np.isfinite(b)
-        if paired:
-            ma = mb = ma & mb
-        a, b = a[ma], b[mb]
-        if min(len(a), len(b)) < 2:
-            skipped += 1
-            continue
-        if method == "welch" and (a.var() + b.var()) > 0:
-            p = stats.ttest_ind(a, b, equal_var=False).pvalue
-        elif method == "paired" and np.ptp(a - b) > 0:
-            p = stats.ttest_rel(a, b).pvalue
-        elif method == "mannWhitney":
-            p = stats.mannwhitneyu(a, b, method="asymptotic").pvalue
-        elif method == "wilcoxon":
-            p = (
-                stats.wilcoxon(a - b, method="asymptotic").pvalue
-                if np.any(a != b)
-                else 1.0
+        label = t["rowLabel"][i].as_py() or f"Row {i+1}"
+        if summary:
+            if not (np.isfinite(a).all() and np.isfinite(b).all()) or min(a[2], b[2]) < 1 or min(a[1], b[1]) < 0:
+                skipped.append(label)
+                continue
+            (na, x, va), (nb, y, vb) = (
+                (float(v[2]), float(v[0]), float(v[1]) ** 2 * (float(v[2]) if g["layout"] == "meanSemN" else 1.0))
+                for v, g in zip((a, b), groups)
             )
         else:
-            skipped += 1
+            ma, mb = np.isfinite(a), np.isfinite(b)
+            if paired:
+                ma = mb = ma & mb
+            a, b = a[ma], b[mb]
+            if min(len(a), len(b)) < 1:
+                skipped.append(label)
+                continue
+            (na, x, va), (nb, y, vb) = _summary(a), _summary(b)
+        stat = df = p = None
+        if method == "unpaired":
+            df = na + nb - 2
+            pooled = ((na - 1) * va + (nb - 1) * vb) / df if df >= 1 else 0.0
+            if pooled > 0:
+                stat = (x - y) / np.sqrt(pooled * (1 / na + 1 / nb))
+        elif method == "welch":
+            if min(na, nb) >= 2 and va + vb > 0:
+                sa, sb = va / na, vb / nb
+                df = (sa + sb) ** 2 / (sa**2 / (na - 1) + sb**2 / (nb - 1))
+                stat = (x - y) / np.sqrt(sa + sb)
+        elif method in ("paired", "ratioPaired"):
+            df = na - 1
+            if method == "ratioPaired":
+                gap = np.log(a) - np.log(b) if min(a.min(), b.min()) > 0 else np.zeros(1)
+            else:
+                gap = a - b
+            if df >= 1 and np.ptp(gap) > 0:
+                stat = gap.mean() / stats.sem(gap)
+        elif method == "mannWhitney":
+            if np.ptp(np.r_[a, b]) > 0:
+                exactly = na * nb <= 2500
+                u = stats.mannwhitneyu(a, b, method="asymptotic")
+                stat = min(u.statistic, na * nb - u.statistic)
+                p = exact.mann_whitney_exact(a, b) if exactly else u.pvalue
+        else:
+            gap = (a - b)[a != b]
+            if gap.size >= 2:
+                stat, p = exact.signed_rank_exact(gap)
+        if stat is not None and df is not None:
+            p = 2 * stats.t.sf(abs(stat), df)
+        if p is None or not np.isfinite(p):
+            skipped.append(label)
             continue
-        if not np.isfinite(p):
-            skipped += 1
-            continue
-        x, y = a.mean(), b.mean()
         logfc = np.log2(y) - np.log2(x) if min(x, y) > 0 else None
-        df = len(a) - 1 if paired else len(a) + len(b) - 2
-        scale = (
-            np.std(b - a, ddof=1)
-            if paired
-            else np.sqrt(
-                ((len(a) - 1) * a.var(ddof=1) + (len(b) - 1) * b.var(ddof=1)) / df
-            )
-        )
+        spare = na - 1 if paired else na + nb - 2
+        scale = np.std(b - a, ddof=1) if paired else np.sqrt(((na - 1) * va + (nb - 1) * vb) / spare) if spare else 0
         standardized = (y - x) / scale if scale > 0 else None
         correction = (
-            np.exp(special.gammaln(df / 2) - special.gammaln((df - 1) / 2))
-            / np.sqrt(df / 2)
-            if df > 1
-            else None
+            np.exp(special.gammaln(spare / 2) - special.gammaln((spare - 1) / 2)) / np.sqrt(spare / 2) if spare > 1 else None
         )
-        effects.append(
-            [
-                standardized,
-                (
-                    standardized * correction
-                    if standardized is not None and correction is not None
-                    else None
-                ),
-            ]
-        )
-        rows.append(
-            [
-                t["rowLabel"][i].as_py() or f"Row {i+1}",
-                len(a),
-                len(b),
-                x,
-                y,
-                y - x,
-                logfc,
-                p,
-            ]
-        )
-    require(rows, "No estimable rows. Check replication, pairing and variance.")
+        effects.append([standardized, standardized * correction if None not in (standardized, correction) else None])
+        rows.append([label, na, nb, x, y, y - x, logfc, stat, df, p])
+    require(rows, "No row could be tested. Check that each has enough values that are not all equal.")
     if skipped:
+        shown = ", ".join(skipped[:5]) + ("…" if len(skipped) > 5 else "")
         ctx.warn(
             "skipped",
-            f"Omitted {skipped} rows without enough observations or variation. Adjusted only the estimable tests.",
+            f"{len(skipped)} row(s) could not be tested because they have too few or identical values: {shown}. "
+            "The correction covers only the rows tested.",
         )
     if any(row[6] is None for row in rows):
-        ctx.warn(
-            "logFold",
-            "Log₂ fold changes require two positive means. Other rows remain in the table and correction.",
-        )
-    q = adjust(np.array([r[-1] for r in rows]), opts.get("correction", "bh"))
+        ctx.warn("logFold", "Log₂ fold change needs two positive means, so it is blank for some rows.")
+    correction = opts.get("correction", "bh")
+    q = adjust(np.array([r[-1] for r in rows]), correction, alpha)
     for row, p, effect in zip(rows, q, effects):
         row.extend([p, bool(p <= alpha), *effect])
     return [
         output(
             ctx,
             "screen",
-            "Multiple comparisons by row",
+            SCREENS[method],
             [
                 ("row", "Row", S),
                 ("n1", "N A", I),
@@ -386,9 +368,11 @@ def screen(inputs, opts, ctx):
                 ("b", "Mean B", F),
                 ("effect", "B − A", F),
                 ("fold", "Log₂ B/A", F),
-                ("p", "Raw P", F),
-                ("adj", "Adjusted P", F),
-                ("reject", "Reject", B),
+                ("stat", {"mannWhitney": "U", "wilcoxon": "W"}.get(method, "t"), F),
+                ("df", "df", F),
+                ("p", "P value", F),
+                ("adj", "q value" if correction in ("bh", "by", "bky") else "Adjusted P", F),
+                ("reject", "Significant", B),
                 ("d", "Cohen dz" if paired else "Cohen d", F),
                 ("g", "Hedges gz" if paired else "Hedges g", F),
             ],

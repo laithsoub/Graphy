@@ -59,10 +59,18 @@ def pdf_bytes(pages):
     return stream.getvalue()
 
 
+RASTER = {"png": "PNG", "tiff": "TIFF", "jpg": "JPEG", "bmp": "BMP"}
+MODES = {"png": {"RGB", "Gray"}, "tiff": {"RGB", "CMYK", "Gray"}, "jpg": {"RGB", "CMYK", "Gray"}, "bmp": {"RGB", "Gray"}}
+
+
 def publish(q, out):
     pages, fmt = q["pages"], q["format"]
     if not 1 <= len(pages) <= 64 or (fmt != "pdf" and len(pages) > 1):
         raise ValueError("Choose PDF for multiple pages.")
+    if fmt == "svg":
+        drawing(pages[0])
+        out.write_text('<?xml version="1.0" encoding="UTF-8"?>\n' + pages[0], "utf-8")
+        return
     if fmt == "eps":
         out.write_bytes(renderPS.drawToString(drawing(pages[0])))
         return
@@ -74,25 +82,27 @@ def publish(q, out):
 
     with pdfium.PdfDocument(pdf) as doc:
         page = doc[0]
-        if fmt == "emf":
-            from .office import write_emf
+        if fmt in ("emf", "wmf"):
+            from .office import write_emf, write_wmf
 
-            write_emf(page, out)
+            (write_emf if fmt == "emf" else write_wmf)(page, out)
             return
-        if fmt not in ("png", "tiff"):
+        if fmt not in RASTER:
             raise ValueError("Unsupported format.")
-        dpi = int(q.get("dpi", 600))
-        if dpi not in (300, 600, 1200):
-            raise ValueError("Invalid resolution.")
+        dpi, mode = int(q.get("dpi", 600)), q.get("mode", "RGB")
+        clear = q.get("background") == "transparent"
+        if not 72 <= dpi <= 1200:
+            raise ValueError("Choose a resolution from 72 to 1200 DPI.")
+        if mode not in MODES[fmt]:
+            raise ValueError(f"{fmt.upper()} files cannot use {mode} colors.")
+        if clear and (fmt not in ("png", "tiff") or mode != "RGB"):
+            raise ValueError("Only PNG and TIFF files in RGB can have a transparent background.")
         if math.prod(math.ceil(x * dpi / 72) for x in page.get_size()) > 110_000_000:
             raise ValueError("Use a smaller page or lower DPI for this image.")
-        bitmap = page.render(scale=dpi / 72)
-        img = bitmap.to_pil().convert(
-            "CMYK" if fmt == "tiff" and q.get("mode") == "CMYK" else "RGB"
-        )
-        img.save(
-            out,
-            format=fmt.upper(),
-            dpi=(dpi, dpi),
-            **({"compression": "tiff_lzw"} if fmt == "tiff" else {}),
-        )
+        if clear:
+            bitmap = page.render(scale=dpi / 72, fill_color=(0, 0, 0, 0), maybe_alpha=True)
+            img = bitmap.to_pil().convert("RGBA")
+        else:
+            img = page.render(scale=dpi / 72).to_pil().convert({"Gray": "L"}.get(mode, mode))
+        extra = {"tiff": {"compression": "tiff_lzw"}, "jpg": {"quality": 95, "subsampling": 0}}.get(fmt, {})
+        img.save(out, format=RASTER[fmt], dpi=(dpi, dpi), **extra)

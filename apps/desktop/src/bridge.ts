@@ -31,7 +31,7 @@ export function rpc<T>(input: Record<string, unknown>): Promise<T> {
       artifactName: "Graphy-Windows-x64",
       hasToken: false,
       tokenHint: null,
-      currentVersion: "0.7.4",
+      currentVersion: "0.8.0",
       currentCommit: "web",
       currentShortCommit: "web",
     } as unknown as T);
@@ -76,10 +76,22 @@ export async function subscribeSession(
   return unlisten;
 }
 
+/** File bytes as base64, so any format can travel to the engine unchanged. */
+export function base64(file: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
 export function download(text: string, name: string) {
   const mime = name.toLowerCase().endsWith(".svg")
     ? "image/svg+xml;charset=utf-8"
-    : "application/json";
+    : /\.(pzfx|xml)$/i.test(name)
+      ? "application/xml"
+      : "application/json";
   const url = URL.createObjectURL(new Blob([text], { type: mime }));
   const a = document.createElement("a");
   a.href = url;

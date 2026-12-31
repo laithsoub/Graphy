@@ -162,7 +162,7 @@ def test_two_way_anova_rejects_upper_lower_and_reml_on_summary():
         {"id": "vc", "title": "VC", "replicates": 3, "layout": "meanSdN"},
     ]
     desc2, tbl2 = _grouped_table(["0.5", "1.0"], sd_groups, _summary_cells(raw_grid, "meanSdN"))
-    with pytest.raises(InvalidInputError, match="REML"):
+    with pytest.raises(InvalidInputError, match="each subject"):
         run_grouped_two_way_anova({"sample": (desc2, tbl2)}, {"model": "reml"}, ctx)
 
 

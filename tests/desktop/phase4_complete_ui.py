@@ -63,14 +63,17 @@ with sync_playwright() as pw:
 
     # Configure Binary Logistic Regression using calculated threshold column & explicit reference level "Drug"
     click("Analyze")
+    page.locator(".analyzeForm .quiet").click()
     expect(page.locator(".opItem")).to_have_count(10)
     page.locator(".opItem").filter(has_text="Binary logistic regression").click()
-    page.get_by_label("Response variable (0/1)").select_option("calc6")
+    page.get_by_label("Outcome (1 = yes, 0 = no)").select_option("calc6")
     page.locator(".variableChoice label").filter(has_text="Arm").click()
+    expect(page.locator(".actions [role=status]")).to_be_empty()
+    page.locator(".more summary").click()
     ref_select = page.get_by_label("Reference level for Arm")
     expect(ref_select).to_be_visible()
     ref_select.select_option("Drug")
-    page.get_by_label("Classification cutoff").fill("0.4")
+    page.get_by_label("Predict “yes” above this probability").fill("0.4")
     click("Run analysis")
     expect(
         page.get_by_role("heading", name="Binary logistic regression of Cohort")
@@ -81,9 +84,10 @@ with sync_playwright() as pw:
     # Configure Cox PH on the same table
     click("Cohort")
     click("Analyze")
+    page.locator(".analyzeForm .quiet").click()
     page.locator(".opItem").filter(has_text="Cox proportional hazards").click()
-    page.get_by_label("Time variable").select_option("v4")
-    page.get_by_label("Event variable (1 = event, 0 = censored)").select_option("calc6")
+    page.get_by_role("combobox", name="Time", exact=True).select_option("v4")
+    page.get_by_label("Event (1 = happened, 0 = censored)").select_option("calc6")
     click("Run analysis")
     expect(
         page.get_by_role("heading", name="Cox proportional hazards of Cohort")

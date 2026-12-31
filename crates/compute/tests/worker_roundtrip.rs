@@ -10,6 +10,23 @@ use std::path::PathBuf;
 use std::time::Duration;
 use store::{Cell, Patch, RowIndex, Store, Value};
 
+/// The worker refuses incomplete settings, so tests send the same complete set the dialog does.
+trait RunAnalysis {
+    fn run_analysis(&mut self, command: serde_json::Value) -> Result<serde_json::Value, String>;
+}
+impl RunAnalysis for engine::Session {
+    fn run_analysis(&mut self, mut command: serde_json::Value) -> Result<serde_json::Value, String> {
+        let state = self.dispatch(json!({"op":"state"}))?;
+        let nodes = state["document"]["nodes"].as_array().unwrap();
+        let node = nodes.iter().find(|n| n["id"] == command["source"]).unwrap();
+        let schema: TableSchema =
+            serde_json::from_value(node["payload"]["table"]["schema"].clone()).unwrap();
+        let operation = command["operation"].as_str().unwrap().to_owned();
+        document::complete_options(&operation, &mut command["options"], Some(&schema));
+        self.dispatch(command)
+    }
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -110,7 +127,7 @@ fn live_python_worker_handshake_and_column_describe_round_trip() {
 
     let (table, store, row_idx) = review_example_table();
     let att = encode_table_attachment("a1", &table, &store, &row_idx, 16 * 1024 * 1024).unwrap();
-    let options = json!({ "confidenceLevel": 0.95 });
+    let options = json!({ "confidenceLevel": 0.95, "quartileMethod": "weibull" });
     let fp = compute_input_fingerprint("column.describe", 1, &options, std::slice::from_ref(&att));
 
     let job = JobRequest {
@@ -355,7 +372,7 @@ fn review_md_exclude_undo_late_reply_redo_end_to_end() {
         }))
         .unwrap();
     let st = session
-        .dispatch(json!({
+        .run_analysis(json!({
             "op": "createAnalysis",
             "source": "t1",
             "operation": "column.describe",
@@ -484,7 +501,7 @@ fn live_xy_and_grouped_arrow_roundtrip_with_response_attachments() {
         }))
         .unwrap();
     session
-        .dispatch(json!({
+        .run_analysis(json!({
             "op": "createAnalysis",
             "source": "t1",
             "operation": "xy.nonlinear_regression",
@@ -527,7 +544,7 @@ fn live_xy_and_grouped_arrow_roundtrip_with_response_attachments() {
         }))
         .unwrap();
     session
-        .dispatch(json!({
+        .run_analysis(json!({
             "op": "createAnalysis",
             "source": grouped_id,
             "operation": "grouped.two_way_anova",
@@ -626,7 +643,7 @@ fn phase_four_tables_validate_paste_recompute_and_restore_results() {
             "1\t0\t1\n2\t1\t0\n3\t1\t",
             "3\t1\t2",
             "/a/median",
-            2.,
+            2.5, // Survival is exactly 50% from 2 until the next event at 3
         ),
         (
             json!({"kind":"partsOfWhole","rowFactor":row,"groups":[groups[0]]}),
@@ -648,7 +665,7 @@ fn phase_four_tables_validate_paste_recompute_and_restore_results() {
             .dispatch(json!({"op":"paste","id":"t1","r":0,"c":0,"text":bad}))
             .is_err());
         assert_eq!(before, s.dispatch(save.clone()).unwrap());
-        s.dispatch(json!({"op":"createAnalysis","source":"t1","operation":op,"options":{}}))
+        s.run_analysis(json!({"op":"createAnalysis","source":"t1","operation":op,"options":{}}))
             .unwrap();
         let job = s.claim_analysis_jobs(1).remove(0);
         let req = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
@@ -740,7 +757,7 @@ fn live_case_table_workflow() {
             json!({"response":"life","columns":["temp","load","pack"]}),
         ),
     ] {
-        s.dispatch(json!({"op":"createAnalysis","source":"t1","title":name,"operation":op,"options":options})).unwrap();
+        s.run_analysis(json!({"op":"createAnalysis","source":"t1","title":name,"operation":op,"options":options})).unwrap();
     }
     let mut worker = WorkerSupervisor::new(discover_worker());
     for iteration in 0..2 {
@@ -820,7 +837,7 @@ fn live_calculated_scatter_and_correlation() {
     def["yAxis"]["title"] = json!("Wh per km");
     s.dispatch(json!({"op":"updateGraph","id":gid,"definition":def}))
         .unwrap();
-    s.dispatch(json!({"op":"createAnalysis","source":"t1","title":"Energy use","operation":"variables.correlation","options":{"columns":["speed","calc5"],"method":"pearson"}})).unwrap();
+    s.run_analysis(json!({"op":"createAnalysis","source":"t1","title":"Energy use","operation":"variables.correlation","options":{"columns":["speed","calc5"],"method":"pearson"}})).unwrap();
     let mut worker = WorkerSupervisor::new(discover_worker());
     for iteration in 0..3 {
         let points = s.dispatch(graph.clone()).unwrap()["series"][0]["points"].clone();
@@ -929,7 +946,7 @@ fn phase4_new_operations_live_worker_roundtrip() {
     .unwrap();
 
     // Logistic on calculated column calc6 with explicit reference level
-    s.dispatch(json!({
+    s.run_analysis(json!({
         "op": "createAnalysis",
         "source": "t1",
         "title": "Logistic",
@@ -938,7 +955,7 @@ fn phase4_new_operations_live_worker_roundtrip() {
     }))
     .unwrap();
     // Poisson on counts
-    s.dispatch(json!({
+    s.run_analysis(json!({
         "op": "createAnalysis",
         "source": "t1",
         "title": "Poisson",
@@ -947,7 +964,7 @@ fn phase4_new_operations_live_worker_roundtrip() {
     }))
     .unwrap();
     // Cox on time + calculated 0/1 event
-    s.dispatch(json!({
+    s.run_analysis(json!({
         "op": "createAnalysis",
         "source": "t1",
         "title": "Cox",
@@ -998,7 +1015,7 @@ fn phase4_new_operations_live_worker_roundtrip() {
         .as_str()
         .unwrap()
         .to_owned();
-    s.dispatch(json!({
+    s.run_analysis(json!({
         "op": "createAnalysis",
         "source": nested_id,
         "title": "Nested REML",
@@ -1022,7 +1039,7 @@ fn phase4_new_operations_live_worker_roundtrip() {
         .as_str()
         .unwrap()
         .to_owned();
-    s.dispatch(json!({
+    s.run_analysis(json!({
         "op": "createAnalysis",
         "source": col_id,
         "title": "Col ROC",
@@ -1047,7 +1064,7 @@ fn phase4_new_operations_live_worker_roundtrip() {
         .as_str()
         .unwrap()
         .to_owned();
-    s.dispatch(json!({
+    s.run_analysis(json!({
         "op": "createAnalysis",
         "source": xy_id,
         "title": "XY AUC",
@@ -1165,7 +1182,7 @@ fn phase7_live_worker_roundtrip() {
             } else {
                 json!({})
             };
-            s.dispatch(json!({"op":"createAnalysis","title":op,"source":"t1","operation":op,"options":options})).unwrap();
+            s.run_analysis(json!({"op":"createAnalysis","title":op,"source":"t1","operation":op,"options":options})).unwrap();
             let job = s.claim_analysis_jobs(1).remove(0);
             let request = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
             let result = worker
@@ -1218,7 +1235,7 @@ fn phase8_misra_fit_reopens_with_linked_curve() {
     s.dispatch(json!({"op":"paste","id":"t1","r":0,"c":0,
         "text":"77.6\t10.07\n114.9\t14.73\n141.1\t17.94\n190.8\t23.93\n239.9\t29.61\n289\t35.18\n332.8\t40.02\n378.4\t44.82\n434.8\t50.76\n477.3\t55.05\n536.8\t61.01\n593.1\t66.40\n689.1\t75.47\n760\t81.78"
     })).unwrap();
-    s.dispatch(
+    s.run_analysis(
         json!({"op":"createAnalysis","title":"Association","source":"t1",
             "operation":"xy.nonlinear_regression","options":{"model":"associationZero"}
         }),
@@ -1292,7 +1309,7 @@ fn phase8_global_decay_reopens_both_curves() {
     s.dispatch(json!({"op":"paste","id":"t1","r":0,"c":0,
         "text":"0\t10\t18\n1\t6\t10\n2\t4\t6\n3\t3\t4\n4\t2.5\t3\n5\t2.25\t2.5"
     })).unwrap();
-    s.dispatch(json!({"op":"createAnalysis","title":"Global decay","source":"t1",
+    s.run_analysis(json!({"op":"createAnalysis","title":"Global decay","source":"t1",
         "operation":"xy.nonlinear_regression","options":{"model":"onePhaseDecay",
         "sharedParameters":["K","Plateau"]}
     })).unwrap();
@@ -1356,7 +1373,7 @@ fn phase8_robust_decay_resists_an_outlier_after_reopen() {
         "text":"0\t18.1\n1\t9.9\n2\t6.1\n3\t3.9\n4\t15\n5\t2.6\n6\t2.2\n7\t2.2\n8\t2\n9\t2.1"
     }))
     .unwrap();
-    s.dispatch(json!({"op":"createAnalysis","title":"Robust decay","source":"t1",
+    s.run_analysis(json!({"op":"createAnalysis","title":"Robust decay","source":"t1",
         "operation":"xy.nonlinear_regression",
         "options":{"model":"onePhaseDecay","objective":"robust"}
     }))
@@ -1388,4 +1405,34 @@ fn phase8_robust_decay_resists_an_outlier_after_reopen() {
         .unwrap();
     let influence = |row: usize| residuals[row][6].as_f64().unwrap();
     assert!(influence(4) < 0.01 && influence(0) > 0.1);
+}
+
+#[test]
+fn incomplete_or_invalid_settings_are_refused_before_computing() {
+    use compute::{prepare_job_request, DEFAULT_MEMORY_BUDGET};
+    use engine::Session;
+    let mut worker = WorkerSupervisor::new(discover_worker());
+    let schema = json!({"kind":"column","columns":[{"id":"a","title":"A"},{"id":"b","title":"B"}]});
+    for (options, field) in [
+        (json!({"testType":"unpaired","columns":["a","b"],"confidenceLevel":0.95}), "tail"),
+        (json!({"testType":"oneSample","tail":"twoSided","confidenceLevel":0.95}), "hypotheticalMean"),
+        (json!({"testType":"welch","columns":["a","a"],"tail":"twoSided","confidenceLevel":0.95}), "columns"),
+        (json!({"testType":"welch","columns":["a","b"],"tail":"twoSided","confidenceLevel":95}), "confidenceLevel"),
+        (json!({"testType":"welch","columns":["a","b"],"tail":"twoSided","confidenceLevel":0.95,"x":1}), "x"),
+    ] {
+        let mut s = Session::default();
+        s.dispatch(json!({"op":"create","title":"T","rows":3,"schema":schema})).unwrap();
+        s.dispatch(json!({"op":"paste","id":"t1","r":0,"c":0,"text":"1\t4\n2\t5\n3\t7"})).unwrap();
+        s.dispatch(json!({"op":"createAnalysis","source":"t1","operation":"column.ttest","options":options})).unwrap();
+        let job = s.claim_analysis_jobs(1).remove(0);
+        let request = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
+        match worker.execute_job(&request, &CancelToken::new(), |_| {}) {
+            Err(ComputeError::Application(error)) => {
+                assert_eq!(error.code, ERR_INVALID_INPUTS);
+                assert_eq!(error.data.unwrap()["field"], field);
+            }
+            other => panic!("{field} was not refused: {other:?}"),
+        }
+    }
+    worker.shutdown();
 }

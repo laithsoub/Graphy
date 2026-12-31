@@ -47,7 +47,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { DAGNode } from "../../../contracts/types";
-import { ANALYSIS_CATALOG } from "./model";
+import { analysesFor, type Kind } from "./model";
 import {
   Sigma,
   ChartScatter,
@@ -77,12 +77,13 @@ type Props = {
   openTemplate: () => void;
   duplicateFamily?: () => void;
   save: () => void;
-  files: () => void;
+  importData: () => void;
+  exportData: () => void;
   undo?: () => void;
   redo?: () => void;
   table: () => void;
   graph: () => void;
-  schema?: string;
+  schema?: Kind;
   analyze: (op?: string) => void;
   tools: (tab: DataToolTab) => void;
   wand: () => void;
@@ -202,7 +203,7 @@ export function Workbench(p: Props) {
     openTemplate = tool("Open as template…", FolderOpen, p.openTemplate),
     save = tool("Save project", Save, p.save, "Ctrl+S", "save");
   const print = tool("Print current view", Printer, () => window.print());
-  const files = tool("Table files", FileSpreadsheet, p.files);
+  const importData = tool("Import data", FileSpreadsheet, p.importData);
   const undo = tool("Undo", Undo2, p.undo, "Ctrl+Z"),
     redo = tool("Redo", Redo2, p.redo, "Ctrl+Y");
   const cut = tool("Cut", Scissors, () => emit("cut"));
@@ -266,7 +267,7 @@ export function Workbench(p: Props) {
   const exportFile = tool(
     "Export…",
     FileOutput,
-    data ? p.files : () => emit("publish"),
+    data ? p.exportData : () => emit("publish"),
   );
   const office = [
     tool(
@@ -282,7 +283,7 @@ export function Workbench(p: Props) {
   const guide = tool("User guide", BookOpen, p.guide, "F1");
   const feedbackTool = tool("Feedback", MessageSquarePlus, () => report(true));
   const navigator = tool("Toggle Navigator", PanelLeft, p.toggle);
-  const exportable = native && (data || graph || layout);
+  const exportable = data || (native && (graph || layout));
   const clipboard = data
     ? [cut, copy, paste, transpose, special]
     : graph && native
@@ -294,17 +295,17 @@ export function Workbench(p: Props) {
     tool("Next results tab", ArrowRight, () => emit("nextTab")),
     tool("Previous results tab", ArrowLeft, () => emit("previousTab")),
   ];
-  const quick = ANALYSIS_CATALOG.filter(
-    (a) => data && a.schema === p.schema,
-  ).map((a, i) =>
-    tool(
+  const methods = (data && p.schema ? analysesFor(p.schema) : []).map((a, i) => ({
+    common: a.common,
+    ...tool(
       a.title,
       [ChartLine, ChartSpline, ChartScatter, Sigma, FlaskConical, ChartArea][
         i % 6
       ],
       () => p.analyze(a.operation),
     ),
-  );
+  }));
+  const quick = methods.filter((m) => m.common).slice(0, 6);
   const selectRow = tool("Select row", TableRowsSplit, () => emit("row")),
     selectColumn = tool("Select column", TableColumnsSplit, () =>
       emit("column"),
@@ -316,7 +317,7 @@ export function Workbench(p: Props) {
       openTemplate,
       save,
       print,
-      ...(native ? [files] : []),
+      ...(native ? [importData] : []),
       ...(exportable ? [exportFile] : []),
       ...(graph && native ? office : []),
       settings,
@@ -556,22 +557,22 @@ export function Workbench(p: Props) {
               </div>
               <div role="group" aria-label="Quick analysis">
                 <small>Quick analysis</small>
-                {quick.slice(0, 6).map((t) => icon(t))}
-                {quick.length > 6 && (
+                {quick.map((t) => icon(t))}
+                {methods.length > quick.length && (
                   <select
                     className="methodPicker"
                     aria-label="All analyses"
                     title="Choose any compatible analysis"
                     value=""
                     onChange={(e) => {
-                      const t = quick[Number(e.target.value)];
+                      const t = methods[Number(e.target.value)];
                       if (t) run(t);
                     }}
                   >
                     <option value="" disabled>
                       All methods…
                     </option>
-                    {quick.map((t, i) => (
+                    {methods.map((t, i) => (
                       <option key={t.label} value={i}>
                         {t.label}
                       </option>
@@ -631,12 +632,12 @@ export function Workbench(p: Props) {
               tool("Insert layout", LayoutDashboard, p.layout),
             ].map((t) => icon(t))}
           </div>
-          {native && (
+          {(native || exportable) && (
             <div role="group" aria-label="Import and export">
               <small>{graph ? "Send" : "Files"}</small>
-              {icon(files)}
-              {exportable && !data && icon(exportFile)}
-              {graph && office.map((t) => icon(t))}
+              {native && icon(importData)}
+              {exportable && icon(exportFile)}
+              {native && graph && office.map((t) => icon(t))}
             </div>
           )}
           <div role="group" aria-label="View">

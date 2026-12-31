@@ -76,6 +76,7 @@ def test_plantgrowth_dunnett_sidak_bonferroni_holm_sidak_and_bh():
     desc, tbl = _col_table(["ctrl", "trt1", "trt2"], ["Control", "Trt 1", "Trt 2"], [PG_CTRL, PG_TRT1, PG_TRT2])
 
     # Dunnett vs ctrl: R `DescTools::DunnettTest` / `multcomp::glht(linfct=mcp(group="Dunnett"))`
+    # Differences are control minus group, as Prism reports them.
     # trt1 - ctrl = -0.371, p = 0.32265; trt2 - ctrl = +0.494, p = 0.15346
     ctx_d = AnalysisContext("d1", threading.Event(), lambda _: None)
     tabs_d = run_column_one_way_anova(
@@ -84,10 +85,10 @@ def test_plantgrowth_dunnett_sidak_bonferroni_holm_sidak_and_bh():
         ctx_d,
     )
     mc_d = tabs_d[1]["scalars"]["comparisons"]
-    assert mc_d["trt1_vs_ctrl"]["meanDiff"] == pytest.approx(-0.371, rel=1e-6)
-    assert mc_d["trt1_vs_ctrl"]["adjustedP"] == pytest.approx(0.32265, rel=1e-3)
-    assert mc_d["trt2_vs_ctrl"]["meanDiff"] == pytest.approx(0.494, rel=1e-6)
-    assert mc_d["trt2_vs_ctrl"]["adjustedP"] == pytest.approx(0.15346, rel=1e-3)
+    assert mc_d["ctrl_vs_trt1"]["meanDiff"] == pytest.approx(0.371, rel=1e-6)
+    assert mc_d["ctrl_vs_trt1"]["adjustedP"] == pytest.approx(0.32265, rel=1e-3)
+    assert mc_d["ctrl_vs_trt2"]["meanDiff"] == pytest.approx(-0.494, rel=1e-6)
+    assert mc_d["ctrl_vs_trt2"]["adjustedP"] == pytest.approx(0.15346, rel=1e-3)
 
     # Bonferroni, Sidak, Holm-Sidak, BH must preserve exact ordering & exact mathematical relations
     for method in ("bonferroni", "sidak", "holmSidak", "bh"):

@@ -109,10 +109,10 @@ def test_paired_exclusion_drops_entire_pair_and_one_sample_and_nonparametric():
     ctx_mw = AnalysisContext("t6", threading.Event(), lambda _: None)
     r_mw = run_column_ttest({"sample": (desc_s, tbl_s)}, {"testType": "mannWhitney"}, ctx_mw)[0]["scalars"]["test"]
     assert r_mw["u"] == pytest.approx(25.5, abs=1e-12)
-    assert r_mw["pValue"] == pytest.approx(0.0693275, rel=1e-3)
+    assert r_mw["pValue"] == pytest.approx(0.0658165, rel=1e-3)
 
     ctx_wx = AnalysisContext("t7", threading.Event(), lambda _: None)
     r_wx = run_column_ttest({"sample": (desc_s, tbl_s)}, {"testType": "wilcoxon"}, ctx_wx)[0]["scalars"]["test"]
     assert r_wx["nNonZeroPairs"] == 9  # pair 5 has diff = 0.0
-    assert r_wx["statistic"] == pytest.approx(0.0, abs=1e-12)
+    assert r_wx["statistic"] == 45  # Every non-zero difference is positive: 1 + 2 + ... + 9
     assert r_wx["pValue"] < 0.01

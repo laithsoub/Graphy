@@ -5,11 +5,13 @@ import json
 import sys
 import os
 import tempfile
-from .data_tools import read_sheet, write_sheet
+from .data_tools import inspect, read_sheet, write_sheet
 
 
 def run(q):
     task = q["task"]
+    if task == "inspect":
+        return inspect(q, Path(q["path"]))
     if task == "import":
         return read_sheet(q, Path(q["path"]))
     if task == "detect":

@@ -8,6 +8,7 @@ from scipy.cluster.hierarchy import linkage, cut_tree, leaves_list
 from scipy.spatial.distance import cdist
 
 from ..errors import InvalidInputError
+from . import multiple
 from .common import sample, extract_column_table, detail_tab
 from .linear_regression import extract_xy_table
 from .variables import _cases
@@ -210,21 +211,27 @@ def goodness(inputs, opts, ctx):
     ]
 
 
-def adjust(values, method):
-    require(
-        method in ("bh", "by", "holm", "bonferroni"), "Unknown multiplicity correction."
-    )
-    if method in ("bh", "by"):
-        return stats.false_discovery_control(values, method=method)
-    n = len(values)
+def adjust(p, method, rate=0.05):
+    """Adjusted P values, or q values for the FDR methods."""
+    p = np.asarray(p, dtype=float)
+    m = len(p)
+    if method == "none":
+        return p.copy()
     if method == "bonferroni":
-        return np.minimum(1, values * n)
-    order = np.argsort(values)
-    adjusted = np.empty_like(values)
-    adjusted[order] = np.minimum(
-        1, np.maximum.accumulate(values[order] * np.arange(n, 0, -1))
-    )
-    return adjusted
+        return np.minimum(1, p * m)
+    if method == "sidak":
+        return -np.expm1(m * np.log1p(-np.minimum(p, 1 - 1e-16)))
+    if method == "holm":
+        order = np.argsort(p, kind="stable")
+        stepped = np.minimum(1, np.maximum.accumulate(p[order] * np.arange(m, 0, -1)))
+        out = np.empty(m)
+        out[order] = stepped
+        return out
+    if method == "holmSidak":
+        return np.array(multiple.step_down_sidak(p.tolist()))
+    if method in ("bh", "by", "bky"):
+        return np.array(multiple.fdr(p.tolist(), method, rate))
+    require(False, "Choose a valid correction for multiple tests.")
 
 
 def stack(inputs, opts, ctx):

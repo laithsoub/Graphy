@@ -452,3 +452,46 @@ test("Phase 6 summary subcolumns (Mean/SD/N, Mean/SEM/N, Mean/+Err/-Err) and asy
 });
 
 
+
+
+const { default: SPEC } = await import(
+  "../../../sidecar/python/src/graphy_worker/stats/options.json", { with: { type: "json" } }
+);
+const settings = await import("../src/settings.ts");
+const columnTable = (n) => schema("column", n, 1, "number");
+
+test("every analysis in the catalogue has shared settings", () => {
+  assert.deepEqual(
+    ANALYSIS_CATALOG.map((a) => a.operation).sort(),
+    Object.keys(SPEC).sort(),
+  );
+});
+
+test("the dialog asks for what only the user can know", () => {
+  const two = settings.settle("column.ttest", {}, columnTable(2));
+  assert.deepEqual(two.columns, ["c0", "c1"]);
+  assert.deepEqual(settings.problemsIn("column.ttest", two, columnTable(2)), {});
+  const three = settings.settle("column.ttest", {}, columnTable(3));
+  assert.equal(settings.problemsIn("column.ttest", three, columnTable(3)).columns, "Choose “Group A”");
+  const one = settings.settle("column.ttest", { testType: "oneSample" }, columnTable(2));
+  assert.equal(one.columns, undefined);
+  assert.equal(settings.problemsIn("column.ttest", one, columnTable(2)).hypotheticalMean, "Enter “Known value to compare with”");
+  for (const [bad, message] of [[95, "from 50 to 99.99"], ["", "Enter"], [NaN, "number"]])
+    assert.match(settings.problemsIn("column.ttest", { ...two, confidenceLevel: bad }, columnTable(2)).confidenceLevel, new RegExp(message));
+});
+
+test("changing one setting keeps the rest consistent", () => {
+  const table = columnTable(4);
+  let o = settings.settle("column.one_way_anova", {}, table);
+  assert.equal(o.comparisons, "all");
+  o = settings.settle("column.one_way_anova", { ...o, multipleComparisons: "dunnett" }, table);
+  assert.equal(o.comparisons, "control");
+  assert.equal(o.controlColumn, "c0");
+  o = settings.settle("column.one_way_anova", { ...o, model: "kruskalWallis" }, table);
+  assert.equal(o.multipleComparisons, "dunn");
+  o = settings.settle("column.one_way_anova", { ...o, comparisons: "selected" }, table);
+  assert.ok(settings.problemsIn("column.one_way_anova", o, table).pairs);
+  o = settings.settle("column.one_way_anova", { ...o, multipleComparisons: "none" }, table);
+  assert.equal(o.comparisons, undefined);
+  assert.deepEqual(settings.problemsIn("column.one_way_anova", o, table), {});
+});

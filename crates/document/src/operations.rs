@@ -49,6 +49,34 @@ pub struct OperationSpec {
     pub tabs: &'static [(&'static str, &'static str)],
 }
 
+/// Column analyses that also run on the data sets of an XY or Grouped table. A single row uses
+/// its replicates as the values. Several rows use the average of each row's replicates.
+const ALSO_BY_DATA_SET: &[&str] = &[
+    "column.agreement",
+    "column.describe",
+    "column.frequency",
+    "column.friedman",
+    "column.ks",
+    "column.normality",
+    "column.one_way_anova",
+    "column.pairwise",
+    "column.qq",
+    "column.ratio",
+    "column.rout",
+    "column.ttest",
+];
+
+impl OperationSpec {
+    pub fn accepts(&self, kind: SchemaKind) -> bool {
+        kind == self.schema
+            || (matches!(kind, SchemaKind::Grouped | SchemaKind::Xy)
+                && ALSO_BY_DATA_SET.contains(&self.id))
+            // Rows are the first factor, whether they carry a label, an X value or neither.
+            || (matches!(kind, SchemaKind::Xy | SchemaKind::Column)
+                && self.id == "grouped.two_way_anova")
+    }
+}
+
 pub const OPERATIONS: &[OperationSpec] = &[
     OperationSpec {
         id: "variables.correlation",
@@ -57,7 +85,11 @@ pub const OPERATIONS: &[OperationSpec] = &[
         schema: SchemaKind::MultipleVariables,
         input_slot: "sample",
         attachment_role: "variables.v1",
-        tabs: &[("matrix", "Correlations"), ("pValues", "P values")],
+        tabs: &[
+            ("matrix", "Correlations"),
+            ("pValues", "P values"),
+            ("pairs", "Pairs"),
+        ],
     },
     OperationSpec {
         id: "variables.pca",

@@ -14,7 +14,15 @@ def life_table(time, status):
     risk = counts[::-1].cumsum()[::-1]
     survival = np.cumprod((risk - events) / risk)
     reached = np.flatnonzero(survival <= 0.5 + 1e-14)
-    median = float(times[reached[0]]) if reached.size else None
+    median = None
+    if reached.size:
+        at = reached[0]
+        median = float(times[at])
+        # A curve that is flat at exactly 50% has its median midway to the next event.
+        if abs(survival[at] - 0.5) <= 1e-12:
+            later = np.flatnonzero(events[at + 1 :])
+            if later.size:
+                median = (median + float(times[at + 1 + later[0]])) / 2.0
     return median, zip(times, risk, events, counts - events, survival)
 
 
@@ -82,7 +90,12 @@ def run_survival(inputs, options, ctx):
         tests = []
         df = len(samples) - 1
         # survdiff constructs per-group arrays over pooled times and a dense covariance.
-        if len(samples) * len(time) > 1_000_000 or len(samples) > 128:
+        if not status.any():
+            ctx.warn("noEvents", "No group has any events, so the curves are identical and P is 1.")
+            for name, key in [("Log-rank (Mantel–Cox)", "logRank"), ("Gehan–Breslow–Wilcoxon", "breslow")]:
+                scalars[key] = dict(chiSquare=0.0, df=df, pValue=1.0)
+                tests.append([name, 0.0, df, 1.0])
+        elif len(samples) * len(time) > 1_000_000 or len(samples) > 128:
             ctx.warn(
                 "comparisonSize",
                 "Group comparisons exceed the worker memory budget. Analyze fewer groups at once.",
