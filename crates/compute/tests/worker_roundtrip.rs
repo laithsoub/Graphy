@@ -275,6 +275,12 @@ while True:
                     fp.write("crashed")
                 os._exit(13)
             wjson({"jsonrpc":"2.0","id":rid,"result":{"session":msg["params"]["session"],"node":msg["params"]["node"],"generation":msg["params"]["generation"],"tabs":[{"id":"summary","title":"Summary","scalars":{"ok":True},"tables":[]}],"warnings":[],"attachments":[]}})
+        elif op == "slow.test":
+            # Twice the limit in total, but never silent for long.
+            for i in range(1, 15):
+                time.sleep(0.05)
+                wjson({"jsonrpc":"2.0","method":"analysis.progress","params":{"jobId":rid,"fraction":i/15}})
+            wjson({"jsonrpc":"2.0","id":rid,"result":{"session":msg["params"]["session"],"node":msg["params"]["node"],"generation":msg["params"]["generation"],"tabs":[{"id":"summary","title":"Summary","scalars":{"ok":True},"tables":[]}],"warnings":[],"attachments":[]}})
         elif op == "hang.test":
             time.sleep(30)
     elif m == "worker.shutdown":
@@ -314,6 +320,23 @@ while True:
         .expect("single retry after crash must succeed");
     assert_eq!(out.tabs[0].scalars.get("ok"), Some(&json!(true)));
     assert!(marker.exists());
+
+    // A long job that keeps reporting progress is left to finish.
+    let slow_job = JobRequest {
+        session: "s1".into(),
+        node: "n1".into(),
+        generation: 1,
+        operation: "slow.test".into(),
+        operation_version: 1,
+        options: json!({}),
+        inputs: vec![],
+        attachments: vec![],
+        input_fingerprint: "fp3".into(),
+    };
+    let began = std::time::Instant::now();
+    sup.execute_job(&slow_job, &cancel, |_| {})
+        .expect("progress keeps a long job alive");
+    assert!(began.elapsed() > Duration::from_millis(600));
 
     // 2. Blocked solver times out -> supervisor cancels, kills, reaps worker, returns Timeout
     let hang_job = JobRequest {
@@ -1405,6 +1428,38 @@ fn phase8_robust_decay_resists_an_outlier_after_reopen() {
         .unwrap();
     let influence = |row: usize| residuals[row][6].as_f64().unwrap();
     assert!(influence(4) < 0.01 && influence(0) > 0.1);
+}
+
+#[test]
+fn profile_limits_reach_the_project_and_report_an_open_side() {
+    use compute::{prepare_job_request, DEFAULT_MEMORY_BUDGET};
+    use engine::Session;
+    let mut s = Session::default();
+    s.dispatch(json!({"op":"create","title":"Dose","rows":10,"schema":{
+        "kind":"xy","x":{"id":"x","title":"Log dose","scale":"number"},
+        "y":[{"id":"a","title":"A","values":{"mode":"single"}}]
+    }}))
+    .unwrap();
+    s.dispatch(json!({"op":"paste","id":"t1","r":0,"c":0,
+        "text":"-9\t2\n-8.5\t3\n-8\t9\n-7.5\t20\n-7\t42\n-9\t1\n-8.5\t5\n-8\t8\n-7.5\t22\n-7\t38"
+    }))
+    .unwrap();
+    s.run_analysis(json!({"op":"createAnalysis","title":"Unfinished curve","source":"t1",
+        "operation":"xy.nonlinear_regression",
+        "options":{"model":"fourPL","xScale":"log","objective":"leastSquares","intervals":"profile"}
+    }))
+    .unwrap();
+    let job = s.claim_analysis_jobs(1).remove(0);
+    let request = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
+    let mut worker = WorkerSupervisor::new(discover_worker());
+    let out = worker
+        .execute_job(&request, &CancelToken::new(), |_| {})
+        .unwrap();
+    worker.shutdown();
+    assert!(out.warnings.iter().any(|w| format!("{w:?}").contains("openInterval")));
+    let top = &out.tabs[0].scalars["a"]["parameters"]["Top"];
+    assert!(top["ciUpper"].is_null() && top["open"] == "no upper limit");
+    assert!((top["ciLower"].as_f64().unwrap() - 44.1189).abs() < 1e-3);
 }
 
 #[test]

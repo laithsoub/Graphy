@@ -674,7 +674,9 @@ impl WorkerSupervisor {
             });
         }
 
-        let started = Instant::now();
+        // The limit is on silence, so long jobs that keep reporting progress may finish.
+        let mut last_sign = Instant::now();
+        let mut furthest = 0.0;
         let mut cancel_sent_at: Option<Instant> = None;
         let mut timed_out = false;
 
@@ -683,7 +685,7 @@ impl WorkerSupervisor {
             if cancel.is_cancelled() && cancel_sent_at.is_none() {
                 self.send_cancel(&job_id);
                 cancel_sent_at = Some(now);
-            } else if now.duration_since(started) >= self.config.job_timeout
+            } else if now.duration_since(last_sign) >= self.config.job_timeout
                 && cancel_sent_at.is_none()
             {
                 timed_out = true;
@@ -696,7 +698,7 @@ impl WorkerSupervisor {
                     self.kill_current();
                     return if timed_out {
                         Err(ComputeError::Timeout(format!(
-                            "Analysis '{}' exceeded timeout ({:?}) and worker was restarted.",
+                            "Analysis '{}' made no progress for {:?}, so it was stopped.",
                             job.operation, self.config.job_timeout
                         )))
                     } else {
@@ -713,6 +715,10 @@ impl WorkerSupervisor {
             match event {
                 Ok(ReaderEvent::Progress(p)) => {
                     if p.job_id == job_id && !cancel.is_cancelled() {
+                        if p.fraction > furthest {
+                            furthest = p.fraction;
+                            last_sign = Instant::now();
+                        }
                         on_progress(p.fraction);
                     }
                 }
@@ -838,7 +844,7 @@ impl WorkerSupervisor {
                     if error.code == ERR_CANCELLED || cancel.is_cancelled() {
                         return if timed_out {
                             Err(ComputeError::Timeout(format!(
-                                "Analysis '{}' timed out after {:?}.",
+                                "Analysis '{}' made no progress for {:?}, so it was stopped.",
                                 job.operation, self.config.job_timeout
                             )))
                         } else {

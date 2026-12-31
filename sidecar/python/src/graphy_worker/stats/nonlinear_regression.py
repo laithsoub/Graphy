@@ -21,6 +21,7 @@ from .linear_regression import (
     replicates_lack_of_fit,
     runs_test_residuals,
 )
+from .profile import open_side, profile_fit
 
 
 @dataclass
@@ -380,6 +381,30 @@ def is_robust(options: dict[str, Any]) -> bool:
     return objective == "robust"
 
 
+def wants_profile(options: dict[str, Any]) -> bool:
+    """Whether limits come from the profile likelihood. Robust fits have no intervals at all."""
+    intervals = options.get("intervals", "symmetric")
+    if intervals not in ("profile", "symmetric"):
+        raise InvalidInputError("intervals must be 'profile' or 'symmetric'.")
+    return intervals == "profile" and not is_robust(options)
+
+
+def _exact(res, size: float) -> bool:
+    """The curve passes through every point, so there is no scatter to build an interval from."""
+    return float(np.linalg.norm(res.fun)) <= 1e-10 * size
+
+
+def _report_open(ctx, limits: dict[str, tuple[float | None, float | None]], title: str, column=None) -> None:
+    sides = [f"{name} ({side})" for name, pair in limits.items() if (side := open_side(pair))]
+    if sides:
+        ctx.warn(
+            "openInterval",
+            f"The data for {title} do not set every limit: {', '.join(sides)}. "
+            "More points along the curve, or a wider range of X, would help.",
+            column=column,
+        )
+
+
 def _scaled_svd(res):
     """SVD of the Jacobian with unit columns, plus factors that restore parameter units."""
     col = np.linalg.norm(res.jac, axis=0)
@@ -512,6 +537,19 @@ def fit_single_series(
             {"column": series.id, "reason": "nonConvergence"},
         )
 
+    limits = None
+    if wants_profile(options) and not best_res.at_limit and not _exact(best_res, size):
+        best_res, limits = profile_fit(
+            _residuals, best_res, lambda theta: _solve(_residuals, theta, lb, ub, max_nfev, size),
+            lb, ub, alpha, ctx.check_cancelled, starts=starts,
+        )
+        if limits is None and not best_res.at_limit:
+            ctx.warn("unstableFit", f"Several curves fit {series.title} about equally well, so intervals are omitted.",
+                     column=series.id)
+        elif limits is not None:
+            _report_open(ctx, dict(zip(free_names, limits)), series.title, series.id)
+    no_interval = wants_profile(options) and limits is None and not _exact(best_res, size)
+
     best_params = _unpack(best_res.x)
     y_pred = model.evaluate(x, best_params)
     if not np.all(np.isfinite(y_pred)):
@@ -540,7 +578,8 @@ def fit_single_series(
         ambiguous = True
         ctx.warn(
             "ambiguousFit",
-            f"Fit for {series.title} is ambiguous (ill-conditioned Jacobian); confidence intervals may be unreliable.",
+            f"Fit for {series.title} is ambiguous (ill-conditioned Jacobian); "
+            + ("standard errors are omitted." if limits else "confidence intervals may be unreliable."),
             column=series.id,
         )
     at_limit = best_res.at_limit
@@ -588,12 +627,17 @@ def fit_single_series(
             se_i = math.sqrt(var_i) if (var_i is not None and not ambiguous and not at_limit and not robust) else None
             ci_lo = val - t_crit * se_i if se_i is not None else None
             ci_hi = val + t_crit * se_i if se_i is not None else None
+            if limits is not None:
+                ci_lo, ci_hi = limits[idx]
+            elif no_interval:
+                ci_lo = ci_hi = None
             param_results[pname] = {
                 "value": val,
                 "se": se_i,
                 "ciLower": ci_lo,
                 "ciUpper": ci_hi,
                 "fixed": False,
+                **({"open": open_side(limits[idx])} if limits is not None else {}),
             }
 
     runs_n, runs_p = runs_test_residuals(x, raw_resid)
@@ -753,6 +797,20 @@ def fit_global_shared(
     if res is None or not res.success or not np.all(np.isfinite(res.x)):
         raise NumericalFailureError("Global shared-parameter fit failed to converge.")
 
+    limits = None
+    if include_series and wants_profile(options) and not res.at_limit and not _exact(res, size):
+        ends = np.cumsum([s.x.size for s in series_list])
+        spans = [slice(int(end) - s.x.size, int(end)) for s, end in zip(series_list, ends)]
+        res, limits = profile_fit(
+            _residuals, res, lambda theta: _solve(_residuals, theta, lower, upper, max_nfev, size),
+            lower, upper, alpha, ctx.check_cancelled, starts=[start],
+            rows=[slice(0, total_n)] * len(free_shared) + [span for span in spans for _ in free_local],
+            progress=lambda part: ctx.report_progress(0.95 * part),
+        )
+        if limits is None and not res.at_limit:
+            ctx.warn("unstableFit", "Several global fits are about equally good, so intervals are omitted.")
+    no_interval = wants_profile(options) and limits is None and not _exact(res, size)
+
     sse = None if robust else float(np.sum(res.fun ** 2))
     df = total_n - k_free
     aicc = None if robust else compute_aicc(total_n, sse, k_free)
@@ -774,12 +832,14 @@ def fit_global_shared(
     # The comparison operation consumes only the pooled fit and parameter maps.
     if include_series:
         result["seriesFits"] = _global_series_fits(
-            series_list, model, result, free_local, fixed, res, w_list, alpha, ctx
+            series_list, model, result, free_local, fixed, res, w_list, alpha, ctx, limits, no_interval
         )
     return result
 
 
-def _global_series_fits(series_list, model, result, local, fixed, res, weights, alpha, ctx):
+def _global_series_fits(
+    series_list, model, result, local, fixed, res, weights, alpha, ctx, limits=None, no_interval=False
+):
     """Project one joint covariance matrix into the parameter rows for each series."""
     shared = result["sharedParameters"]
     df = result["df"]
@@ -792,10 +852,12 @@ def _global_series_fits(series_list, model, result, local, fixed, res, weights, 
     if ambiguous or boundary:
         ctx.warn("ambiguousFit" if ambiguous else "activeBound",
                  "The global fit is ill-conditioned or reached a parameter limit."
-                 + ("" if robust else " Intervals are omitted."))
+                 + ("" if robust else " Standard errors are omitted." if limits else " Intervals are omitted."))
     elif not robust:
         errors = result["syx"] * np.linalg.norm(vt / sv[:, None], axis=0) * to_units
         critical = float(sp_stats.t.ppf(1 - alpha / 2, df))
+    if limits:
+        _report_open(ctx, dict(zip(shared, limits)), "the shared parameters")
     fits = {}
     for i, (s, weight) in enumerate(zip(series_list, weights)):
         ctx.check_cancelled()
@@ -807,14 +869,22 @@ def _global_series_fits(series_list, model, result, local, fixed, res, weights, 
         rows = {}
         for name in model.param_names:
             value = params[name]
-            se = lo = hi = None
-            if name not in fixed and not ambiguous and not boundary and not robust:
-                slot = (shared.index(name) if name in shared
-                        else len(shared) + i * len(local) + local.index(name))
+            se = lo = hi = side = None
+            slot = None if name in fixed else (
+                shared.index(name) if name in shared else len(shared) + i * len(local) + local.index(name)
+            )
+            if slot is not None and not ambiguous and not boundary and not robust:
                 se = float(errors[slot])
-                lo, hi = value - critical * se, value + critical * se
+                if not no_interval:
+                    lo, hi = value - critical * se, value + critical * se
+            if slot is not None and limits:
+                lo, hi = limits[slot]
+                side = open_side(limits[slot])
             rows[name] = dict(value=value, se=se, ciLower=lo, ciUpper=hi,
-                              fixed=name in fixed, shared=name in shared)
+                              fixed=name in fixed, shared=name in shared,
+                              **({"open": side} if limits else {}))
+        if limits:
+            _report_open(ctx, {n: limits[len(shared) + i * len(local) + j] for j, n in enumerate(local)}, s.title, s.id)
         fits[s.id] = dict(
             params=params, paramResults=rows, yPred=pred, residuals=resid,
             n=int(s.x.size), sse=None if robust else float(np.sum((weight * resid) ** 2)),
@@ -827,6 +897,11 @@ def _global_series_fits(series_list, model, result, local, fixed, res, weights, 
             k=None, df=None, syx=None, adjustedRSquared=None, aicc=None, lackOfFitP=None,
         )
     return fits
+
+
+def _status(info: dict[str, Any], ambiguous: bool) -> str:
+    kind = "Fixed" if info["fixed"] else "Shared" if info.get("shared") else "Ambiguous" if ambiguous else "Fitted"
+    return f"{kind}, {info['open']}" if info.get("open") else kind
 
 
 def run_xy_nonlinear_regression(
@@ -866,6 +941,7 @@ def run_xy_nonlinear_regression(
     residual_rows: list[list[Any]] = []
 
     robust = is_robust(options)
+    profiled = wants_profile(options)
     shared = options.get("sharedParameters", [])
     if not isinstance(shared, list):
         raise InvalidInputError("sharedParameters must be a list.")
@@ -903,6 +979,7 @@ def run_xy_nonlinear_regression(
                 "runsTestP": fit["runsTestP"],
                 "lackOfFitP": fit["lackOfFitP"],
                 **({"objective": "robust", "rsdr": fit["rsdr"]} if robust else {}),
+                **({"intervals": "profile"} if profiled else {}),
             }
         )
         for pname, pinfo in fit["paramResults"].items():
@@ -914,8 +991,7 @@ def run_xy_nonlinear_regression(
                     pinfo["se"],
                     pinfo["ciLower"],
                     pinfo["ciUpper"],
-                    "Fixed" if pinfo["fixed"] else "Shared" if pinfo.get("shared")
-                    else "Ambiguous" if fit["ambiguous"] else "Fitted",
+                    _status(pinfo, fit["ambiguous"]),
                 ]
             )
         diag_rows.append(
@@ -971,7 +1047,7 @@ def run_xy_nonlinear_regression(
     ci_pct = int(round(confidence * 100))
     summary_tbl = make_table(
         "nonlinear_params",
-        ("Global fit" if joint else "Nonlinear regression") + f" · {model.name}" + (" · robust" if robust else ""),
+        ("Global fit" if joint else "Nonlinear regression") + f" · {model.name}" + (" · robust" if robust else " · profile likelihood intervals" if profiled else ""),
         [
             ("series", "Series", "string"),
             ("parameter", "Parameter", "string"),

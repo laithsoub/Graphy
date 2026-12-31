@@ -1,4 +1,4 @@
-# Phase 8 · Curve fitting in Graphy 0.8.0
+# Phase 8 · Curve fitting in Graphy 0.8.1
 
 ## Fit a curve
 
@@ -50,11 +50,32 @@ Paste these three numeric columns into an XY table with two single-value Y serie
 
 Choose **Nonlinear regression → One-phase decay to a plateau**. Under **Global fit**, select **K** and **Plateau**. Leave **Y0** unchecked so each series can start at its own value. Choose **Run analysis**. The parameter sheet shows the shared rate of approximately 0.693147 and plateau of 2. The two starting values are 10 and 18. The graph displays two curves, each over its own observed X range.
 
-The 12 observations determine four free parameters, leaving eight residual degrees of freedom. The **Global fit** diagnostics row reports the pooled sum of squares, residual degrees of freedom, Sy.x and AICc. Individual rows report each series' contribution to the objective. Parameter errors use the joint Jacobian with global residual variance. Graphy omits approximate intervals when the fit is ill-conditioned or hits a bound. Confidence limits remain local approximations.
+The 12 observations determine four free parameters, leaving eight residual degrees of freedom. The **Global fit** diagnostics row reports the pooled sum of squares, residual degrees of freedom, Sy.x and AICc. Individual rows report each series' contribution to the objective. Standard errors use the joint Jacobian with global residual variance and are omitted when the fit is ill-conditioned or hits a bound. Profile intervals refit all the curves together, so 50 curves take about half a minute.
 
 Sharing is available for built-in equations. Give each Y series a distinct title. Fixing a parameter removes it from the sharing controls. Leave all boxes unchecked to fit independent curves. Changes to the equation or X scale reset sharing. An observation excluded in one series still contributes to the other series if it is included there.
 
 For two or more Y series, **Compare models → Shared parameter vs. individual curves** offers the parameter names for the selected equation. The dialog tests one shared parameter at a time. This is a model comparison.
+
+## Confidence intervals
+
+New fits use **profile likelihood** intervals, set under **More options → Confidence intervals**. Graphy holds one parameter at a trial value, fits all the others again, and keeps every value whose sum of squares stays below SSE × (1 + t² / df). This is the F test for fixing that parameter.
+
+- The two sides can have different lengths, which is normal for EC50, rate constants and plateaus.
+- EC50 and LogEC50 give the same interval. The symmetric method gives two different ones.
+- When the data cannot set a limit, the cell is blank and **Status** says so, for example *Fitted, no upper limit*. This usually means the curve needs points where it levels off.
+- If the search finds a curve with a lower sum of squares, that curve becomes the fit.
+
+Try it with these log doses. The curve stops before it levels off, so Top and LogEC50 have no upper limit.
+
+| Log dose | A:1 | A:2 |
+| --- | --- | --- |
+| -9 | 2 | 1 |
+| -8.5 | 3 | 5 |
+| -8 | 9 | 8 |
+| -7.5 | 20 | 22 |
+| -7 | 42 | 38 |
+
+**Symmetric** is value ± t × standard error. It is quicker and suits large batches of curves. Projects saved before 0.8.1 keep it until you change the setting. Standard errors are the same under both. Intervals are left out when a parameter stops at one of its limits. A limit marks the first place the threshold is crossed, so a parameter with several separate plausible ranges shows the one around the best fit.
 
 ## Fit data with outliers
 
@@ -83,6 +104,6 @@ A robust fit reports no standard errors, confidence intervals, R², sums of squa
 
 [The catalog](../../sidecar/python/src/graphy_worker/stats/equations.json) supplies the Windows dialog and the Python worker with IDs, display formulas, aliases and parameter metadata. Display formulas are plain text. The worker runs explicit numerical functions in [equations.py](../../sidecar/python/src/graphy_worker/stats/equations.py) and [nonlinear_regression.py](../../sidecar/python/src/graphy_worker/stats/nonlinear_regression.py). Keep the existing `xy.nonlinear_regression` version 1 operation, XY input and four output tabs compatible. No schema migration is required.
 
-Fits use least squares unless the robust method is selected. The Lorentzian peak is an equation for the shape of the curve and is unrelated to the robust Lorentzian method. Profile-likelihood intervals and nonlinear confidence bands remain open. Current parameter intervals use a local covariance approximation. Fits give the same answer whichever concentration unit X uses. Graphy omits standard errors and intervals when a parameter stops at one of its limits, because the approximation does not hold there. Review the convergence and ambiguity flags before interpreting the estimates. Closely spaced X values, a narrow observed range and strongly correlated parameters can lead to poorly determined estimates. Use distinct series titles because existing curve and residual rows identify series by title.
+Fits use least squares unless the robust method is selected. The Lorentzian peak is an equation for the shape of the curve and is unrelated to the robust Lorentzian method. Confidence and prediction bands around the curve remain open. [profile.py](../../sidecar/python/src/graphy_worker/stats/profile.py) finds the profile limits. Fits give the same answer whichever concentration unit X uses. Graphy omits standard errors and intervals when a parameter stops at one of its limits, because the approximation does not hold there. Review the convergence and ambiguity flags before interpreting the estimates. Closely spaced X values, a narrow observed range and strongly correlated parameters can lead to poorly determined estimates. Use distinct series titles because existing curve and residual rows identify series by title.
 
 The reference suite in [test_equations.py](../../sidecar/python/tests/test_equations.py) checks dispatch, aliases, parameter recovery, domain errors, fixed values, exclusion handling, 5PL behavior at extreme S and a comparison with shared K. The Rust test `phase8_misra_fit_reopens_with_linked_curve` checks the real Python worker, published results and all 150 linked predictions after reopening. [The desktop test](../../tests/desktop/phase8_ui.py) checks settings, validation, curve rendering, residuals and SVG export.

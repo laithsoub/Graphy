@@ -133,6 +133,15 @@ mod tests {
         assert_eq!(options["controlColumn"], "a");
         assert_eq!(options["confidenceLevel"], 0.95);
         assert!(options.get("assumeSphericity").is_none(), "only settings that apply");
+        // Curve fits made before 0.8.1 used symmetric intervals. New ones do not.
+        for (from, intervals) in [(Some(&table), "symmetric"), (None, "profile")] {
+            let mut options = json!({"model": "fourPL"});
+            complete_options("xy.nonlinear_regression", &mut options, from);
+            assert_eq!(options["intervals"], intervals);
+        }
+        let mut options = json!({"model": "fourPL", "objective": "robust"});
+        complete_options("xy.nonlinear_regression", &mut options, None);
+        assert!(options.get("intervals").is_none(), "robust fits have none");
         let mut options = json!({"testType": "welch"});
         complete_options("column.ttest", &mut options, Some(&table));
         assert_eq!(options["columns"], json!(["a", "b"]));

@@ -1,12 +1,24 @@
 # Graphy handover
 
-Updated 31 December 2026 · Windows x64 only · 0.8.0 · Checked settings and Prism files
+Updated 31 December 2026 · Windows x64 only · 0.8.1 · Profile-likelihood intervals
 
 ## Start here
 
 Work in [laithsoub/Graphy](https://github.com/laithsoub/Graphy) on `main`. Read this file, [README.md](README.md), [the worker protocol](docs/architecture/worker.md) and [the acceptance checks](docs/architecture/review.md) before changing code. The Windows-only instruction supersedes the original two-platform plan. Do not start another platform build. The WebAssembly target is a browser test harness for the same Rust engine.
 
 Graphy is an offline scientific workspace for schema-constrained experiments. The long-term goal is functional parity with Prism 10. Every project connects Data Tables, Info Sheets, Results, Graphs and Layouts through a directed acyclic graph. Keep selection, focus, scroll, zoom and dialogs out of the serialized project. Preserve the staged delivery order. Finish and verify one working workflow before starting the next.
+
+## Phase 8 checkpoint · Profile-likelihood intervals · 0.8.1
+
+**Reproduce.** Paste the [unfinished dose-response curve](docs/architecture/phase8.md#confidence-intervals) and fit a 4PL with **Already log10**. Top should be at least 44.12 with no upper limit.
+
+**Implementation.** [profile.py](sidecar/python/src/graphy_worker/stats/profile.py) serves individual and global fits. The option `intervals` is `profile` for new fits and `symmetric` for projects saved before 0.8.1. A damped Gauss–Newton refit follows each parameter outward. Every limit is then checked from other starting points and by SciPy's trust-region method. A lower sum of squares found on the way replaces the fit.
+
+**Job limit.** The supervisor now stops a job after 60 seconds without progress. It used to stop after 60 seconds in total.
+
+**Verification.** [Tests](sidecar/python/tests/test_profile_limits.py) match R's `confint` for Puromycin and DNase, and confirm each limit by fixing the parameter there. In 720 simulated fits across six equations, over 97% of finite limits agreed with an independent optimizer. The rest came from nearly undetermined curves, curves with several valleys, or sudden jumps. In 1,500 simulated data sets each for a dose-response curve and a short decay, the 95% intervals held the true value 94.7 to 96.0% of the time. No Prism file with stored curve-fit intervals was available to compare.
+
+**Next reproducible task.** Confidence and prediction bands around fitted curves, then interpolation of unknowns from a standard curve.
 
 ## Checkpoint · Checked settings and Prism files · 0.8.0
 
@@ -22,8 +34,6 @@ Graphy is an offline scientific workspace for schema-constrained experiments. Th
 **Known differences from Prism.** Far tail P values of Tukey and Dunnett differ in a few cases where independent integration agrees with Graphy. The Geisser–Greenhouse epsilon differs in two real files, for reasons not yet found.
 
 **Prism files.** See [prism.md](docs/architecture/prism.md).
-
-**Next reproducible task.** Profile-likelihood confidence intervals, described under 0.7.4 below.
 
 ## Phase 8 checkpoint · Robust fitting · 0.7.4
 
