@@ -228,6 +228,73 @@ def compute_aicc(n: int, sse: float, k_free: int) -> float | None:
     return float(n * math.log(sse / n) + 2.0 * k + (2.0 * k * (k + 1.0)) / (n - k - 1.0))
 
 
+# Relative finite-difference step used by least_squares (2-point rule).
+_FD_STEP = float(np.finfo(np.float64).eps ** 0.5)
+
+
+def _parameter_scales(residuals, x0: np.ndarray, size: float) -> np.ndarray:
+    """Pick a unit for each parameter so one finite-difference step moves the fit measurably.
+
+    The starting value is the natural unit. A start that is only rounding noise away
+    from zero is a useless one, so widen it until the residuals respond (at most to 1).
+    """
+    base = residuals(x0)
+    scale = np.where(x0 != 0.0, np.maximum(np.abs(x0), 1e-30), 1.0)
+    for i in range(x0.size):
+        while scale[i] < 1.0:
+            probe = x0.copy()
+            probe[i] += _FD_STEP * scale[i]
+            if np.linalg.norm(residuals(probe) - base) > 1e-11 * size:
+                break
+            scale[i] = min(1.0, scale[i] * 100.0)
+    return scale
+
+
+def _solve(residuals, x0, lb, ub, max_nfev, size):
+    """Bounded least squares that gives the same answer whatever units X and Y use.
+
+    SciPy's finite-difference step has an absolute floor near 1.5e-8, which is larger
+    than a nanomolar EC50 expressed in molar. Solving for theta / scale keeps every
+    parameter near 1. ``x`` comes back in original units, ``jac`` in scaled units,
+    with ``scale`` and ``at_limit`` attached. ``size`` is the norm of the weighted Y.
+    """
+    bounded = bool(np.any(np.isfinite(lb)) or np.any(np.isfinite(ub)))
+    start = np.asarray(x0, dtype=np.float64)
+    best = None
+    for _ in range(3):
+        scale = _parameter_scales(residuals, start, size)
+        res = optimize.least_squares(
+            lambda u: residuals(u * scale),
+            start / scale,
+            bounds=(lb / scale, ub / scale) if bounded else (-np.inf, np.inf),
+            method="trf" if bounded else "lm",
+            x_scale="jac",
+            max_nfev=max_nfev,
+            ftol=1e-12,
+            xtol=1e-12,
+            gtol=1e-12,
+        )
+        res.x = np.clip(res.x * scale, lb, ub)
+        res.scale = scale
+        if best is None or res.cost <= best.cost:
+            best = res
+        # A start far larger than the solution leaves the steps too coarse. Go again from there.
+        if not np.all(np.isfinite(res.x)) or np.all((res.x == 0.0) | (np.abs(res.x) >= 1e-3 * scale)):
+            break
+        start = res.x
+    margin = 1e-7 * np.maximum(np.abs(best.x), best.scale)
+    best.at_limit = bool(np.any((best.x - lb <= margin) | (ub - best.x <= margin)))
+    return best
+
+
+def _scaled_svd(res):
+    """SVD of the Jacobian with unit columns, plus factors that restore parameter units."""
+    col = np.linalg.norm(res.jac, axis=0)
+    col[col == 0.0] = 1.0
+    _, sv, vt = np.linalg.svd(res.jac / col, full_matrices=False)
+    return sv, vt, res.scale / col
+
+
 def _validate_bounds(model: ModelDefinition, constraints: dict[str, Any]) -> None:
     for pname, (minimum, maximum) in model.default_bounds.items():
         constraint = constraints.get(pname)
@@ -310,7 +377,6 @@ def fit_single_series(
             return np.full(n, 1e12, dtype=np.float64)
         return w_sqrt * (y - pred)
 
-    has_bounds = any(math.isfinite(v) for v in lower_list) or any(math.isfinite(v) for v in upper_list)
     x0 = np.asarray(x0_list, dtype=np.float64)
     lb = np.asarray(lower_list, dtype=np.float64)
     ub = np.asarray(upper_list, dtype=np.float64)
@@ -325,20 +391,15 @@ def fit_single_series(
             starts.append(alt)
 
     best_res = None
+    size = float(np.linalg.norm(w_sqrt * y))
+    tie = 1e-10 * size * size
     for st in starts:
         ctx.check_cancelled()
         try:
-            res = optimize.least_squares(
-                _residuals,
-                st,
-                bounds=(lb, ub) if has_bounds else (-np.inf, np.inf),
-                method="trf" if has_bounds else "lm",
-                max_nfev=max_nfev,
-                ftol=1e-12,
-                xtol=1e-12,
-                gtol=1e-12,
-            )
-            if best_res is None or (res.cost < best_res.cost and np.all(np.isfinite(res.fun))):
+            res = _solve(_residuals, st, lb, ub, max_nfev, size)
+            # The mirrored start reaches the same curve with Bottom/Top swapped, so
+            # only take it when it is really better, not on rounding noise.
+            if best_res is None or (res.cost < best_res.cost - tie and np.all(np.isfinite(res.fun))):
                 best_res = res
         except Exception:
             continue
@@ -371,14 +432,20 @@ def fit_single_series(
     aicc = compute_aicc(n, sse_weighted, k_free)
 
     # Covariance & rank-deficiency / ambiguity check via SVD of Jacobian
-    jac = np.asarray(best_res.jac, dtype=np.float64)
-    _, sv, vt = np.linalg.svd(jac, full_matrices=False)
+    sv, vt, to_units = _scaled_svd(best_res)
     ambiguous = False
     if sv.size == 0 or sv[0] == 0.0 or (sv[-1] / sv[0] < 1e-8):
         ambiguous = True
         ctx.warn(
             "ambiguousFit",
             f"Fit for {series.title} is ambiguous (ill-conditioned Jacobian); confidence intervals may be unreliable.",
+            column=series.id,
+        )
+    at_limit = best_res.at_limit
+    if at_limit and not ambiguous:
+        ctx.warn(
+            "activeBound",
+            f"Fit for {series.title} reached a parameter limit. Standard errors and intervals are omitted.",
             column=series.id,
         )
     if not best_res.success:
@@ -388,13 +455,13 @@ def fit_single_series(
             column=series.id,
         )
 
-    threshold = np.finfo(float).eps * max(jac.shape) * (sv[0] if sv.size > 0 else 1.0)
+    threshold = np.finfo(float).eps * max(best_res.jac.shape) * (sv[0] if sv.size > 0 else 1.0)
     mask = sv > threshold
     vt_good = vt[mask]
     sv_good = sv[mask]
     if sv_good.size > 0:
         jtj_inv = (vt_good.T / (sv_good ** 2)) @ vt_good
-        cov = jtj_inv * s2
+        cov = jtj_inv * s2 * np.outer(to_units, to_units)
     else:
         cov = np.full((k_free, k_free), np.nan)
 
@@ -415,7 +482,7 @@ def fit_single_series(
         else:
             idx = free_idx_map[pname]
             var_i = float(cov[idx, idx]) if np.isfinite(cov[idx, idx]) and cov[idx, idx] >= 0 else None
-            se_i = math.sqrt(var_i) if (var_i is not None and not ambiguous) else None
+            se_i = math.sqrt(var_i) if (var_i is not None and not ambiguous and not at_limit) else None
             ci_lo = val - t_crit * se_i if se_i is not None else None
             ci_hi = val + t_crit * se_i if se_i is not None else None
             param_results[pname] = {
@@ -568,17 +635,8 @@ def fit_global_shared(
                 chunks.append(w * (s.y - pred))
         return np.concatenate(chunks)
 
-    has_bounds = any(math.isfinite(v) for v in lb) or any(math.isfinite(v) for v in ub)
-    res = optimize.least_squares(
-        _residuals,
-        np.asarray(x0, dtype=np.float64),
-        bounds=(np.asarray(lb), np.asarray(ub)) if has_bounds else (-np.inf, np.inf),
-        method="trf" if has_bounds else "lm",
-        max_nfev=max_nfev,
-        ftol=1e-12,
-        xtol=1e-12,
-        gtol=1e-12,
-    )
+    size = float(np.linalg.norm(np.concatenate([w * s.y for s, w in zip(series_list, w_list)])))
+    res = _solve(_residuals, np.asarray(x0, dtype=np.float64), np.asarray(lb), np.asarray(ub), max_nfev, size)
     if not res.success or not np.all(np.isfinite(res.x)):
         raise NumericalFailureError("Global shared-parameter fit failed to converge.")
 
@@ -611,15 +669,15 @@ def _global_series_fits(series_list, model, result, local, fixed, res, weights, 
     """Project one joint covariance matrix into the parameter rows for each series."""
     shared = result["sharedParameters"]
     df = result["df"]
-    _, sv, vt = np.linalg.svd(res.jac, full_matrices=False)
+    sv, vt, to_units = _scaled_svd(res)
     ambiguous = bool(sv[0] == 0 or sv[-1] < sv[0] * 1e-8)
     result["ambiguous"] = ambiguous
-    boundary = bool(np.any(res.active_mask))
+    boundary = res.at_limit
     if ambiguous or boundary:
         ctx.warn("ambiguousFit" if ambiguous else "activeBound",
                  "The global fit is ill-conditioned or reached a parameter limit. Intervals are omitted.")
     else:
-        errors = result["syx"] * np.linalg.norm(vt / sv[:, None], axis=0)
+        errors = result["syx"] * np.linalg.norm(vt / sv[:, None], axis=0) * to_units
         critical = float(sp_stats.t.ppf(1 - alpha / 2, df))
     fits = {}
     for i, (s, weight) in enumerate(zip(series_list, weights)):

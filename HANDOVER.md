@@ -1,6 +1,6 @@
 # Graphy handover
 
-Updated 31 December 2026 · Windows x64 only · 0.7.2 · Phase 8 global fitting · Windows verification in progress
+Updated 31 December 2026 · Windows x64 only · 0.7.3 · Phase 8 curve fitting
 
 ## Start here
 
@@ -8,7 +8,20 @@ Work in [laithsoub/Graphy](https://github.com/laithsoub/Graphy) on `main`. Read 
 
 Graphy is an offline scientific workspace for schema-constrained experiments. The long-term goal is functional parity with Prism 10. Every project connects Data Tables, Info Sheets, Results, Graphs and Layouts through a directed acyclic graph. Keep selection, focus, scroll, zoom and dialogs out of the serialized project. Preserve the staged delivery order. Finish and verify one working workflow before starting the next.
 
+## Phase 8 checkpoint · Fit reliability · 0.7.3
+
+**What was wrong.** Two defects affected least-squares fits up to 0.7.2.
+
+- 4PL fits returned Bottom and Top swapped, with the sign of HillSlope reversed, in 340 of 800 simulated ordinary dose-response curves. The solver also tries a mirrored start that reaches an identical curve, and rounding noise chose between them. The curve and EC50 were unaffected. The mirrored start now has to be measurably better.
+- Fits depended on the units of X. SciPy's finite-difference step has an absolute floor near 1.5e-8, larger than a nanomolar EC50 entered in molar. Those fits were flagged ambiguous and lost their intervals, and picomolar potencies entered in molar were wrong by several fold. `_solve` now works in units of the starting values, and `_scaled_svd` checks conditioning with unit columns. Individual, global and shared-parameter comparison fits all use it.
+
+Individual fits that stop at a parameter limit now omit standard errors and intervals and raise `activeBound`, matching global fits. Results saved by earlier versions keep their cached values until the analysis is run again.
+
+**Verification.** [Unit and orientation tests](sidecar/python/tests/test_fit_units.py) compare the same data in several concentration units, individually and globally, and check 80 noisy dose-response curves for orientation.
+
 ## Phase 8 checkpoint · Global fits · 0.7.2
+
+[Windows Build #19](https://github.com/laithsoub/Graphy/actions/runs/52952513952) passed for [f87ce6c](https://github.com/laithsoub/Graphy/commit/f87ce6caa31c85ae43f692d52fe694dea64a95f0).
 
 **Reproduce.** In an XY sheet with at least two populated Y series, select **Nonlinear regression** and a built-in equation. Under **Global fit**, select the parameters to estimate jointly. For a test with known answers, see [the common decay example](docs/architecture/phase8.md#fit-multiple-curves-together). Save and reopen. Check both fitted lines, the Global fit diagnostics row and each series' residuals. The separate **Compare models** action retains its shared-vs-individual F test.
 

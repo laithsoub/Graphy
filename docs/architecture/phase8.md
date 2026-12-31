@@ -1,4 +1,4 @@
-# Phase 8 · Curve fitting in Graphy 0.7.2
+# Phase 8 · Curve fitting in Graphy 0.7.3
 
 ## Fit a curve
 
@@ -60,6 +60,6 @@ For two or more Y series, **Compare models → Shared parameter vs. individual c
 
 [The catalog](../../sidecar/python/src/graphy_worker/stats/equations.json) supplies the Windows dialog and the Python worker with IDs, display formulas, aliases and parameter metadata. Display formulas are plain text. The worker runs explicit numerical functions in [equations.py](../../sidecar/python/src/graphy_worker/stats/equations.py) and [nonlinear_regression.py](../../sidecar/python/src/graphy_worker/stats/nonlinear_regression.py). Keep the existing `xy.nonlinear_regression` version 1 operation, XY input and four output tabs compatible. No schema migration is required.
 
-Fits use least squares. The Lorentzian peak describes the shape of the curve. Robust Lorentzian loss, profile-likelihood intervals and nonlinear confidence bands remain open. Current parameter intervals use a local covariance approximation. Review the convergence and ambiguity flags before interpreting the estimates. Closely spaced X values, a narrow observed range and strongly correlated parameters can lead to poorly determined estimates. Use distinct series titles because existing curve and residual rows identify series by title.
+Fits use least squares. The Lorentzian peak describes the shape of the curve. Robust Lorentzian loss, profile-likelihood intervals and nonlinear confidence bands remain open. Current parameter intervals use a local covariance approximation. Fits give the same answer whichever concentration unit X uses. Graphy omits standard errors and intervals when a parameter stops at one of its limits, because the approximation does not hold there. Review the convergence and ambiguity flags before interpreting the estimates. Closely spaced X values, a narrow observed range and strongly correlated parameters can lead to poorly determined estimates. Use distinct series titles because existing curve and residual rows identify series by title.
 
 The reference suite in [test_equations.py](../../sidecar/python/tests/test_equations.py) checks dispatch, aliases, parameter recovery, domain errors, fixed values, exclusion handling, 5PL behavior at extreme S and a comparison with shared K. The Rust test `phase8_misra_fit_reopens_with_linked_curve` checks the real Python worker, published results and all 150 linked predictions after reopening. [The desktop test](../../tests/desktop/phase8_ui.py) checks settings, validation, curve rendering, residuals and SVG export.

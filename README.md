@@ -1,6 +1,6 @@
 # Graphy
 
-Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.7.2 includes 41 offline analysis operations, 11 built-in nonlinear regression presets, a contextual toolbar, searchable methods, exportable result plots and local screenshot feedback.
+Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.7.3 includes 41 offline analysis operations, 11 built-in nonlinear regression presets, a contextual toolbar, searchable methods, exportable result plots and local screenshot feedback.
 
 ## Fit your first curve
 
