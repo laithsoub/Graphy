@@ -1,6 +1,6 @@
 # Graphy handover
 
-Updated 31 December 2026 · Windows x64 only · 0.6.0 · Phase 6 complete (CI build pending)
+Updated 31 December 2026 · Windows x64 only · 0.6.0 · Phase 6 complete (Build #16 verified)
 
 ## Start here
 
@@ -9,6 +9,12 @@ Work in [laithsoub/Graphy](https://github.com/laithsoub/Graphy) on `main`. Read 
 Graphy is an offline scientific workspace for schema-constrained experiments. The long-term goal is functional parity with Prism 10. Every project connects Data Tables, Info Sheets, Results, Graphs and Layouts through a directed acyclic graph. Keep selection, focus, scroll, zoom and dialogs out of the serialized project. Preserve the staged delivery order. Finish and verify one working workflow before starting the next.
 
 ## Phase 6 checkpoint · 0.6.0
+
+**Verified Windows build** — [Build #16](https://github.com/laithsoub/Graphy/actions/runs/52940041863) succeeded in 14m 06s on [e56af03](https://github.com/laithsoub/Graphy/commit/e56af03e637cefb8b0d62df50545ac8a47e11a7b). The [Windows artifact](https://github.com/laithsoub/Graphy/actions/runs/52940041863/artifacts/18319942465) (`Graphy-Windows-x64`, 87,635,961 bytes) contains the unsigned installer `Graphy_0.6.0_x64-setup.exe` (87,628,382 bytes). The downloaded archive matched GitHub’s SHA-256 digest, passed ZIP CRC integrity checks, and contained one valid PE (`MZ` / `PE\0\0`) executable.
+
+- Archive SHA-256 `8fb54179d86ab22ac68636587c3c5c19252bb5c156d4ae82bc482c021897caf3`
+- Installer SHA-256 `b1694faa27b16d56ca585350f4295efd2b2772d3a487c4bb1ae1a43acab89fa7`
+- Verification passed: 67 Python tests on Windows (66 passed, 1 Windows-only skipped on Linux), 43 Rust workspace + live Rust-to-Python worker tests, `dense_capacity` benchmark, `wasm32-unknown-unknown` check, `x86_64-pc-windows-msvc` desktop check, Windows updater/archive/feedback host tests, native `graphy.exe` WebView2 startup check, 9 frontend unit tests, and all **11** Playwright browser suites (`smoke`, `analysis_ui`, `graph_ui`, `phase4_ui`, `variables_ui`, `formulas_ui`, `phase4_complete_ui`, `phase5_ui`, `feedback_ui`, `phase6_ui`, `capacity`).
 
 **New in 0.6.0**:
 - **Pre-Aggregated Summary Subcolumns (`MeanSdN`, `MeanSemN`, `MeanUpperLower`)**: End-to-end support on `XY` and `Grouped` tables across Rust `document`/`engine`/`compute` Arrow IPC (`SeriesDescriptor.layout`), Python worker (`extract_xy_table` Mean extraction for linear/nonlinear/compare/AUC; exact deterministic sufficient-statistics expansion for ordinary Two-Way ANOVA on `MeanSdN`/`MeanSemN` with clean rejection of `MeanUpperLower` and REML), Grid subheaders (`Mean`/`SD`/`N`, `Mean`/`SEM`/`N`, `Mean`/`+Err`/`-Err`) with active subcolumn role chip, New Table `Subcolumns` picker, and true asymmetrical error bars (`errorLow`/`errorHigh`) in `graph_data.rs` and `graphs/scene.ts`.
