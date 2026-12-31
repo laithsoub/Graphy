@@ -877,6 +877,9 @@ pub fn resolve_graph_payload(
                 "title": rnode.title,
                 "tab": tab_id,
                 "operation": op_name,
+                "sourceId": nodes.iter().find(|a| a.id == aid).and_then(|a| {
+                    a.inputs.iter().find(|i| i.slot == "source").or(a.inputs.first()).map(|i| i.source.clone())
+                }),
                 "status": status_name(st),
                 "stale": stale,
                 "scalarPaths": scalar_paths.into_iter().take(60).map(|(p, preview)| json!({"path": p, "preview": preview})).collect::<Vec<_>>(),

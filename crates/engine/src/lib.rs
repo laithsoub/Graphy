@@ -1,5 +1,6 @@
 //! Commands stage on cheap snapshots. Only a fully validated edit becomes visible.
 mod derived;
+mod edit_table;
 mod expr;
 mod formulas;
 mod graph_data;
@@ -218,6 +219,40 @@ enum Command {
         descending: bool,
     },
     #[serde(rename_all = "camelCase")]
+    InsertRows {
+        id: String,
+        at: usize,
+        count: usize,
+    },
+    DeleteRows {
+        id: String,
+        at: usize,
+        count: usize,
+    },
+    InsertSeries {
+        id: String,
+        at: usize,
+        #[serde(default)]
+        title: Option<String>,
+    },
+    DeleteSeries {
+        id: String,
+        series: Vec<String>,
+    },
+    /// Positions of matching cells. Changes nothing.
+    Find {
+        id: String,
+        text: String,
+        #[serde(default)]
+        whole: bool,
+    },
+    Replace {
+        id: String,
+        text: String,
+        with: String,
+        #[serde(default)]
+        whole: bool,
+    },
     DuplicateFamily {
         source: String,
         #[serde(default = "default_true")]
@@ -239,6 +274,13 @@ enum Command {
         title: Option<String>,
         #[serde(flatten)]
         spec: wrangle::SimulateSpec,
+    },
+    /// Draws y = formula(x): one table with its graph.
+    #[serde(rename_all = "camelCase")]
+    PlotFunction {
+        formula: String,
+        x_min: f64,
+        x_max: f64,
     },
     Rename {
         id: String,
@@ -1240,6 +1282,9 @@ impl Session {
                     self.scheduler.status(id) == Some(Status::Clean)
                 })?));
             }
+            Command::Find { id, text, whole } => {
+                return Ok(json!(edit_table::find(&self.active, &id, &text, whole)?));
+            }
             Command::SaveFamily { id } => {
                 return Ok(Json::String(self.active.family(&id)?.file_with_caches(|id| {
                     self.scheduler.status(id) == Some(Status::Clean)
@@ -1577,6 +1622,38 @@ impl Session {
                             payload: Payload::Graph { definition: def_id },
                         });
                         changed = Some(vec![graph_id]);
+                    }
+                    Command::PlotFunction { formula, x_min, x_max } => {
+                        let mut fresh = |prefix: &str, doc: &ProjectDocument| loop {
+                            self.sequence += 1;
+                            let id = format!("{prefix}{}", self.sequence);
+                            if !doc.nodes.iter().any(|n| n.id == id) {
+                                break id;
+                            }
+                        };
+                        let (table, graph) = (fresh("t", &next.doc), fresh("g", &next.doc));
+                        let short: String = format!("y = {}", formula.trim()).chars().take(90).collect();
+                        wrangle::function_table(&mut next, table.clone(), short.clone(), &formula, x_min, x_max)?;
+                        let schema = next.table(&table)?.schema.clone();
+                        let def_id = format!("gdef-{graph}");
+                        let mut def =
+                            GraphDefinition::default_for_schema(def_id.clone(), short.clone(), &schema, None);
+                        def.show_points = false;
+                        def.show_legend = false;
+                        def.error_bars = ErrorBarMode::None;
+                        def.y_axis.title = "Y".into();
+                        for style in def.series_styles.values_mut() {
+                            style.show_line = true;
+                        }
+                        def.validate()?;
+                        next.graph_definitions.insert(def_id.clone(), def);
+                        next.doc.nodes.push(DagNode {
+                            id: graph.clone(),
+                            title: format!("Graph of {short}").chars().take(100).collect(),
+                            inputs: vec![Input { slot: "points".into(), source: table.clone(), output: vec![] }],
+                            payload: Payload::Graph { definition: def_id },
+                        });
+                        changed = Some(vec![table, graph]);
                     }
                     Command::UpdateGraph {
                         id,
@@ -2081,6 +2158,28 @@ impl Session {
                         descending,
                     } => {
                         wrangle::sort_table(&mut next, &id, column, descending)?;
+                        changed = Some(vec![id]);
+                    }
+                    Command::InsertRows { id, at, count } => {
+                        edit_table::insert_rows(&mut next, &id, at, count)?;
+                        changed = Some(vec![id]);
+                    }
+                    Command::DeleteRows { id, at, count } => {
+                        edit_table::delete_rows(&mut next, &id, at, count)?;
+                        changed = Some(vec![id]);
+                    }
+                    Command::InsertSeries { id, at, title } => {
+                        edit_table::insert_series(&mut next, &id, at, title)?;
+                        changed = Some(vec![id]);
+                    }
+                    Command::DeleteSeries { id, series } => {
+                        edit_table::delete_series(&mut next, &id, &series)?;
+                        changed = Some(vec![id]);
+                    }
+                    Command::Replace { id, text, with, whole } => {
+                        if edit_table::replace(&mut next, &id, &text, &with, whole)? == 0 {
+                            return Err("Nothing in this table matches.".into());
+                        }
                         changed = Some(vec![id]);
                     }
                     Command::DuplicateFamily {

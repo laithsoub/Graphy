@@ -24,9 +24,9 @@ with sync_playwright() as pw:
     click("Start tour")
     expect(page.get_by_text("Choose a table", exact=True)).to_be_visible()
     page.keyboard.press("ArrowRight")
-    expect(page.get_by_text("Follow your experiment")).to_be_visible()
+    expect(page.get_by_text("Follow the steps")).to_be_visible()
     click("Back")
-    for _ in range(4):
+    for _ in range(5):
         click("Next")
     click("Finish")
     page.reload()
@@ -54,7 +54,7 @@ with sync_playwright() as pw:
     for _ in range(4):
         click("Next")
     click("Finish")
-    click("New Info sheet")
+    page.get_by_role("button", name="New Info sheet", exact=True).click()
     click("Guided tours")
     click("Record experiment details")
     for _ in range(2):

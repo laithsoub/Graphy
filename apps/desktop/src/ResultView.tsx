@@ -1,18 +1,15 @@
 import { ExplorationPlot } from "./ExplorationPlot";
+import { saveText } from "./bridge";
 import { useSheetCommands } from "./commands";
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
-  ChartNoAxesCombined,
   CheckCircle2,
   Clock,
   Copy,
   Loader2,
-  RefreshCw,
-  Settings2,
   ShieldCheck,
-  Trash2,
   XCircle,
 } from "lucide-react";
 import { PcaPlot } from "./PcaPlot";
@@ -32,7 +29,6 @@ type Props = {
   onSelectNode: (id: string) => void;
   onConfigure: (query: ResultQuery) => void;
   onCreateGraph?: (sourceId: string, resultId: string) => void;
-  onDelete: (analysisId: string, title: string) => void;
   onRerun: (analysisId: string) => void;
   notify: (msg: string) => void;
 };
@@ -65,6 +61,16 @@ function tableToTsv(tbl: ResultTable): string {
   return head + "\r\n" + body;
 }
 
+function tablesToCsv(tables: ResultTable[]): string {
+  const field = (v: unknown) => {
+    const text = v === null || v === undefined ? "" : String(v);
+    return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  };
+  return tables
+    .map((t) => [[t.title], t.columns.map((c) => c.title), ...t.rows].map((row) => row.map(field).join(",")).join("\r\n"))
+    .join("\r\n\r\n");
+}
+
 /** Plain words for what stopped an analysis. The message below says why. */
 function failureTitle(code: number) {
   if (code === -32011) return "This analysis does not fit the data yet";
@@ -79,7 +85,6 @@ export function ResultView({
   onSelectNode,
   onConfigure,
   onCreateGraph,
-  onDelete,
   onRerun,
   notify,
 }: Props) {
@@ -126,7 +131,7 @@ export function ResultView({
   async function copyTable(tbl: ResultTable) {
     try {
       await copyText(tableToTsv(tbl));
-      notify(`Copied “${tbl.title}” as TSV`);
+      notify(`Copied “${tbl.title}”`);
     } catch {
       notify("Clipboard access unavailable.");
     }
@@ -146,6 +151,18 @@ export function ResultView({
     rerun: () => analysisId && onRerun(analysisId),
     resultGraph: () =>
       query?.sourceId && onCreateGraph?.(query.sourceId, node.id),
+    saveResult: () => {
+      const tables = query?.cache?.tabs.flatMap((t) => t.tables) ?? [];
+      if (!tables.length || query?.stale) {
+        notify("Wait for the results to finish first.");
+        return;
+      }
+      // Excel needs the mark at the start to read symbols such as ± and µ.
+      saveText("\ufeff" + tablesToCsv(tables), query!.analysisTitle, "csv").then(
+        (name) => name && notify(`Saved ${name}`),
+        (e) => notify(String(e)),
+      );
+    },
     copyResult: async () => {
       try {
         if (!activeTab?.tables.length) {
@@ -191,42 +208,8 @@ export function ResultView({
                       ? "Failed"
                       : "Blocked"}
             </span>
-            {query?.stale && <span className="badge stale">Stale preview</span>}
+            {query?.stale && <span className="badge stale">Updating</span>}
           </div>
-        </div>
-        <div className="ml-auto flex items-center gap-2">
-          {query?.sourceId && onCreateGraph && (
-            <button
-              className="graphBtn"
-              onClick={() => onCreateGraph(query.sourceId!, node.id)}
-            >
-              <ChartNoAxesCombined />
-              New graph
-            </button>
-          )}
-          {query && (
-            <button onClick={() => onConfigure(query)}>
-              <Settings2 />
-              Configure
-            </button>
-          )}
-          {analysisId && (
-            <button onClick={() => onRerun(analysisId)}>
-              <RefreshCw />
-              Recompute
-            </button>
-          )}
-          {analysisId && (
-            <button
-              className="dangerGhost"
-              onClick={() =>
-                onDelete(analysisId, query?.analysisTitle ?? node.title)
-              }
-            >
-              <Trash2 />
-              Delete
-            </button>
-          )}
         </div>
       </div>
 
@@ -273,9 +256,8 @@ export function ResultView({
             <div className="callout warn">
               <Clock />
               <div>
-                Source data or options changed. Showing the previous result
-                while the new generation computes. Stale results are excluded
-                from exports.
+                The data or settings changed. These are the previous results until
+                the new ones are ready.
               </div>
             </div>
           )}
@@ -304,7 +286,7 @@ export function ResultView({
             <div className="callout warn">
               <AlertTriangle />
               <div>
-                <strong>Scientific notes &amp; warnings</strong>
+                <strong>Please note</strong>
                 <ul>
                   {query.cache.warnings.map((w, idx) => (
                     <li key={idx}>{w.message}</li>
@@ -357,7 +339,7 @@ export function ResultView({
                       onClick={() => void copyTable(tbl)}
                     >
                       <Copy />
-                      Copy TSV
+                      Copy
                     </button>
                   </div>
                   <div className="resTableScroll">
@@ -439,7 +421,7 @@ export function ResultView({
                     {tbl.rows.length > 500 && (
                       <div className="truncNote">
                         Showing first 500 of {tbl.rows.length.toLocaleString()}{" "}
-                        rows. Use Copy TSV to export all rows.
+                        rows. Copy or save the table to get them all.
                       </div>
                     )}
                   </div>
@@ -454,8 +436,8 @@ export function ResultView({
             !query?.error && (
               <div className="emptyTab">
                 {status === "running"
-                  ? "Running statistical computation in offline Python 3.12 worker…"
-                  : "Waiting for worker result…"}
+                  ? "Calculating…"
+                  : "Waiting to start…"}
               </div>
             )
           )}
@@ -468,7 +450,7 @@ export function ResultView({
               onClick={() => setShowProv(!showProv)}
             >
               <ShieldCheck />
-              Provenance · {query.cache.provenance.operation} v
+              How this was calculated · {query.cache.provenance.operation} v
               {query.cache.provenance.operationVersion} · Python{" "}
               {query.cache.provenance.pythonVersion} ·{" "}
               <code>

@@ -69,6 +69,7 @@ export function SheetList({
               {items.map((n) => (
                 <button
                   key={n.id}
+                  data-sheet={n.id}
                   className={n.id === active ? "active" : ""}
                   onClick={() => select(n.id)}
                 >
@@ -162,6 +163,30 @@ function Notes({ data, save }: { data: Info; save: (v: Info) => void }) {
       </div>
     </div>
   );
+}
+/** A page with these graphs side by side, in even rows. */
+export function pageOf(graphs: string[]): Layout {
+  const [width, height] = [595, 842];
+  const shown = graphs.slice(-6);
+  const cols = shown.length > 2 ? 2 : 1;
+  const w = (width - 26) / cols;
+  const h = Math.min((height - 52) / Math.ceil(shown.length / cols), w * 0.72);
+  return {
+    kind: "layout",
+    width,
+    height,
+    pages: 1,
+    caption: "",
+    panels: shown.map((graph, i) => ({
+      graph,
+      label: String.fromCharCode(65 + i),
+      page: 0,
+      x: 18 + (i % cols) * w,
+      y: 18 + Math.floor(i / cols) * h,
+      width: w - 10,
+      height: h - 10,
+    })),
+  };
 }
 const clamp = (v: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, v));
@@ -302,6 +327,7 @@ function Composer({
       : notify("Add a graph and wait for it to update first.");
   useSheetCommands({
     copy: () => send("clipboard"),
+    svg: () => download(svg, node.title + "-" + (page + 1) + ".svg"),
     powerpoint: () => send("powerpoint"),
     word: () => send("word"),
     office: () => (ready ? setOffice(true) : send("clipboard")),
@@ -628,14 +654,14 @@ export function CopyDialog({
             notify(
               style
                 ? "Graph style applied"
-                : "Copied pipeline and linked the new results",
+                : "Repeated the analyses and graphs on that table",
             );
             close();
           }
         }}
       >
         <div className="flex items-center">
-          <h2>{style ? "Magic · Copy style" : "Wand · Copy pipeline"}</h2>
+          <h2>{style ? "Copy style to other graphs" : "Repeat on another table"}</h2>
           <button type="button" className="ml-auto" onClick={close}>
             <X />
           </button>
@@ -643,10 +669,10 @@ export function CopyDialog({
         <p>
           {style
             ? "Choose graphs of the same table type. Apply fonts, colors, plot type, axes and dimensions while retaining each graph’s data and title."
-            : "Copy analyses and graphs to a table with matching variable IDs and replicate structure. Results will be recomputed."}
+            : "Runs the same analyses and makes the same graphs for a table with the same columns and replicates."}
         </p>
         {!list.length && (
-          <p>Create another {style ? "graph" : "table"} first.</p>
+          <p>Make another {style ? "graph" : "table"} first.</p>
         )}
         {list.map((n) => (
           <label key={n.id} className="checkRow">
@@ -659,7 +685,7 @@ export function CopyDialog({
           </label>
         ))}
         <button className="primary" disabled={!list.length}>
-          {style ? "Apply style" : "Copy pipeline"}
+          {style ? "Apply style" : "Repeat"}
         </button>
       </form>
     </div>

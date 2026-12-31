@@ -184,7 +184,24 @@ export type NodeRuntimeState = {
   error?: AnalysisError;
 };
 
-export type PlotType = "scatter" | "bar" | "box" | "violin" | "bubble" | "pie" | "stackedBar";
+export type DrawingKind = "text" | "line" | "arrow" | "rectangle" | "ellipse" | "bracket";
+export type Drawing = {
+  id: string;
+  kind: DrawingKind;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  text: string;
+  color: string;
+  fill?: string;
+  widthPt: number;
+  sizePt: number;
+  bold: boolean;
+  italic: boolean;
+  dashed: boolean;
+};
+export type PlotType = "scatter" | "bar" | "box" | "violin" | "bubble" | "pie" | "stackedBar" | "donut" | "area" | "beforeAfter" | "heatMap";
 export type ErrorBarMode = "none" | "sd" | "sem" | "ci95" | "range";
 export type AxisScale = "linear" | "log10" | "log2";
 export type MarkerShape = "circle" | "square" | "triangle" | "diamond";
@@ -251,4 +268,6 @@ export type GraphDefinition = {
   seriesStyles: Record<string, SeriesStyle>;
   scalarHooks: ScalarHookSpec[];
   brackets: SignificanceBracketSpec[];
+  pValueLabels?: boolean;
+  drawings?: Drawing[];
 };

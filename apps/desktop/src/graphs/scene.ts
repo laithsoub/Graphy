@@ -12,8 +12,10 @@ import type {
   GraphPoint,
   GroupSummary,
   MarkerShape,
+  ResolvedSignificanceBracket,
   SeriesStyle,
 } from "../model";
+import { draw, heatMap, SCHEMES } from "./drawings.ts";
 
 export type RowRef = {
   tableId: string;
@@ -35,7 +37,8 @@ export type ObjectKind =
   | "point"
   | "curve"
   | "hook"
-  | "bracket";
+  | "bracket"
+  | "drawing";
 
 export type BBox = {
   x: number;
@@ -129,6 +132,7 @@ export type VectorPrimitive =
       anchor?: "start" | "middle" | "end";
       baseline?: "alphabetic" | "middle" | "hanging";
       rotateDeg?: number;
+      italic?: boolean;
       objectId?: string;
       objectKind?: ObjectKind;
       clip?: boolean;
@@ -142,6 +146,7 @@ export type SelectableObject = {
   seriesId?: string;
   hookId?: string;
   bracketId?: string;
+  drawingId?: string;
   rowRef?: RowRef;
 };
 
@@ -163,16 +168,7 @@ export type VectorScene = {
   warnings: string[];
 };
 
-const FALLBACK_PALETTE = [
-  "#0f766e",
-  "#2563eb",
-  "#7c3aed",
-  "#d97706",
-  "#dc2626",
-  "#059669",
-  "#db2777",
-  "#4f46e5",
-];
+const FALLBACK_PALETTE = SCHEMES.Graphy;
 
 const FALLBACK_SHAPES: MarkerShape[] = [
   "circle",
@@ -440,6 +436,27 @@ function createAxisMapper(
   };
 }
 
+/** Prism's GP style: more digits only where they matter. */
+export function pText(p: number) {
+  return p < 0.0001 ? "P < 0.0001" : `P = ${p.toFixed(4)}`;
+}
+const BRACKET_ROW = 20;
+/** Height a stack of brackets needs when overlapping ones sit on separate levels. */
+function bracketLift(brackets: ResolvedSignificanceBracket[]) {
+  const levels: [number, number][][] = [];
+  let most = 0;
+  for (const b of brackets) {
+    const [from, to] = [Math.min(b.groupA, b.groupB), Math.max(b.groupA, b.groupB)];
+    let level = levels.findIndex((taken) => taken.every(([x, y]) => to <= x || from >= y));
+    if (level < 0) level = levels.push([]) - 1;
+    levels[level].push([from, to]);
+    most = Math.max(most, b.yOffsetPt + level * BRACKET_ROW);
+  }
+  return most;
+}
+const bracketLabel = (br: ResolvedSignificanceBracket, def: GraphDefinition) =>
+  def.pValueLabels && br.resultSlot && br.pValue != null ? pText(br.pValue) : br.label;
+
 function errorDelta(summary: GroupSummary, mode: ErrorBarMode): [number, number] | null {
   if (mode === "none") return null;
   if (
@@ -619,6 +636,14 @@ export function buildVectorScene(
   data: GraphDataPayload,
   def: GraphDefinition = data.definition,
 ): VectorScene {
+  const scene = def.plotType === "heatMap" ? heatMap(data, def) : plotScene(data, def);
+  const drawn = draw(def, scene.widthPt, scene.heightPt);
+  scene.primitives.push(...drawn.primitives);
+  scene.objects.push(...drawn.objects);
+  return scene;
+}
+
+function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
   const widthPt = Math.max(200, def.widthPt || 540);
   const heightPt = Math.max(140, def.heightPt || 350);
   const fontFamily = def.fontFamily || "Inter Variable, Inter, sans-serif";
@@ -637,7 +662,8 @@ export function buildVectorScene(
   const isXyNumeric = data.schemaKind === "xy" || data.schemaKind === "multipleVariables" || survival;
   const isDateX = isXyNumeric && data.xScaleKind === "date";
   const hasLegend =
-    def.showLegend && (data.series.length > 1 || def.plotType === "pie");
+    def.showLegend &&
+    (data.series.length > 1 || def.plotType === "pie" || def.plotType === "donut");
   const hasBrackets = (data.resolvedBrackets?.length ?? 0) > 0;
 
   const marginTop = (def.title.trim() ? 36 : 18) + (hasBrackets ? 36 : 0);
@@ -666,7 +692,11 @@ export function buildVectorScene(
   });
 
   // Dedicated Pie chart renderer (Parts of whole or any categorical table switched to pie)
-  if (def.plotType === "pie") {
+  if (def.plotType === "pie" || def.plotType === "donut") {
+    const hole = def.plotType === "donut" ? 0.56 : 0;
+    const sliceColor = (i: number) =>
+      def.seriesStyles["slice:" + i]?.color ??
+      FALLBACK_PALETTE[i % FALLBACK_PALETTE.length];
     const sliceSource = data.series[0];
     const slices = (sliceSource?.points ?? []).filter(
       (p) => !p.excluded && Number.isFinite(p.y) && p.y > 0,
@@ -713,7 +743,7 @@ export function buildVectorScene(
         const frac = pt.y / total;
         const sweep = frac * Math.PI * 2;
         const endAngle = angle + sweep;
-        const color = FALLBACK_PALETTE[i % FALLBACK_PALETTE.length];
+        const color = sliceColor(i);
         const ptId = `pt:${data.sourceId}:${pt.row}:${pt.col}`;
         const rowRef: RowRef = {
           tableId: data.sourceId,
@@ -739,13 +769,20 @@ export function buildVectorScene(
             objectKind: "point",
             rowRef,
           });
+          if (hole)
+            primitives.push({ kind: "circle", cx, cy, r: radius * hole, fill: "#ffffff" });
         } else {
           const x1 = cx + radius * Math.cos(angle);
           const y1 = cy + radius * Math.sin(angle);
           const x2 = cx + radius * Math.cos(endAngle);
           const y2 = cy + radius * Math.sin(endAngle);
           const largeArc = sweep > Math.PI ? 1 : 0;
-          const d = `M${cx.toFixed(2)},${cy.toFixed(2)} L${x1.toFixed(2)},${y1.toFixed(2)} A${radius.toFixed(2)},${radius.toFixed(2)} 0 ${largeArc},1 ${x2.toFixed(2)},${y2.toFixed(2)} Z`;
+          const inner = radius * hole;
+          const [ix1, iy1] = [cx + inner * Math.cos(endAngle), cy + inner * Math.sin(endAngle)];
+          const [ix2, iy2] = [cx + inner * Math.cos(angle), cy + inner * Math.sin(angle)];
+          const d = hole
+            ? `M${x1.toFixed(2)},${y1.toFixed(2)} A${radius.toFixed(2)},${radius.toFixed(2)} 0 ${largeArc},1 ${x2.toFixed(2)},${y2.toFixed(2)} L${ix1.toFixed(2)},${iy1.toFixed(2)} A${inner.toFixed(2)},${inner.toFixed(2)} 0 ${largeArc},0 ${ix2.toFixed(2)},${iy2.toFixed(2)} Z`
+            : `M${cx.toFixed(2)},${cy.toFixed(2)} L${x1.toFixed(2)},${y1.toFixed(2)} A${radius.toFixed(2)},${radius.toFixed(2)} 0 ${largeArc},1 ${x2.toFixed(2)},${y2.toFixed(2)} Z`;
           primitives.push({
             kind: "path",
             d,
@@ -759,8 +796,8 @@ export function buildVectorScene(
           });
         }
         const mid = angle + sweep / 2;
-        const lx = cx + radius * 0.65 * Math.cos(mid);
-        const ly = cy + radius * 0.65 * Math.sin(mid);
+        const lx = cx + radius * (hole ? (1 + hole) / 2 : 0.65) * Math.cos(mid);
+        const ly = cy + radius * (hole ? (1 + hole) / 2 : 0.65) * Math.sin(mid);
         if (frac >= 0.05) {
           primitives.push({
             kind: "text",
@@ -793,7 +830,7 @@ export function buildVectorScene(
         const rowH = 18;
         for (let i = 0; i < slices.length; i++) {
           const pt = slices[i];
-          const color = FALLBACK_PALETTE[i % FALLBACK_PALETTE.length];
+          const color = sliceColor(i);
           const y = legY + 10 + i * rowH;
           primitives.push(
             {
@@ -821,7 +858,7 @@ export function buildVectorScene(
         }
       }
     } else {
-      warnings.push("Enter positive slice values to draw a pie chart.");
+      warnings.push("Enter values above zero to draw the slices.");
     }
 
     for (const hook of data.resolvedHooks ?? []) {
@@ -864,7 +901,7 @@ export function buildVectorScene(
         id: hookObjId,
         kind: "hook",
         hookId: hook.id,
-        label: `DAG scalar hook: ${textStr}`,
+        label: `Linked value: ${textStr}`,
         bbox: { x: hx - estW / 2, y: hy - boxH / 2, w: estW, h: boxH },
       });
     }
@@ -945,6 +982,7 @@ export function buildVectorScene(
   }
 
   // Y Domain
+  const zeroBased = ["bar", "stackedBar", "area"].includes(def.plotType);
   let yMin =
     yVals.length > 0
       ? yVals.reduce((a, b) => Math.min(a, b))
@@ -959,7 +997,7 @@ export function buildVectorScene(
         : 100;
 
   if (
-    (def.plotType === "bar" || def.plotType === "stackedBar") &&
+    zeroBased &&
     def.yAxis.scale === "linear"
   ) {
     yMin = Math.min(0, yMin);
@@ -968,7 +1006,7 @@ export function buildVectorScene(
   if (def.yAxis.scale === "linear") {
     const pad = (yMax - yMin || Math.abs(yMax) || 1) * 0.1;
     if (
-      (def.plotType === "bar" || def.plotType === "stackedBar") &&
+      zeroBased &&
       yMin === 0
     ) {
       yMax += pad;
@@ -980,6 +1018,10 @@ export function buildVectorScene(
     yMin = Math.max(1e-9, yMin * 0.75);
     yMax = Math.max(yMin * 2, yMax * 1.35);
   }
+  // Leave room above the data for a stack of brackets.
+  const lift = bracketLift(data.resolvedBrackets ?? []) - 26;
+  if (lift > 0 && def.yAxis.scale === "linear")
+    yMax = yMin + (yMax - yMin) / (1 - Math.min(0.6, lift / plotRect.h));
   if (def.yAxis.min != null && Number.isFinite(def.yAxis.min)) yMin = def.yAxis.min;
   if (def.yAxis.max != null && Number.isFinite(def.yAxis.max)) yMax = def.yAxis.max;
   if (yMax <= yMin) yMax = def.yAxis.scale === "linear" ? yMin + 1 : yMin * 10;
@@ -1263,6 +1305,35 @@ export function buildVectorScene(
   const baselinePy = yAxis.map(baselineVal) ?? plotRect.y + plotRect.h;
   const stackedAccum: Record<number, number> = {};
 
+  if (def.plotType === "beforeAfter" && !isXyNumeric) {
+    // One line for each subject: a row of a column table, or a replicate of a grouped one.
+    const subjects = new Map<string, [number, number][]>();
+    data.series.forEach((s, sIdx) => {
+      for (const p of s.points) {
+        const y = p.excluded ? null : yAxis.map(p.y);
+        const key =
+          data.schemaKind === "column" ? `${p.row}` : `${p.categoryIndex}:${p.replicateIndex}`;
+        const path = subjects.get(key) ?? [];
+        if (y !== null) path.push([groupedOffset(p.categoryIndex, sIdx).cx, y]);
+        subjects.set(key, path);
+      }
+    });
+    let pairs = 0;
+    for (const path of subjects.values()) {
+      if (path.length < 2) continue;
+      pairs++;
+      primitives.push({
+        kind: "path",
+        d: path.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(2)},${y.toFixed(2)}`).join(" "),
+        fill: "none",
+        stroke: "#64748b",
+        strokeWidth: 1,
+        clip: true,
+      });
+    }
+    if (!pairs) warnings.push("Put the values of one subject in the same row to join them.");
+  }
+
   for (let sIdx = 0; sIdx < data.series.length; sIdx++) {
     const s = data.series[sIdx];
     const style = seriesStyleFor(def, s.id, sIdx);
@@ -1428,11 +1499,13 @@ export function buildVectorScene(
         }
       } else {
         // Scatter (or Box/Violin on XY falls back cleanly to XY error-bar summary + points)
-        if (style.showLine && s.groups.length >= 2) {
+        const area = def.plotType === "area";
+        if ((style.showLine || area) && s.groups.length >= 2) {
           const sorted = [...s.groups]
             .filter((g) => g.summary !== null)
             .sort((a, b) => a.x - b.x);
           let d = "";
+          const edge: [number, number][] = [];
           let prevSegX = -1;
           let prevSegY = -1;
           for (const g of sorted) {
@@ -1449,7 +1522,22 @@ export function buildVectorScene(
             prevSegX = sx;
             prevSegY = sy;
             trackSeriesBox(px, py);
+            if (area) edge.push([px, py]);
           }
+          if (edge.length >= 2)
+            primitives.push({
+              kind: "polygon",
+              points: [
+                [edge[0][0], baselinePy],
+                ...edge,
+                [edge[edge.length - 1][0], baselinePy],
+              ],
+              fill: style.color,
+              fillOpacity: style.fillOpacity * 0.45,
+              objectId: seriesObjId,
+              objectKind: "series",
+              clip: true,
+            });
           if (d) {
             primitives.push({
               kind: "path",
@@ -1473,7 +1561,11 @@ export function buildVectorScene(
       }
 
       // Individual clickable points (for Scatter or when showPoints enabled)
-      if (def.showPoints || def.plotType === "scatter") {
+      // Never leave a data set without any mark.
+      const always =
+        data.schemaKind === "multipleVariables" ||
+        (def.plotType === "scatter" && !style.showLine && !(def.showCurve && data.curves.length));
+      if (def.showPoints || always) {
         for (const pt of s.points) {
           const cx = xAxis.map(pt.x);
           const cy = yAxis.map(pt.y);
@@ -1523,7 +1615,7 @@ export function buildVectorScene(
         const { cx, slotW } = groupedOffset(g.categoryIndex, sIdx);
         const summary = g.summary;
 
-        if (summary) {
+        if (summary && def.plotType !== "beforeAfter") {
           if (def.plotType === "stackedBar") {
             const val = Math.max(0, summary.mean);
             const prevAcc = stackedAccum[g.categoryIndex] ?? 0;
@@ -1842,8 +1934,11 @@ export function buildVectorScene(
           .sort((a, b) => a.y - b.y || a.row - b.row);
         const showOverlayPoints =
           def.plotType !== "stackedBar" &&
-          (def.showPoints || def.plotType === "scatter");
-        const jitterW = Math.min(slotW * 0.42, 24);
+          (def.showPoints ||
+            def.plotType === "scatter" ||
+            def.plotType === "beforeAfter");
+        const jitterW =
+          def.plotType === "beforeAfter" ? 0 : Math.min(slotW * 0.42, 24);
         for (let pIdx = 0; pIdx < catPoints.length; pIdx++) {
           const pt = catPoints[pIdx];
           const isOutlier =
@@ -2012,6 +2107,7 @@ export function buildVectorScene(
   }
 
   // Significance brackets
+  const placedBrackets: { from: number; to: number; y: number }[] = [];
   for (const br of data.resolvedBrackets ?? []) {
     const xA = isXyNumeric && xAxis
       ? plotRect.x + plotRect.w * 0.25
@@ -2032,7 +2128,12 @@ export function buildVectorScene(
         foundPeak = true;
       }
     }
-    const yBar = Math.max(18, topPeak - br.yOffsetPt);
+    // Overlapping brackets never cross: each goes above the ones already placed.
+    let above = topPeak - br.yOffsetPt;
+    const rivals = placedBrackets.filter((p) => loIdx < p.to && hiIdx > p.from).sort((p, q) => q.y - p.y);
+    for (const p of rivals) if (above > p.y - BRACKET_ROW && above < p.y + BRACKET_ROW) above = p.y - BRACKET_ROW;
+    const yBar = Math.max(18, above);
+    placedBrackets.push({ from: loIdx, to: hiIdx, y: yBar });
     const legH = 7;
     const stroke =
       br.status === "failed" || br.status === "blocked"
@@ -2083,7 +2184,7 @@ export function buildVectorScene(
         kind: "text",
         x: (leftX + rightX) / 2,
         y: yBar - 4,
-        text: br.stale ? `${br.label} (stale)` : br.label,
+        text: bracketLabel(br, def) + (br.stale ? " (updating)" : ""),
         fontFamily,
         fontSize: Math.max(9, fontSize - 0.5),
         fontWeight: 650,
@@ -2112,7 +2213,7 @@ export function buildVectorScene(
   for (const hook of data.resolvedHooks ?? []) {
     const hx = plotRect.x + hook.xFrac * plotRect.w;
     const hy = plotRect.y + hook.yFrac * plotRect.h;
-    const textStr = `${hook.labelPrefix}${hook.formattedValue}${hook.stale ? " · stale" : ""}`;
+    const textStr = `${hook.labelPrefix}${hook.formattedValue}${hook.stale ? " · updating" : ""}`;
     const estW = Math.max(54, textStr.length * (fontSize * 0.56) + 16);
     const boxH = fontSize + 10;
     const bx = Math.min(plotRect.x + plotRect.w - estW - 2, Math.max(plotRect.x + 2, hx - estW / 2));
@@ -2157,7 +2258,7 @@ export function buildVectorScene(
       id: hookObjId,
       kind: "hook",
       hookId: hook.id,
-      label: `DAG scalar hook: ${textStr} (${hook.sourceTitle || hook.slot})`,
+      label: `Linked value: ${textStr} (${hook.sourceTitle || hook.slot})`,
       bbox: { x: bx, y: by, w: estW, h: boxH },
     });
   }
@@ -2508,7 +2609,7 @@ export function sceneToSvgString(scene: VectorScene): string {
     } else if (p.kind === "text") {
       const tf = p.rotateDeg ? ` transform="rotate(${p.rotateDeg} ${p.x.toFixed(2)} ${p.y.toFixed(2)})"` : "";
       lines.push(
-        `  <text x="${p.x.toFixed(2)}" y="${p.y.toFixed(2)}" font-family="${escXml(p.fontFamily)}" font-size="${p.fontSize}"${p.fontWeight ? ` font-weight="${p.fontWeight}"` : ""} fill="${p.fill}" text-anchor="${p.anchor ?? "start"}" dominant-baseline="${p.baseline ?? "alphabetic"}"${tf}${clipAttr}>${escXml(p.text)}</text>`,
+        `  <text x="${p.x.toFixed(2)}" y="${p.y.toFixed(2)}" font-family="${escXml(p.fontFamily)}" font-size="${p.fontSize}"${p.fontWeight ? ` font-weight="${p.fontWeight}"` : ""}${p.italic ? ` font-style="italic"` : ""} fill="${p.fill}" text-anchor="${p.anchor ?? "start"}" dominant-baseline="${p.baseline ?? "alphabetic"}"${tf}${clipAttr}>${escXml(p.text)}</text>`,
       );
     }
   }

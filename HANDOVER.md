@@ -1,12 +1,30 @@
 # Graphy handover
 
-Updated 31 December 2026 · Windows x64 only · 0.8.1 · Profile-likelihood intervals
+Updated 31 December 2026 · Windows x64 only · 0.9.0 · Toolbar, drawing and Office objects
 
 ## Start here
 
 Work in [laithsoub/Graphy](https://github.com/laithsoub/Graphy) on `main`. Read this file, [README.md](README.md), [the worker protocol](docs/architecture/worker.md) and [the acceptance checks](docs/architecture/review.md) before changing code. The Windows-only instruction supersedes the original two-platform plan. Do not start another platform build. The WebAssembly target is a browser test harness for the same Rust engine.
 
 Graphy is an offline scientific workspace for schema-constrained experiments. The long-term goal is functional parity with Prism 10. Every project connects Data Tables, Info Sheets, Results, Graphs and Layouts through a directed acyclic graph. Keep selection, focus, scroll, zoom and dialogs out of the serialized project. Preserve the staged delivery order. Finish and verify one working workflow before starting the next.
+
+## Checkpoint · Toolbar, drawing and Office objects · 0.9.0
+
+**Stray errors.** The window had no permission to listen for finished results ([capabilities](apps/desktop/src-tauri/capabilities/default.json)). Every start showed an error and results waited for the next click. Clipboard access through the embedded browser and PowerShell for Office were replaced with direct Windows calls.
+
+**Office.** Graphs are OLE objects that open Graphy. See [office.md](docs/architecture/office.md).
+
+**Toolbar.** [Ribbon.tsx](apps/desktop/src/Ribbon.tsx) has the parts, [Workbench.tsx](apps/desktop/src/Workbench.tsx) and [GraphRibbon.tsx](apps/desktop/src/graphs/GraphRibbon.tsx) the tools, [Flow.tsx](apps/desktop/src/Flow.tsx) the steps from data to slide. `tests/desktop/tools_ui.py` checks that everything fits from 910 to 1920 px. Every tool also has a menu entry.
+
+**Graphs.** Area, before–after, heat map and donut. Drawings are stored in `GraphDefinition.drawings` as fractions of the figure ([drawings.ts](apps/desktop/src/graphs/drawings.ts)). Results name groups by ID, so match them with `placeOf`. The scene keeps overlapping brackets on separate levels.
+
+**Tables.** Rows, data sets, find and replace are engine commands ([edit_table.rs](crates/engine/src/edit_table.rs)). Exclusions and row IDs move with their values.
+
+**Analyses.** 47 operations and 48 equations. [curves.py](sidecar/python/src/graphy_worker/stats/curves.py) has interpolation, Deming, correlation, smoothing, simple logistic and McNemar.
+
+**Known gaps against Prism.** Equations that need a constant for each data set (competitive inhibition, Gaddum/Schild), principal component regression, three-way tables, editable Prism graphs, volcano and forest plots, a second Y axis, and P values placed by themselves on Grouped graphs.
+
+**Verification.** See the commit. The Office objects ran against a test document on Windows, not in PowerPoint or Word.
 
 ## Phase 8 checkpoint · Profile-likelihood intervals · 0.8.1
 
@@ -22,7 +40,7 @@ Graphy is an offline scientific workspace for schema-constrained experiments. Th
 
 ## Checkpoint · Checked settings and Prism files · 0.8.0
 
-**One description of every setting.** [options.json](sidecar/python/src/graphy_worker/stats/options.json) lists each option of all 41 operations with its type, limits, choices and when it applies. The [worker](sidecar/python/src/graphy_worker/stats/validate.py) refuses to compute when a setting is missing, invalid or contradictory. [Rust](crates/document/src/options.rs) fills in projects saved before 0.8.0 with the values those versions used. The [Analyze dialog](apps/desktop/src/AnalyzeModal.tsx) is drawn from the same file and says beside **Run analysis** what is still missing. Change the JSON, not three copies.
+**One description of every setting.** [options.json](sidecar/python/src/graphy_worker/stats/options.json) lists each option of all 47 operations with its type, limits, choices and when it applies. The [worker](sidecar/python/src/graphy_worker/stats/validate.py) refuses to compute when a setting is missing, invalid or contradictory. [Rust](crates/document/src/options.rs) fills in projects saved before 0.8.0 with the values those versions used. The [Analyze dialog](apps/desktop/src/AnalyzeModal.tsx) is drawn from the same file and says beside **Run analysis** what is still missing. Change the JSON, not three copies.
 
 **Corrected statistics.** Settled by comparing with results stored in openly licensed Prism projects. Those files are not in this repository.
 

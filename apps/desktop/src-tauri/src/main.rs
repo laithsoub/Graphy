@@ -23,6 +23,8 @@ struct AppHost {
     coordinator: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// The data file last chosen for import. The interface never supplies paths.
     picked: Mutex<Option<PathBuf>>,
+    /// The project file that Save writes to again.
+    file: Mutex<Option<PathBuf>>,
     /// Why this window was started: normally, for a file, or for a graph inside a document.
     launch: documents::Launch,
 }
@@ -33,6 +35,13 @@ enum WorkerSignal {
 }
 
 impl AppHost {
+    /// Save goes back to an opened Graphy file, but never over a Prism file or a template.
+    fn remember(&self, path: &std::path::Path, as_template: bool) {
+        let own = !as_template && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("graphy"));
+        if let Ok(mut file) = self.file.lock() {
+            *file = own.then(|| path.to_owned());
+        }
+    }
     fn notify_after_mutation(&self, session: &mut Session) {
         let obsolete = session.take_obsolete_jobs();
         if !obsolete.is_empty() {
@@ -120,44 +129,80 @@ async fn request(
             _ => {}
         }
 
+        // Dialogs come before the lock, so results keep arriving while one is open.
+        let op = input["op"].as_str().unwrap_or("").to_owned();
+        let chosen = match op.as_str() {
+            "saveFile" => {
+                let known = host.file.lock().map_err(|_| "Session unavailable.")?.clone();
+                match known.filter(|_| input["as"] != true) {
+                    Some(path) => Some(path),
+                    None => transfer::destination(
+                        input["name"].as_str().unwrap_or("Project"),
+                        "Graphy project",
+                        "graphy",
+                    )?,
+                }
+            }
+            "openFile" => rfd::FileDialog::new()
+                .add_filter(
+                    "Graphy and Prism files",
+                    &["graphy", "prism", "prismt", "pzfx", "pzf", "pzt", "xml"],
+                )
+                .add_filter("Graphy project", &["graphy"])
+                .add_filter("GraphPad Prism", &["prism", "prismt", "pzfx", "pzf", "pzt", "xml"])
+                .add_filter("All files", &["*"])
+                .pick_file(),
+            "saveText" => {
+                let format = input["format"].as_str().ok_or("Choose a format.")?;
+                let name = input["name"].as_str().unwrap_or("Graphy");
+                let Some(path) = transfer::destination(name, "Table", format)? else {
+                    return Ok(Value::Null);
+                };
+                transfer::write_safely(&path, input["text"].as_str().ok_or("Nothing to save.")?)?;
+                return Ok(json!(path.file_name().map(|n| n.to_string_lossy())));
+            }
+            _ => None,
+        };
         let mut session = host
             .session
             .lock()
             .map_err(|_| "Session lock unavailable.")?;
-        let res = match input["op"].as_str() {
-            Some("saveFile") => {
-                let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Graphy project", &["graphy"])
-                    .set_file_name("Project.graphy")
-                    .save_file()
-                else {
+        let res = match op.as_str() {
+            "saveFile" => {
+                let Some(path) = chosen else {
                     return Ok(Value::Null);
                 };
                 let data = session.dispatch(json!({"op":"save"}))?;
+                drop(session);
+                let fail = |e: String| format!("Could not save the project: {e}");
                 let mut tmp = tempfile::NamedTempFile::new_in(
                     path.parent().ok_or("Missing destination folder.")?,
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| fail(e.to_string()))?;
                 archive::save(&mut tmp, data.as_str().ok_or("Missing project data.")?)?;
-                tmp.as_file().sync_all().map_err(|e| e.to_string())?;
-                tmp.persist(&path).map_err(|e| e.to_string())?;
-                return Ok(Value::Bool(true));
+                tmp.as_file().sync_all().map_err(|e| fail(e.to_string()))?;
+                tmp.persist(&path).map_err(|e| fail(e.to_string()))?;
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                *host.file.lock().map_err(|_| "Session unavailable.")? = Some(path);
+                return Ok(json!(name));
             }
-            Some("openFile") => {
-                let Some(path) = rfd::FileDialog::new()
-                    .add_filter(
-                        "Graphy and Prism files",
-                        &["graphy", "prism", "prismt", "pzfx", "pzf", "pzt", "xml"],
-                    )
-                    .add_filter("Graphy project", &["graphy"])
-                    .add_filter("GraphPad Prism", &["prism", "prismt", "pzfx", "pzf", "pzt", "xml"])
-                    .add_filter("All files", &["*"])
-                    .pick_file()
-                else {
+            "openFile" => {
+                let Some(path) = chosen else {
                     return Ok(Value::Null);
                 };
                 let as_template = input["asTemplate"].as_bool().unwrap_or(false);
-                open_path(&mut session, &path, as_template)
+                let opened = open_path(&mut session, &path, as_template);
+                if opened.is_ok() {
+                    host.remember(&path, as_template);
+                }
+                opened
+            }
+            "new" | "open" => {
+                let opened = session.dispatch(input);
+                if opened.is_ok() {
+                    *host.file.lock().map_err(|_| "Session unavailable.")? = None;
+                }
+                opened
             }
             _ => session.dispatch(input),
         };
@@ -342,6 +387,7 @@ fn main() {
         wake_tx: Mutex::new(wake_tx),
         coordinator: Mutex::new(None),
         picked: Mutex::new(None),
+                file: Mutex::new(None),
         launch: documents::Launch::from_arguments(std::env::args_os().skip(1)),
     });
     let host_setup = host.clone();

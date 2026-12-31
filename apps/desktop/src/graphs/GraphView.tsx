@@ -8,18 +8,16 @@ import {
   CheckCircle2,
   Clock,
   Crosshair,
-  Download,
   Maximize2,
   Minus,
   PanelRight,
   Plus,
-  Trash2,
   XCircle,
 } from "lucide-react";
 import { CopyDialog } from "../Sheets";
 import { OfficeDialog, sendToOffice, type Destination } from "../Office";
 import { Publish } from "../Publish";
-import { native, download, rpc } from "../bridge";
+import { native, rpc, saveText } from "../bridge";
 import type {
   GraphDataPayload,
   GraphDefinition,
@@ -27,7 +25,11 @@ import type {
   Input,
   Session,
 } from "../model";
+import type { Drawing, DrawingKind } from "../model";
 import { GraphInspector } from "./GraphInspector";
+import { Shape } from "./Shape";
+import { DrawingBar } from "./DrawingBar";
+import { draw, moved, newDrawing, pValues } from "./drawings";
 import {
   buildVectorScene,
   sceneToSvgString,
@@ -41,7 +43,6 @@ type Props = {
   change: (input: Record<string, unknown>) => Promise<boolean>;
   onSelectNode: (id: string) => void;
   onJumpToCell: (tableId: string, row: number, col: number) => void;
-  onDelete: (id: string, title: string) => void;
   onRename: (id: string, title: string) => void;
   notify: (msg: string) => void;
 };
@@ -52,7 +53,6 @@ export function GraphView({
   change,
   onSelectNode,
   onJumpToCell,
-  onDelete,
   onRename,
   notify,
 }: Props) {
@@ -70,6 +70,11 @@ export function GraphView({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredRef, setHoveredRef] = useState<RowRef | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  // Drawing tool in hand, and the drawing being made or moved until the graph has stored it.
+  const [pen, setPen] = useState<DrawingKind>();
+  const [live, setLive] = useState<Drawing>();
+  const drag = useRef<{ x: number; y: number; from: Drawing; part: "new" | "all" | "start" | "end" } | null>(null);
 
   const nodeState = session.nodeStates?.[node.id];
   const refreshKey = `${node.id}:${session.document.revision}:${nodeState?.status ?? ""}:${nodeState?.generation ?? ""}`;
@@ -97,6 +102,10 @@ export function GraphView({
     [data],
   );
 
+  useEffect(() => setLive(undefined), [data]);
+  const drawings = data?.definition.drawings ?? [];
+  const chosen = drawings.find((d) => "drawing:" + d.id === selectedId);
+
   const selectedObj: SelectableObject | null = useMemo(() => {
     if (!scene || !selectedId) return null;
     return scene.objects.find((o) => o.id === selectedId) ?? null;
@@ -113,6 +122,92 @@ export function GraphView({
       ...(nextInputs ? { inputs: nextInputs } : {}),
     });
   };
+
+  const setDrawings = (next: Drawing[]) =>
+    data ? handleUpdate({ ...data.definition, drawings: next }) : Promise.resolve(false);
+  const patchDrawing = (id: string, patch: Partial<Drawing>) =>
+    void setDrawings(drawings.map((d) => (d.id === id ? { ...d, ...patch } : d)));
+  function removeSelected() {
+    if (!data || !selectedObj) return false;
+    const def = data.definition;
+    if (chosen) void setDrawings(drawings.filter((d) => d.id !== chosen.id));
+    else if (selectedObj.bracketId) {
+      const gone = def.brackets.find((b) => b.id === selectedObj.bracketId);
+      void handleUpdate(
+        { ...def, brackets: def.brackets.filter((b) => b !== gone) },
+        data.inputs.filter((i) => !gone?.resultSlot || i.slot !== gone.resultSlot),
+      );
+    } else if (selectedObj.hookId) {
+      const gone = def.scalarHooks.find((h) => h.id === selectedObj.hookId);
+      void handleUpdate(
+        { ...def, scalarHooks: def.scalarHooks.filter((h) => h !== gone) },
+        data.inputs.filter((i) => i.slot !== gone?.slot),
+      );
+    } else if (selectedObj.kind === "title") void handleUpdate({ ...def, title: "" });
+    else if (selectedObj.kind === "legend") void handleUpdate({ ...def, showLegend: false });
+    else return false;
+    setSelectedId(null);
+    return true;
+  }
+  /** Pointer position as fractions of the figure. */
+  function spot(e: React.PointerEvent): [number, number] {
+    const box = svgRef.current!.getBoundingClientRect();
+    return [(e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height];
+  }
+  function grab(e: React.PointerEvent, from: Drawing, part: "new" | "all" | "start" | "end") {
+    if (e.button !== 0) return;
+    const [x, y] = spot(e);
+    drag.current = { x, y, from, part };
+    svgRef.current!.setPointerCapture(e.pointerId);
+  }
+  function dragTo(e: React.PointerEvent) {
+    const d = drag.current;
+    if (!d) return;
+    const [x, y] = spot(e);
+    if (d.part === "all") {
+      if (Math.hypot(x - d.x, y - d.y) > 0.004 || live) setLive(moved(d.from, x - d.x, y - d.y));
+      return;
+    }
+    const at = (v: number) => Math.min(1, Math.max(0, v));
+    let [ex, ey] = [at(x), at(y)];
+    const [ox, oy] = d.part === "start" ? [d.from.x2, d.from.y2] : [d.from.x1, d.from.y1];
+    // Shift keeps lines straight and boxes square.
+    if (e.shiftKey && scene) {
+      const [w, h] = [scene.widthPt, scene.heightPt];
+      const [dx, dy] = [(ex - ox) * w, (ey - oy) * h];
+      if (d.from.kind === "rectangle" || d.from.kind === "ellipse") {
+        const side = Math.min(Math.abs(dx), Math.abs(dy));
+        ex = ox + (Math.sign(dx) * side) / w;
+        ey = oy + (Math.sign(dy) * side) / h;
+      } else if (Math.abs(dx) > Math.abs(dy)) ey = oy;
+      else ex = ox;
+    }
+    setLive(d.part === "start" ? { ...d.from, x1: ex, y1: ey } : { ...d.from, x2: ex, y2: ey });
+  }
+  async function drop(e: React.PointerEvent) {
+    const d = drag.current;
+    drag.current = null;
+    if (!d) return;
+    if (d.part === "new") {
+      const [x, y] = spot(e);
+      const last = live ?? { ...d.from, x2: x, y2: y };
+      const made = newDrawing(d.from.kind, [last.x1, last.y1], [last.x2, last.y2]);
+      setPen(undefined);
+      setLive(made);
+      if (await setDrawings([...drawings, made])) setSelectedId("drawing:" + made.id);
+      else setLive(undefined);
+      return;
+    }
+    if (live && !(await setDrawings(drawings.map((x) => (x.id === live.id ? live : x))))) setLive(undefined);
+  }
+  function addPValues() {
+    if (!data) return;
+    const found = pValues(data);
+    if (typeof found === "string") return notify(found);
+    void handleUpdate(found.definition, found.inputs).then(
+      (ok) => ok && notify(`Added ${found.count} comparison${found.count > 1 ? "s" : ""}. They follow the result.`),
+    );
+  }
 
   const fitToViewport = () => setAutoFit(true);
   useEffect(() => {
@@ -150,7 +245,28 @@ export function GraphView({
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (document.querySelector("dialog[open]")) return;
-      if (e.key === "Escape") setDialog(undefined);
+      const typing =
+        e.target instanceof HTMLElement &&
+        e.target.closest("input,textarea,select,[contenteditable]");
+      if (e.key === "Escape") {
+        setDialog(undefined);
+        setPen(undefined);
+        if (!typing) setSelectedId(null);
+      }
+      if (!typing && !dialog && !document.querySelector('[role="dialog"]')) {
+        if (e.key === "Delete" || e.key === "Backspace") {
+          if (removeSelected()) e.preventDefault();
+          return;
+        }
+        const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+        if (step && chosen && scene) {
+          e.preventDefault();
+          const by = e.shiftKey ? 10 : 1;
+          const next = moved(chosen, (step[0] * by) / scene.widthPt, (step[1] * by) / scene.heightPt);
+          patchDrawing(chosen.id, next);
+          return;
+        }
+      }
       if (
         !native ||
         dialog ||
@@ -182,6 +298,12 @@ export function GraphView({
     powerpoint: () => send("powerpoint"),
     word: () => send("word"),
     style: () => setDialog("style"),
+    pValues: addPValues,
+    draw: (kind) => {
+      setSelectedId(null);
+      setPen((p) => (p === kind ? undefined : (kind as DrawingKind)));
+    },
+    svg: () => exportSvg(),
     publish: () =>
       ready
         ? setDialog("publish")
@@ -197,8 +319,10 @@ export function GraphView({
   const exportSvg = () => {
     if (!scene) return;
     const svg = sceneToSvgString(scene);
-    download(svg, `${node.title || "Graph"}.svg`);
-    notify("Exported vector SVG");
+    saveText(svg, node.title || "Graph", "svg").then(
+      (name) => name && notify(`Saved ${name}`),
+      (e) => notify(String(e)),
+    );
   };
 
   const status = data?.status ?? nodeState?.status ?? "clean";
@@ -218,6 +342,7 @@ export function GraphView({
             selected={selectedObj?.seriesId}
             fit={fitToViewport}
             change={handleUpdate}
+            pen={pen}
           />,
           portal,
         )}
@@ -271,7 +396,7 @@ export function GraphView({
               {status === "clean"
                 ? "Up to date"
                 : status === "blocked" || status === "failed"
-                  ? "Upstream failed"
+                  ? "Its data or result failed"
                   : "Updating…"}
             </span>
           </div>
@@ -305,40 +430,11 @@ export function GraphView({
           </div>
           <button
             type="button"
-            title="Copy style to other graphs"
-            onClick={() => setDialog("style")}
-          >
-            Magic
-          </button>
-          {native && (
-            <>
-              <button disabled={!ready} onClick={() => setDialog("office")}>
-                Office
-              </button>
-              <button disabled={!ready} onClick={() => setDialog("publish")}>
-                Export
-              </button>
-            </>
-          )}
-          <button type="button" onClick={exportSvg} disabled={!ready}>
-            <Download />
-            SVG
-          </button>
-          <button
-            type="button"
             aria-pressed={showInspector}
             onClick={() => setShowInspector((v) => !v)}
           >
             <PanelRight />
-            Inspector
-          </button>
-          <button
-            type="button"
-            className="dangerGhost"
-            onClick={() => onDelete(node.id, node.title)}
-          >
-            <Trash2 />
-            Delete
+            Format
           </button>
         </div>
       </div>
@@ -346,6 +442,19 @@ export function GraphView({
       <div className="sheet graphSheet">
         <div className="graphSplit">
           <div className="graphMain">
+            {chosen && (
+              <DrawingBar
+                key={chosen.id}
+                drawing={chosen}
+                change={(patch) => patchDrawing(chosen.id, patch)}
+                copy={() => {
+                  const twin = { ...moved(chosen, 0.03, 0.03), id: newDrawing("line", [0, 0], [1, 1]).id };
+                  void setDrawings([...drawings, twin]).then(() => setSelectedId("drawing:" + twin.id));
+                }}
+                front={() => void setDrawings([...drawings.filter((d) => d !== chosen), chosen])}
+                remove={removeSelected}
+              />
+            )}
             <div
               ref={stageRef}
               className="graphStage"
@@ -369,7 +478,24 @@ export function GraphView({
               {scene && (
                 <div className="graphPaper">
                   <svg
-                    className="graphSvg"
+                    ref={svgRef}
+                    className={"graphSvg" + (pen ? " drawing" : "")}
+                    onPointerDown={(e) => {
+                      if (!pen) return;
+                      e.preventDefault();
+                      const [x, y] = spot(e);
+                      grab(e, { ...newDrawing(pen, [x, y], [x, y]), x2: x, y2: y }, "new");
+                    }}
+                    onPointerMove={dragTo}
+                    onPointerUp={(e) => void drop(e)}
+                    onPointerCancel={() => {
+                      drag.current = null;
+                      setLive(undefined);
+                    }}
+                    onClick={(e) => {
+                      // The click that ends a drawing must not clear its selection.
+                      if (pen || live) e.stopPropagation();
+                    }}
                     role="img"
                     aria-label={data?.definition.title || node.title}
                     width={Math.round(scene.widthPt * scalePx)}
@@ -388,6 +514,7 @@ export function GraphView({
                     </defs>
 
                     {scene.primitives.map((p, idx) => {
+                      if (live && p.objectId === "drawing:" + live.id) return null;
                       const clipPath = p.clip
                         ? `url(#clip-${node.id})`
                         : undefined;
@@ -399,9 +526,22 @@ export function GraphView({
                         "data-object-kind": p.objectKind,
                         "data-row": rowRef ? String(rowRef.row) : undefined,
                         "data-col": rowRef ? String(rowRef.col) : undefined,
-                        style: interactive
-                          ? { cursor: rowRef ? "pointer" : "default" }
-                          : undefined,
+                        style: pen
+                          ? { pointerEvents: "none" as const }
+                          : interactive
+                            ? { cursor: p.objectKind === "drawing" ? "move" : "pointer" }
+                            : undefined,
+                        onPointerDown:
+                          p.objectKind === "drawing"
+                            ? (e: React.PointerEvent) => {
+                                const target = drawings.find((d) => "drawing:" + d.id === p.objectId);
+                                if (!target || pen) return;
+                                e.preventDefault();
+                                (document.activeElement as HTMLElement | null)?.blur?.();
+                                setSelectedId(p.objectId!);
+                                grab(e, target, "all");
+                              }
+                            : undefined,
                         onClick: interactive
                           ? (e: React.MouseEvent) => {
                               e.stopPropagation();
@@ -429,106 +569,7 @@ export function GraphView({
                           : undefined,
                       };
 
-                      if (p.kind === "rect") {
-                        return (
-                          <rect
-                            key={idx}
-                            x={p.x}
-                            y={p.y}
-                            width={p.w}
-                            height={p.h}
-                            rx={p.rx}
-                            fill={p.fill ?? "none"}
-                            fillOpacity={p.fillOpacity}
-                            stroke={p.stroke ?? "none"}
-                            strokeWidth={p.strokeWidth}
-                            strokeDasharray={p.strokeDasharray}
-                            {...commonProps}
-                          />
-                        );
-                      }
-                      if (p.kind === "line") {
-                        return (
-                          <line
-                            key={idx}
-                            x1={p.x1}
-                            y1={p.y1}
-                            x2={p.x2}
-                            y2={p.y2}
-                            stroke={p.stroke}
-                            strokeWidth={p.strokeWidth}
-                            strokeOpacity={p.strokeOpacity}
-                            strokeDasharray={p.strokeDasharray}
-                            {...commonProps}
-                          />
-                        );
-                      }
-                      if (p.kind === "circle") {
-                        return (
-                          <circle
-                            key={idx}
-                            cx={p.cx}
-                            cy={p.cy}
-                            r={p.r}
-                            fill={p.fill ?? "none"}
-                            fillOpacity={p.fillOpacity}
-                            stroke={p.stroke ?? "none"}
-                            strokeWidth={p.strokeWidth}
-                            {...commonProps}
-                          />
-                        );
-                      }
-                      if (p.kind === "polygon") {
-                        return (
-                          <polygon
-                            key={idx}
-                            points={p.points
-                              .map(([x, y]) => `${x},${y}`)
-                              .join(" ")}
-                            fill={p.fill ?? "none"}
-                            fillOpacity={p.fillOpacity}
-                            stroke={p.stroke ?? "none"}
-                            strokeWidth={p.strokeWidth}
-                            {...commonProps}
-                          />
-                        );
-                      }
-                      if (p.kind === "path") {
-                        return (
-                          <path
-                            key={idx}
-                            d={p.d}
-                            fill={p.fill ?? "none"}
-                            fillOpacity={p.fillOpacity}
-                            stroke={p.stroke ?? "none"}
-                            strokeWidth={p.strokeWidth}
-                            strokeOpacity={p.strokeOpacity}
-                            strokeDasharray={p.strokeDasharray}
-                            {...commonProps}
-                          />
-                        );
-                      }
-                      return (
-                        <text
-                          key={idx}
-                          x={p.x}
-                          y={p.y}
-                          fontFamily={p.fontFamily}
-                          fontSize={p.fontSize}
-                          fontWeight={p.fontWeight}
-                          fill={p.fill}
-                          textAnchor={p.anchor ?? "start"}
-                          dominantBaseline={p.baseline ?? "alphabetic"}
-                          transform={
-                            p.rotateDeg
-                              ? `rotate(${p.rotateDeg} ${p.x} ${p.y})`
-                              : undefined
-                          }
-                          {...commonProps}
-                        >
-                          {p.text}
-                        </text>
-                      );
+                      return <Shape key={idx} p={p} {...commonProps} />;
                     })}
 
                     {/* Selection highlight ring */}
@@ -547,13 +588,45 @@ export function GraphView({
                         pointerEvents="none"
                       />
                     )}
+                    {live &&
+                      draw(
+                        { ...data!.definition, drawings: [live] },
+                        scene.widthPt,
+                        scene.heightPt,
+                      ).primitives.map((p, i) => <Shape key={"live" + i} p={p} pointerEvents="none" />)}
+                    {chosen &&
+                      !live &&
+                      !pen &&
+                      chosen.kind !== "text" &&
+                      (["start", "end"] as const).map((part) => (
+                        <circle
+                          key={part}
+                          className="drawHandle"
+                          data-handle={part}
+                          cx={(part === "start" ? chosen.x1 : chosen.x2) * scene.widthPt}
+                          cy={(part === "start" ? chosen.y1 : chosen.y2) * scene.heightPt}
+                          r={4}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            grab(e, chosen, part);
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                        />
+                      ))}
                   </svg>
                 </div>
               )}
             </div>
 
             <div className="graphStatusBar">
-              {selectedObj?.rowRef ? (
+              {pen ? (
+                <span>
+                  {pen === "text"
+                    ? "Click where the text should go."
+                    : `Drag to draw. Hold Shift to keep it straight.`}{" "}
+                  Esc to stop.
+                </span>
+              ) : selectedObj?.rowRef ? (
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="truncate">
                     <strong>{selectedObj.label}</strong>
@@ -582,11 +655,14 @@ export function GraphView({
                   Double-click point to jump to data row
                 </span>
               ) : selectedObj ? (
-                <span>Selected: {selectedObj.label}</span>
+                <span>
+                  {selectedObj.label}
+                  {["drawing", "bracket", "hook", "title", "legend"].includes(selectedObj.kind) &&
+                    " · Delete removes it"}
+                </span>
               ) : (
                 <span>
-                  Click any axis, series, hook, bracket, or point to inspect ·
-                  Double-click a point to jump to its data row
+                  Click anything to format it. Double-click a point to see its row.
                 </span>
               )}
 
@@ -599,7 +675,7 @@ export function GraphView({
                 )}
                 {scene && (
                   <span>
-                    {scene.widthPt} × {scene.heightPt} pt · Vector SVG
+                    {scene.widthPt} × {scene.heightPt} pt
                   </span>
                 )}
               </div>

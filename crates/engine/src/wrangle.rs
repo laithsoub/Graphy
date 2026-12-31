@@ -7,7 +7,7 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use store::{Cell, Patch, RowIndex, Store, Value};
 
-fn col_letters(mut idx: usize) -> String {
+pub(crate) fn col_letters(mut idx: usize) -> String {
     let mut s = String::new();
     loop {
         s.push((b'A' + (idx % 26) as u8) as char);
@@ -981,7 +981,7 @@ pub fn simulate_data(
                     0,
                     Field::Number,
                     Cell {
-                        value: Some(Value::Number((x * 1e6).round() / 1e6)),
+                        value: Some(Value::Number(if x_hi - x_lo < 1e-2 { x } else { (x * 1e6).round() / 1e6 })),
                         excluded: false,
                     },
                 );
@@ -1006,7 +1006,7 @@ pub fn simulate_data(
                             custom_ast
                                 .as_ref()
                                 .and_then(|ast| eval_expr(ast, &vars))
-                                .unwrap_or(0.0)
+                                .unwrap_or(f64::NAN)
                         }
                         _ => {
                             // 4PL in log10(X) space
@@ -1017,6 +1017,10 @@ pub fn simulate_data(
                             bottom + (top - bottom) / (1.0 + 10.0f64.powf((log_ec50 - x) * hill))
                         }
                     };
+                    // The formula has no value here, as log(x) has none below zero.
+                    if !y_true.is_finite() {
+                        continue;
+                    }
                     for r_idx in 0..reps {
                         let y_obs = rng.normal(y_true, noise);
                         let col = 1 + g * reps + r_idx;
@@ -1276,3 +1280,54 @@ pub fn sort_table(
     Ok(())
 }
 
+
+/// A table with one curve calculated from a formula in x.
+pub fn function_table(
+    snap: &mut Snapshot,
+    id: String,
+    title: String,
+    formula: &str,
+    x_min: f64,
+    x_max: f64,
+) -> Fallible<()> {
+    if !x_min.is_finite() || !x_max.is_finite() || x_min >= x_max {
+        return Err("The first X must be below the last X.".into());
+    }
+    let ast = parse_expr(formula)?;
+    let count = 301;
+    let mut patch = Patch::default();
+    let mut drawn = 0;
+    for i in 0..count {
+        let x = x_min + (x_max - x_min) * i as f64 / (count - 1) as f64;
+        // Keep the digits that tell neighboring points apart, and drop rounding noise.
+        let digits = (6 - (x_max - x_min).log10().floor() as i32).clamp(0, 300);
+        let x = format!("{x:.*}", digits as usize).parse().unwrap_or(x);
+        patch.put(i, 0, Field::Number, Cell { value: Some(Value::Number(x)), excluded: false });
+        let vars = BTreeMap::from([("x".to_owned(), x)]);
+        if let Some(y) = eval_expr(&ast, &vars).filter(|y| y.is_finite()) {
+            patch.put(i, 1, Field::Number, Cell { value: Some(Value::Number(y)), excluded: false });
+            drawn += 1;
+        }
+    }
+    if drawn < 2 {
+        return Err("This formula gives no values here. Use x, numbers and functions such as sin(x), exp(x) or sqrt(x).".into());
+    }
+    let schema = TableSchema::Xy {
+        x: XColumn { id: "x".into(), title: "X".into(), scale: XScale::Number },
+        y: vec![Series { id: "c0".into(), title: title.clone(), values: ValueLayout::Single }],
+    };
+    schema.validate()?;
+    let mut store = Store::default();
+    store.patch(patch);
+    snap.stores.insert(id.clone(), store);
+    snap.row_indices.insert(id.clone(), RowIndex::new(count));
+    snap.doc.nodes.push(DagNode {
+        id: id.clone(),
+        title,
+        inputs: vec![],
+        payload: Payload::Data {
+            table: DataTable { schema, storage_id: id, row_count: count, derivation: None },
+        },
+    });
+    Ok(())
+}

@@ -7,7 +7,7 @@ const DATA_FILES: &[&str] = &[
 ];
 
 /// Asks where to save. The name comes from the sheet, with characters Windows refuses removed.
-fn destination(name: &str, label: &str, fmt: &str) -> Result<Option<PathBuf>, String> {
+pub fn destination(name: &str, label: &str, fmt: &str) -> Result<Option<PathBuf>, String> {
     let clean: String = name
         .chars()
         .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c })
@@ -33,7 +33,7 @@ fn destination(name: &str, label: &str, fmt: &str) -> Result<Option<PathBuf>, St
 }
 
 /// Writes beside the destination first, so a failed save never damages an existing file.
-fn write_safely(path: &std::path::Path, text: &str) -> Result<(), String> {
+pub fn write_safely(path: &std::path::Path, text: &str) -> Result<(), String> {
     let save = || -> std::io::Result<()> {
         let folder = path.parent().unwrap_or(std::path::Path::new("."));
         let mut tmp = tempfile::NamedTempFile::new_in(folder)?;

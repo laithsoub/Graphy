@@ -53,7 +53,7 @@ with sync_playwright() as pw:
     expect(cell).to_have_value("S1")
 
     # Create a live calculated 0/1 Threshold column ("Responder": Score >= 5 -> 1 else 0)
-    click("Calculate")
+    click("Calculated column")
     page.get_by_label("Column name").fill("Responder")
     page.get_by_label("Operation").select_option("threshold")
     page.locator('form select').nth(1).select_option("v3")
@@ -139,18 +139,18 @@ with sync_playwright() as pw:
 
     # 4. Data Tools: Transform, Filter, Reshape Wide->Long, and Simulate
     click("Cell viability")
-    click("Data tools")
+    click("Transform values")
     page.get_by_label("Transformation").select_option("log10")
     click("Apply transform")
     expect(page.get_by_role("heading", name="Transform (log10) of Cell viability")).to_be_visible()
 
     click("Cell viability")
-    click("Data tools")
+    click("Transform values")
     page.locator(".dataToolTabs button").filter(has_text="Reshape").click()
     click("Reshape table")
     expect(page.get_by_role("heading", name="Stacked Cell viability")).to_be_visible()
 
-    click("Data tools")
+    click("Transform values")
     page.locator(".dataToolTabs button").filter(has_text="Filter").click()
     page.locator('form[aria-label="Data tools & simulation"] select').nth(1).select_option("1")
     page.locator('form[aria-label="Data tools & simulation"] input').last.fill("90")
@@ -271,7 +271,9 @@ with sync_playwright() as pw:
         roc_path = tf.name
     try:
         page.locator("input[type=file]").set_input_files(roc_path)
-        page.locator(".sheets button").filter(has_text="Logistic · ROC curve").click()
+        page.locator(".sheets button").filter(has_text="Logistic").first.click()
+        if page.locator(".resultTabs").count():
+            page.locator(".resultTabs").get_by_role("button", name="ROC curve").click()
         roc_svg = page.get_by_role("img", name="ROC curve")
         expect(roc_svg).to_be_visible()
         expect(roc_svg).to_contain_text("AUC = 0.9125")

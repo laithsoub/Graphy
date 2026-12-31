@@ -56,7 +56,7 @@ with sync_playwright() as pw:
         click("Analyze")
         if kind != "Parts of whole":
             page.locator(".analyzeForm .quiet").click()
-        expect(page.locator(".opItem")).to_have_count({"Contingency":3,"Survival":2,"Parts of whole":1}[kind])
+        expect(page.locator(".opItem")).to_have_count({"Contingency":4,"Survival":2,"Parts of whole":1}[kind])
         expect(page.locator(".opItem[aria-pressed=true]")).to_contain_text(operation)
         click("Run analysis")
         expect(

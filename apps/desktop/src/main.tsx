@@ -6,7 +6,6 @@ import {
   Table2,
   Compass,
   ChartNoAxesCombined,
-  Save,
   Plus,
   Calculator,
   Keyboard,
@@ -20,13 +19,13 @@ import {
   Columns3Cog,
   ChartNoAxesGantt,
   Columns3,
-  Ellipsis,
   FlaskConical,
   GitBranch,
   Layers,
   LayoutGrid,
   NotebookPen,
   Settings,
+  FolderOpen,
   Sparkles,
   CopyPlus,
 } from "lucide-react";
@@ -50,7 +49,7 @@ import {
   type ValueModeOption,
 } from "./model";
 import { native, rpc, base64, download, recovery, subscribeSession } from "./bridge";
-import { SheetList, SheetEditor, CopyDialog } from "./Sheets";
+import { SheetList, SheetEditor, CopyDialog, pageOf } from "./Sheets";
 import { ExportTable, ImportData } from "./Publish";
 import { EmbeddedBar, embeddedSheet, type Embedded } from "./Office";
 import { listen } from "@tauri-apps/api/event";
@@ -67,9 +66,21 @@ import logo from "../graphy.svg";
 import "./styles.css";
 import "./workbench.css";
 import { Workbench } from "./Workbench";
+import { FunctionDialog } from "./FunctionDialog";
+import { ContextMenu, tool, type MenuItem } from "./Ribbon";
+
+const analysisOf = (n: DAGNode) => n.inputs.find((i) => i.slot === "analysis")?.source;
+function firstTabsOf(nodes: DAGNode[]) {
+  const seen = new Set<string>();
+  return nodes.filter(isResultNode).filter((n) => {
+    const id = analysisOf(n) ?? n.id;
+    return !seen.has(id) && !!seen.add(id);
+  });
+}
 
 function buildFamilies(nodes: DAGNode[]) {
   const roots = nodes.filter((n) => isDataNode(n) && !isDerivedDataNode(n)) as DataNode[];
+  const firstTabs = new Set<DAGNode>(firstTabsOf(nodes));
   const families = roots.map((root) => {
     const memberIds = new Set<string>([root.id]);
     let changed = true;
@@ -102,11 +113,13 @@ function buildFamilies(nodes: DAGNode[]) {
       (n) =>
         n.id !== root.id &&
         memberIds.has(n.id) &&
-        n.payload.kind !== "analysis",
+        n.payload.kind !== "analysis" &&
+        (!isResultNode(n) || firstTabs.has(n)),
     );
     return { root, members };
   });
   const covered = new Set<string>();
+  for (const n of nodes) if (isResultNode(n)) covered.add(n.id);
   for (const f of families) {
     covered.add(f.root.id);
     for (const m of f.members) covered.add(m.id);
@@ -132,7 +145,7 @@ type Modal =
 const titles: Record<Modal, string> = {
   create: "New data table",
   rename: "Rename table",
-  renameGraph: "Rename graph",
+  renameGraph: "Rename sheet",
   header: "Rename column",
   project: "Rename project",
   delete: "Delete table?",
@@ -153,6 +166,8 @@ const icons = {
 };
 const help = [
   ["Guided tours", "F1"],
+  ["Find and replace in a table", "Ctrl + F"],
+  ["All commands for a cell or sheet", "Right-click"],
   ["Move selection", "Arrow keys"],
   ["Extend selection", "Shift + arrows"],
   ["Edit value", "F2 or double-click"],
@@ -163,6 +178,7 @@ const help = [
   ["Undo / redo", "Ctrl + Z / Y"],
   ["Select all", "Ctrl + A"],
   ["Save / open project", "Ctrl + S / O"],
+  ["Save under another name", "Ctrl + Shift + S"],
 ];
 
 function App() {
@@ -170,7 +186,7 @@ function App() {
   const [embedded, setEmbedded] = useState<Embedded>();
   const [active, setActive] = useState("");
   const [modal, setModal] = useState<Modal>();
-  const [tools, setTools] = useState<"pipeline" | "import" | "export">();
+  const [tools, setTools] = useState<"pipeline" | "import" | "export" | "function">();
   const [showSettings, setShowSettings] = useState(false);
   const [dataTools, setDataTools] = useState<{
     source?: DataNode;
@@ -226,7 +242,6 @@ function App() {
   const [hidden, setHidden] = useState(false);
   const [notice, setNotice] = useState("");
   const [status, setStatus] = useState("Local workspace");
-  const [menu, setMenu] = useState(false);
   const [epoch, setEpoch] = useState(0);
   const file = useRef<HTMLInputElement>(null);
   const asTemplateRef = useRef(false);
@@ -236,6 +251,8 @@ function App() {
   const doc = session?.document;
   const dataNodes: DataNode[] = doc ? doc.nodes.filter(isDataNode) : [];
   const resultNodes: ResultNode[] = doc ? doc.nodes.filter(isResultNode) : [];
+  // An analysis is one line in the sheet list. Its tabs are on the sheet itself.
+  const firstTabs = firstTabsOf(doc?.nodes ?? []);
   const graphNodes: GraphNode[] = doc ? doc.nodes.filter(isGraphNode) : [];
 
   const selectedNode =
@@ -394,7 +411,7 @@ function App() {
         } else if (createdTable) {
           setActive(datas[datas.length - 1]?.id ?? "");
           setCollapsed(false);
-        } else if (input.op === "createGraph") {
+        } else if (input.op === "createGraph" || input.op === "plotFunction") {
           const newestGraph = graphs[graphs.length - 1];
           if (newestGraph) {
             setActive(newestGraph.id);
@@ -442,16 +459,16 @@ function App() {
     return pending;
   }
 
-  async function save() {
+  async function save(as = false) {
     try {
       await chain.current;
+      const name = doc?.title || "Project";
       if (native) {
-        if (!(await rpc({ op: "saveFile" }))) return;
-      } else
-        download(
-          await rpc<string>({ op: "save" }),
-          (doc?.title || "Project") + ".graphy",
-        );
+        const saved = await rpc<string | null>({ op: "saveFile", as, name });
+        if (saved) notify(`Saved ${saved}`);
+        return;
+      }
+      download(await rpc<string>({ op: "save" }), name + ".graphy");
       notify("Project saved");
     } catch (e) {
       notify(String(e));
@@ -471,7 +488,6 @@ function App() {
       setVariables(initialVariables());
       setValueMode("replicates");
     }
-    setMenu(false);
     setLabel(value);
     setModal(m);
   }
@@ -494,6 +510,61 @@ function App() {
     });
   }
 
+  function analyzeTable(table: string, preset?: string) {
+    const source = dataNodes.find((n) => n.id === table);
+    if (source) setAnalyzeState({ source, preset });
+  }
+  /** Asks first, unless the sheet holds nothing else. */
+  function askDelete(n: DAGNode) {
+    if (n.payload.kind === "data") {
+      setActive(n.id);
+      dialog("delete");
+    } else if (n.payload.kind === "result") {
+      const id = n.inputs.find((i) => i.slot === "analysis")?.source;
+      const title = doc?.nodes.find((a) => a.id === id)?.title ?? n.title;
+      if (id) {
+        setDeleteTarget({ id, title });
+        dialog("deleteAnalysis");
+      }
+    } else if (n.payload.kind === "graph") {
+      setDeleteTarget({ id: n.id, title: n.title });
+      dialog("deleteGraph");
+    } else
+      void change({ op: "delete", id: n.id }).then((ok) => ok && notify(`Deleted “${n.title}”. Undo brings it back.`));
+  }
+  const [sheetMenu, showSheetMenu] = useState<{ x: number; y: number; node: DAGNode }>();
+  const isOpen = (n: DAGNode) =>
+    selectedNode === n ||
+    (n.payload.kind === "result" && !!selectedNode && isResultNode(selectedNode) && analysisOf(selectedNode) === analysisOf(n));
+  const analysisTitle = (n: DAGNode) =>
+    (n.payload.kind === "result" && doc?.nodes.find((a) => a.id === analysisOf(n))?.title) || n.title;
+  function menuFor(n: DAGNode): MenuItem[] {
+    const kind = n.payload.kind;
+    const table = isDataNode(n);
+    const rename = () => {
+      setRenameTarget({ id: n.id, title: n.title });
+      dialog("renameGraph", n.title);
+    };
+    return [
+      tool("Open", FolderOpen, () => setActive(n.id)),
+      ...(table
+        ? [
+            tool("Analyze…", Calculator, () => analyzeTable(n.id)),
+            tool("New graph", ChartNoAxesCombined, () => void change({ op: "createGraph", source: n.id })),
+          ]
+        : []),
+      "-",
+      ...(kind !== "result" ? [tool("Rename…", PenLine, rename)] : []),
+      ...(table && !isDerivedDataNode(n)
+        ? [
+            tool("Duplicate", CopyPlus, () => void change({ op: "duplicateFamily", source: n.id, clearData: false })),
+            tool("Duplicate with empty data", CopyPlus, () => void change({ op: "duplicateFamily", source: n.id, clearData: true })),
+          ]
+        : []),
+      tool(kind === "result" ? "Delete analysis…" : "Delete…", Trash2, () => askDelete(n)),
+    ];
+  }
+
   useEffect(() => {
     function globalKey(e: KeyboardEvent) {
       if (
@@ -513,8 +584,7 @@ function App() {
         setFormulaState(undefined);
         setShowSettings(false);
         setTools(undefined);
-        setMenu(false);
-        return;
+            return;
       }
       if (
         modal ||
@@ -534,7 +604,7 @@ function App() {
           e.target instanceof HTMLTextAreaElement
         )
           e.target.blur();
-        void save();
+        void save(e.shiftKey);
       }
       if (k === "o") {
         e.preventDefault();
@@ -617,7 +687,7 @@ function App() {
     return <div className="boot">{notice || "Opening Graphy…"}</div>;
 
   return (
-    <main className={hidden ? "hideNav" : ""} onClick={() => setMenu(false)}>
+    <main className={hidden ? "hideNav" : ""}>
       {embedded && (
         <EmbeddedBar
           key={session.session}
@@ -652,20 +722,17 @@ function App() {
                 })
             : undefined
         }
-        save={save}
+        save={() => void save()}
+        saveAs={native ? () => void save(true) : undefined}
         importData={() => setTools("import")}
         exportData={() => setTools("export")}
         undo={session.canUndo ? () => void change({ op: "undo" }) : undefined}
         redo={session.canRedo ? () => void change({ op: "redo" }) : undefined}
         table={() => dialog("create", "Table " + (dataNodes.length + 1))}
-        graph={() =>
-          activeDataNode &&
-          void change({ op: "createGraph", source: activeDataNode.id })
-        }
-        schema={activeDataNode?.payload.table.schema.kind}
-        analyze={(preset) =>
-          activeDataNode && setAnalyzeState({ source: activeDataNode, preset })
-        }
+        graph={(source, plotType) => void change({ op: "createGraph", source, plotType })}
+        analyze={analyzeTable}
+        plotFunction={() => setTools("function")}
+        remove={() => selectedNode && askDelete(selectedNode)}
         tools={(tab) => setDataTools({ source: activeDataNode, tab })}
         wand={() => setTools("pipeline")}
         settings={() => setShowSettings(true)}
@@ -680,24 +747,25 @@ function App() {
             payload: { kind: "info", notes: "", constants: {} },
           })
         }
-        layout={() =>
+        layout={(graphs = []) =>
           void change({
             op: "putSheet",
             title:
               "Layout " +
               (doc.nodes.filter((n) => n.payload.kind === "layout").length + 1),
-            payload: {
-              kind: "layout",
-              width: 595,
-              height: 842,
-              pages: 1,
-              panels: [],
-              caption: "",
-            },
+            payload: pageOf(graphs),
           })
         }
       >
-        <aside>
+        <aside
+          onContextMenu={(e) => {
+            const id = (e.target as HTMLElement).closest<HTMLElement>("[data-sheet]")?.dataset.sheet;
+            const node = doc.nodes.find((n) => n.id === id);
+            if (!node) return;
+            e.preventDefault();
+            showSheetMenu({ x: e.clientX, y: e.clientY, node });
+          }}
+        >
           <div className="brand flex items-center">
             <img src={logo} alt="" />
             Navigator
@@ -767,6 +835,7 @@ function App() {
                             </button>
                             <button
                               type="button"
+                              data-sheet={root.id}
                               className={
                                 "familyRootBtn" +
                                 (selectedNode?.id === root.id ? " active" : "")
@@ -808,15 +877,16 @@ function App() {
                                 return (
                                   <button
                                     key={m.id}
+                                    data-sheet={m.id}
                                     type="button"
                                     className={
-                                      (selectedNode?.id === m.id ? "active" : "") +
+                                      (isOpen(m) ? "active" : "") +
                                       (derived ? " derivedSheet" : "")
                                     }
                                     onClick={() => setActive(m.id)}
                                   >
                                     <Icon />
-                                    <span className="truncate">{m.title}</span>
+                                    <span className="truncate">{analysisTitle(m)}</span>
                                     {derived && <b className="fxTag" aria-hidden="true">ƒx</b>}
                                   </button>
                                 );
@@ -838,6 +908,7 @@ function App() {
                             return (
                               <button
                                 key={m.id}
+                                    data-sheet={m.id}
                                 type="button"
                                 className={
                                   selectedNode?.id === m.id ? "active" : ""
@@ -875,6 +946,7 @@ function App() {
                     return (
                       <button
                         key={n.id}
+                        data-sheet={n.id}
                         className={
                           (selectedNode?.id === n.id ? "active" : "") +
                           (derived ? " derivedSheet" : "")
@@ -900,11 +972,11 @@ function App() {
                   >
                     {resultsCollapsed ? <ChevronRight /> : <ChevronDown />}
                     <Calculator />
-                    Results <span>{resultNodes.length}</span>
+                    Results <span>{firstTabs.length}</span>
                   </button>
                   {!resultsCollapsed && (
                     <div className="sheets">
-                      {resultNodes.map((n) => {
+                      {firstTabs.map((n) => {
                         const st = session.nodeStates?.[n.id];
                         const dotClass =
                           st?.status === "failed" || st?.status === "blocked"
@@ -917,11 +989,12 @@ function App() {
                         return (
                           <button
                             key={n.id}
-                            className={selectedNode?.id === n.id ? "active" : ""}
+                        data-sheet={n.id}
+                            className={isOpen(n) ? "active" : ""}
                             onClick={() => setActive(n.id)}
                           >
                             <FlaskConical />
-                            <span className="truncate">{n.title}</span>
+                            <span className="truncate">{analysisTitle(n)}</span>
                             <em
                               className={dotClass}
                               aria-label={st?.status ?? "clean"}
@@ -968,6 +1041,7 @@ function App() {
                         return (
                           <button
                             key={n.id}
+                        data-sheet={n.id}
                             className={selectedNode?.id === n.id ? "active" : ""}
                             onClick={() => setActive(n.id)}
                             onDoubleClick={() => {
@@ -1069,61 +1143,6 @@ function App() {
                 >
                   {activeDataNode.title}
                 </h1>
-                <div className="relative">
-                  <button
-                    aria-label="Table options"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setMenu(!menu);
-                    }}
-                  >
-                    <Ellipsis />
-                  </button>
-                  {menu && (
-                    <div className="pop">
-                      <button
-                        onClick={() => dialog("rename", activeDataNode.title)}
-                      >
-                        <PenLine />
-                        Rename table
-                      </button>
-                      <button
-                        onClick={() => {
-                          setMenu(false);
-                          setDataTools({
-                            source: activeDataNode,
-                            tab: "process",
-                          });
-                        }}
-                      >
-                        <GitBranch />
-                        Process data (Green-Grid)
-                      </button>
-                      {!isDerivedDataNode(activeDataNode) && (
-                        <button
-                          onClick={() => {
-                            setMenu(false);
-                            void change({
-                              op: "duplicateFamily",
-                              source: activeDataNode.id,
-                              clearData: true,
-                            });
-                          }}
-                        >
-                          <CopyPlus />
-                          Duplicate family
-                        </button>
-                      )}
-                      <button onClick={() => setTools("pipeline")}>
-                        Wand · Copy pipeline
-                      </button>
-                      <button onClick={() => dialog("delete")}>
-                        <Trash2 />
-                        Delete table
-                      </button>
-                    </div>
-                  )}
-                </div>
                 <div className="meta ml-auto flex items-center gap-2">
                   <div className="flex items-center gap-2 mr-1">
                     {isDerivedDataNode(activeDataNode) ? (
@@ -1132,7 +1151,7 @@ function App() {
                       <Table2 />
                     )}
                     {isDerivedDataNode(activeDataNode)
-                      ? `Green-Grid · ${kinds[shape.kind]}`
+                      ? `Calculated · ${kinds[shape.kind]}`
                       : `${kinds[shape.kind]} table`}
                     {repeat?.mode === "replicates" && (
                       <>
@@ -1195,10 +1214,6 @@ function App() {
                 setRenameTarget({ id, title });
                 dialog("renameGraph", title);
               }}
-              onDelete={(id, title) => {
-                setDeleteTarget({ id, title });
-                dialog("deleteGraph");
-              }}
               notify={notify}
             />
           ) : activeResultNode ? (
@@ -1211,10 +1226,6 @@ function App() {
                 void change({ op: "createGraph", source: sourceId, resultId })
               }
               onRerun={(aid) => void change({ op: "rerunAnalysis", id: aid })}
-              onDelete={(aid, title) => {
-                setDeleteTarget({ id: aid, title });
-                dialog("deleteAnalysis");
-              }}
               notify={notify}
             />
           ) : (
@@ -1247,6 +1258,10 @@ function App() {
           notify={notify}
         />
       )}
+      {sheetMenu && (
+        <ContextMenu at={sheetMenu} items={menuFor(sheetMenu.node)} close={() => showSheetMenu(undefined)} />
+      )}
+      {tools === "function" && <FunctionDialog change={change} close={() => setTools(undefined)} />}
       {tools === "import" && (
         <ImportData change={change} close={() => setTools(undefined)} />
       )}

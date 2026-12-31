@@ -28,6 +28,8 @@ import type {
   Series,
   SeriesStyle,
   SignificanceBracketSpec,
+  Drawing,
+  DrawingKind,
   TableDerivation,
   TableSchema,
   ValueLayout,
@@ -64,6 +66,8 @@ export type {
   Series,
   SeriesStyle,
   SignificanceBracketSpec,
+  Drawing,
+  DrawingKind,
   TableDerivation,
   TableSchema as Schema,
   ValueLayout,
@@ -211,6 +215,7 @@ export type AvailableResultEntry = {
   title: string;
   tab: string;
   operation: string;
+  sourceId?: string | null;
   status: NodeStatus;
   stale: boolean;
   scalarPaths: { path: string[]; preview: string }[];
@@ -413,7 +418,7 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
   item(
     "column.rout",
     "column",
-    "Identify outliers (ROUT)",
+    "Identify outliers",
     "Find values too far from the rest to be chance.",
     true,
   ),
@@ -442,6 +447,20 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
     "xy",
     "Nonlinear regression",
     "Fit a curve such as dose-response, enzyme kinetics, decay or your own equation.",
+    true,
+  ),
+  item(
+    "xy.interpolate",
+    "xy",
+    "Interpolate unknowns",
+    "Read X from a standard curve. Enter the standards, then rows with Y and a blank X.",
+    true,
+  ),
+  item(
+    "xy.correlation",
+    "xy",
+    "Correlation",
+    "Test whether X and Y rise and fall together.",
     true,
   ),
   item(
@@ -489,6 +508,24 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
     "Smooth a curve and find its slope and running area.",
   ),
   item(
+    "xy.smoother",
+    "xy",
+    "LOWESS and spline curves",
+    "Draw a smooth trend through the points without choosing an equation.",
+  ),
+  item(
+    "xy.deming",
+    "xy",
+    "Deming regression",
+    "Fit a line when X is measured with error too, as when comparing two methods.",
+  ),
+  item(
+    "xy.logistic",
+    "xy",
+    "Simple logistic regression",
+    "Predict a yes/no outcome from X. Enter Y as 1 or 0.",
+  ),
+  item(
     "column.ratio",
     "column",
     "Ratio paired t test",
@@ -530,6 +567,12 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
     "contingency",
     "Chi-square for trend",
     "Test for a steady trend across ordered rows. Needs two outcome columns.",
+  ),
+  item(
+    "contingency.mcnemar",
+    "contingency",
+    "McNemar's test",
+    "Compare paired yes/no results in a 2 × 2 table.",
   ),
   item(
     "survival.comparison",

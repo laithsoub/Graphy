@@ -59,27 +59,27 @@ with sync_playwright() as pw:
 
     # 2. Live Green-Grid Group A chaining: TransformConcentrations -> RowStatistics (meanSdN)
     click("Dose response")
-    click("Data tools")
+    click("Transform values")
     tools_dlg = page.get_by_role("dialog", name="Data tools & simulation")
     tools_dlg.get_by_role("button", name="Process", exact=True).click()
     tools_dlg.get_by_label("Processing operation").select_option("transformConcentrations")
     tools_dlg.get_by_label("Input unit").select_option("uM")
     tools_dlg.get_by_label("Output unit").select_option("log10M")
     tools_dlg.locator("input[placeholder]").last.fill("Log10 Dose")
-    tools_dlg.get_by_role("button", name="Create live Green-Grid", exact=True).click()
+    tools_dlg.get_by_role("button", name="Create table", exact=True).click()
 
-    expect(page.get_by_test_id("green-grid-banner")).to_contain_text("Live Green-Grid")
+    expect(page.get_by_test_id("green-grid-banner")).to_contain_text("Calculated")
     expect(page.get_by_label("Cell value")).to_have_attribute("readonly", "")
     expect(page.get_by_role("grid")).to_have_attribute("data-derived", "true")
 
     # Chain Row Statistics (meanSdN) directly on the Green-Grid table!
-    click("Data tools")
+    click("Transform values")
     tools_dlg = page.get_by_role("dialog", name="Data tools & simulation")
     tools_dlg.get_by_role("button", name="Process", exact=True).click()
     tools_dlg.get_by_label("Processing operation").select_option("rowStatistics")
     tools_dlg.get_by_label("Row statistic metric").select_option("meanSdN")
     tools_dlg.locator("input[placeholder]").last.fill("Dose Summary")
-    tools_dlg.get_by_role("button", name="Create live Green-Grid", exact=True).click()
+    tools_dlg.get_by_role("button", name="Create table", exact=True).click()
 
     expect(page.get_by_test_id("green-grid-banner")).to_contain_text("Row stats (meanSdN)")
     # Navigate to row 1 col 2 (Compound A Mean) and verify value = mean(3.2, 4.1, 3.8) = 3.7
@@ -135,11 +135,11 @@ with sync_playwright() as pw:
 
     # Sort ascending on col 0 -> row 1 becomes 96
     page.keyboard.press("Control+Home")
-    click("Sort ↑")
+    click("Sort smallest first")
     expect(page.get_by_label("Cell value")).to_have_value("96")
 
     # Sort descending on col 0 -> row 1 becomes 99
-    click("Sort ↓")
+    click("Sort largest first")
     expect(page.get_by_label("Cell value")).to_have_value("99")
 
     # Undo restores 96

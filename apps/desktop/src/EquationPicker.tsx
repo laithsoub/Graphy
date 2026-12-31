@@ -19,12 +19,12 @@ export function equationFor(key: string, scale: string) {
   if (id === "custom") return null;
   const item = catalog[id];
   const log = scale === "log" && !!item.logFormula;
-  const adjust = (p: string) => (log && p === "EC50" ? "LogEC50" : p);
+  const adjust = (p: string) => (log && ["EC50", "IC50"].includes(p) ? "Log" + p : p);
   return {
     ...item,
     formula: log ? item.logFormula : item.formula,
     names: item.parameters.map(adjust),
-    positive: item.positive.filter((p) => !log || p !== "EC50"),
+    positive: item.positive.filter((p) => !log || !["EC50", "IC50"].includes(p)),
     nonnegative: item.nonnegative && !log,
   };
 }

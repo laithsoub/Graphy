@@ -104,7 +104,7 @@ with sync_playwright() as pw:
         "() => {const a=document.querySelector('.graphStage');return a.scrollWidth<=a.clientWidth+1&&a.scrollHeight<=a.clientHeight+1}"
     )
     assert ribbon.evaluate("r=>r.scrollWidth<=r.clientWidth")
-    click("Format axes")
+    click("Axes…")
     expect(page.locator(".inspTabs button.active")).to_have_text("Axes")
     page.get_by_label("Graph font size", exact=True).select_option("14")
     expect(page.get_by_label("Graph font size", exact=True)).to_have_value("14")

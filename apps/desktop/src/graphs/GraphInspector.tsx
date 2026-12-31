@@ -23,6 +23,7 @@ import type {
   SignificanceBracketSpec,
 } from "../model";
 import type { SelectableObject } from "./scene";
+import { placeOf, PLOTS, plotsFor } from "./drawings";
 
 export type InspectorTab = "plot" | "axes" | "series" | "annotations";
 
@@ -243,12 +244,8 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
     nameA?: string | null,
     nameB?: string | null,
   ) => {
-    const idxA = nameA ? data.categories.findIndex((c) => c === nameA) : 0;
-    const idxB = nameB
-      ? data.categories.findIndex((c) => c === nameB)
-      : Math.min(1, data.categories.length - 1);
-    const a = idxA >= 0 ? idxA : 0;
-    const b = idxB >= 0 && idxB !== a ? idxB : a === 0 ? 1 : 0;
+    const [a, b] = [placeOf(data, nameA), placeOf(data, nameB)];
+    if (a < 0 || b < 0 || a === b) return;
     const id = "br" + Date.now().toString(36).slice(-5);
     const slot = "bracket_" + id;
     const nextBr: SignificanceBracketSpec = {
@@ -293,7 +290,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
           onClick={() => setTab("plot")}
         >
           <SlidersHorizontal />
-          Plot
+          Graph
         </button>
         <button
           type="button"
@@ -309,7 +306,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
           onClick={() => setTab("series")}
         >
           <Palette />
-          Series
+          Data sets
         </button>
         <button
           type="button"
@@ -317,7 +314,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
           onClick={() => setTab("annotations")}
         >
           <Sparkles />
-          Stats
+          Results
         </button>
       </div>
 
@@ -383,13 +380,11 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                       commitDef({ plotType: e.target.value as PlotType })
                     }
                   >
-                    <option value="bar">Bar plot</option>
-                    <option value="stackedBar">Stacked bar plot</option>
-                    <option value="pie">Pie chart</option>
-                    <option value="box">Box &amp; whisker plot</option>
-                    <option value="violin">Violin plot (KDE)</option>
-                    <option value="scatter">Scatter / XY plot</option>
-                    <option value="bubble">Bubble plot</option>
+                    {plotsFor(data.schemaKind, def.plotType).map((t) => (
+                      <option key={t} value={t}>
+                        {PLOTS[t].title}
+                      </option>
+                    ))}
                   </select>
                 </label>
 
@@ -453,7 +448,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
               Show legend
             </label>
 
-            <div className="inspDivider">Physical geometry (Office points)</div>
+            <div className="inspDivider">Size on the page</div>
             <div className="inspRow2">
               <label>
                 Width (pt)
@@ -822,7 +817,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
           <div className="inspSection">
             <div className="inspDivider">
               <Link2 />
-              DAG Scalar Hooks
+              Values from results
             </div>
             {def.scalarHooks.map((hook) => {
               const resolved = data.resolvedHooks.find((h) => h.id === hook.id);
@@ -842,7 +837,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                     <button
                       type="button"
                       className="ml-auto"
-                      aria-label="Remove scalar hook"
+                      aria-label="Remove value"
                       onClick={() => removeScalarHook(hook)}
                     >
                       <Trash2 />
@@ -897,7 +892,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
 
             {data.availableResults.length > 0 ? (
               <div className="breakBox">
-                <span className="subLabel">Bind live result scalar</span>
+                <span className="subLabel">Show a value that follows its result</span>
                 <select
                   aria-label="Hook source result"
                   value={hookResultId}
@@ -927,7 +922,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                       ))}
                     </select>
                     <input
-                      placeholder="Label prefix (e.g. p = )"
+                      placeholder="Text before it, such as P = "
                       value={hookPrefix}
                       onChange={(e) => setHookPrefix(e.target.value)}
                     />
@@ -937,23 +932,23 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                       onClick={addScalarHook}
                     >
                       <Plus />
-                      Add scalar hook
+                      Add value
                     </button>
                   </>
                 ) : (
                   <p className="mutedHint">
-                    Run the linked analysis first to populate live scalars.
+                    This result has no values yet.
                   </p>
                 )}
               </div>
             ) : (
               <p className="mutedHint">
-                Run an analysis on this project to bind live DAG scalar
-                callouts.
+                Run an analysis first. Then its P value, R² or any other number
+                can stand on the graph and follow every change.
               </p>
             )}
 
-            <div className="inspDivider">Significance Brackets</div>
+            <div className="inspDivider">Comparison brackets</div>
             {def.brackets.map((br) => {
               const resolved = data.resolvedBrackets.find(
                 (b) => b.id === br.id,
@@ -1012,10 +1007,13 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
             {data.availableResults.some((r) => r.comparisons.length > 0) && (
               <div className="breakBox">
                 <span className="subLabel">
-                  Quick-link from statistical results
+                  From your results
                 </span>
                 {data.availableResults.flatMap((r) =>
-                  r.comparisons.slice(0, 6).map((c) => (
+                  r.comparisons
+                    .filter((c) => placeOf(data, c.groupA) >= 0 && placeOf(data, c.groupB) >= 0)
+                    .slice(0, 12)
+                    .map((c) => (
                     <button
                       key={`${r.id}:${c.key}`}
                       type="button"
@@ -1041,7 +1039,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
 
             {data.categories.length >= 2 && (
               <div className="breakBox">
-                <span className="subLabel">Add manual bracket</span>
+                <span className="subLabel">Your own bracket</span>
                 <div className="inspRow2">
                   <select
                     aria-label="Bracket group A"

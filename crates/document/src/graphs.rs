@@ -14,6 +14,10 @@ pub enum PlotType {
     Bubble,
     Pie,
     StackedBar,
+    Donut,
+    Area,
+    BeforeAfter,
+    HeatMap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +171,77 @@ fn default_bracket_offset() -> f64 {
     18.0
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DrawingKind {
+    Text,
+    Line,
+    Arrow,
+    Rectangle,
+    Ellipse,
+    Bracket,
+}
+
+/// Something drawn on top of a graph. Positions are fractions of the figure, so drawings keep
+/// their place when it is resized.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Drawing {
+    pub id: String,
+    pub kind: DrawingKind,
+    pub x1: f64,
+    pub y1: f64,
+    pub x2: f64,
+    pub y2: f64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default = "default_ink")]
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(default = "default_ink_width")]
+    pub width_pt: f64,
+    #[serde(default = "default_text_size")]
+    pub size_pt: f64,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub dashed: bool,
+}
+fn default_ink() -> String {
+    "#1e293b".into()
+}
+fn default_ink_width() -> f64 {
+    1.25
+}
+fn default_text_size() -> f64 {
+    12.0
+}
+
+impl Drawing {
+    fn validate(&self) -> Fallible<()> {
+        let hex = |c: &str| c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit());
+        if self.id.trim().is_empty() {
+            return Err("A drawing has no ID.".into());
+        }
+        if [self.x1, self.y1, self.x2, self.y2].iter().any(|v| !(-0.05..=1.05).contains(v)) {
+            return Err("Keep drawings inside the figure.".into());
+        }
+        if !hex(&self.color) || self.fill.as_deref().is_some_and(|f| !hex(f)) {
+            return Err("Choose a color for the drawing.".into());
+        }
+        if !(0.25..=12.0).contains(&self.width_pt) || !(5.0..=96.0).contains(&self.size_pt) {
+            return Err("Line width must be 0.25 to 12 pt and text 5 to 96 pt.".into());
+        }
+        if self.text.chars().count() > 500 {
+            return Err("Text on a graph can hold up to 500 characters.".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphDefinition {
@@ -204,6 +279,11 @@ pub struct GraphDefinition {
     pub scalar_hooks: Vec<ScalarHookSpec>,
     #[serde(default)]
     pub brackets: Vec<SignificanceBracketSpec>,
+    /// Brackets linked to a result show its P value instead of stars.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub p_value_labels: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drawings: Vec<Drawing>,
 }
 
 fn default_config_ver() -> u64 {
@@ -360,6 +440,8 @@ impl GraphDefinition {
             series_styles: styles,
             scalar_hooks: vec![],
             brackets: vec![],
+            p_value_labels: false,
+            drawings: vec![],
         }
     }
 
@@ -420,7 +502,10 @@ impl GraphDefinition {
                 return Err("Bracket vertical offset must be between 4 pt and 400 pt.".into());
             }
         }
-        Ok(())
+        if self.drawings.len() > 200 {
+            return Err("A graph holds up to 200 drawings.".into());
+        }
+        self.drawings.iter().try_for_each(Drawing::validate)
     }
 }
 

@@ -51,6 +51,7 @@ pub fn startup(host: &AppHost) -> Result<Value, String> {
     };
     let mut session = host.session.lock().map_err(|_| "Session unavailable.")?;
     open_path(&mut session, &path, false)?;
+    host.remember(&path, false);
     host.notify_after_mutation(&mut session);
     Ok(json!({"mode":"file"}))
 }

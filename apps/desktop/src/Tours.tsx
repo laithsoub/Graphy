@@ -25,9 +25,14 @@ function routes(): Route[] {
           "Start with XY for paired coordinates, Column for independent groups or Grouped for two factors. The table type determines the available analyses.",
         ],
         [
-          "nav",
-          "Follow your experiment",
-          "Select a sheet to open it. Graphs and results stay linked to their source. Expand a section to see the sheets inside.",
+          ".flow",
+          "Follow the steps",
+          "Data, results, graph, layout. The highlighted step is what most people do next. Select a finished step to go back to it.",
+        ],
+        [
+          "aside nav",
+          "Find any sheet",
+          "Select a sheet to open it. Graphs and results stay linked to their source. Right-click a sheet to rename, duplicate or delete it.",
         ],
         [
           "[aria-label='New Info sheet']",
@@ -42,7 +47,7 @@ function routes(): Route[] {
         [
           ".save",
           "Save a project file",
-          "Press Ctrl+S to choose where to save your project. Local recovery keeps the last workspace on this computer. Use the project file to share your work.",
+          "Press Ctrl+S to save your project. Local recovery keeps the last workspace on this computer. Use the project file to share your work.",
         ],
       ],
     },
@@ -62,9 +67,9 @@ function routes(): Route[] {
           "Select a cell to see its value here. Double-click a cell to edit it or paste a rectangle from Excel with Ctrl+V.",
         ],
         [
-          ".tools",
+          ".ribbon [aria-label='Cells tools']",
           "Correct a mistake",
-          "Use Undo to reverse an edit. Exclude a selected measurement to keep it visible while leaving it out of calculations.",
+          "Undo reverses any edit. Exclude a selected measurement to keep it visible while leaving it out of calculations.",
         ],
         [
           ".analyzeBtn",
@@ -85,7 +90,7 @@ function routes(): Route[] {
         [
           ".graphBtn",
           "Create a linked graph",
-          "Create a graph in this project, then use the inspector to change the plot and axes. Choose Guided tours again on the graph for a closer look.",
+          "Create a graph with one click, or open the arrow below to choose its type first. Choose Guided tours again on the graph for a closer look.",
         ],
       ],
       action: ["Create graph", ".graphBtn"],
@@ -110,19 +115,19 @@ function routes(): Route[] {
             ? ".inspTabs"
             : ".graphWorkspace button[aria-pressed]",
           "Customize the plot",
-          "Open Inspector to switch between plot, axes, series and annotation controls. Check the axis scales and units before export.",
+          "Use the toolbar for type, colors, drawing and P values. This panel has every other setting of the graph, its axes and its data sets.",
         ],
         [
-          "[title='Copy style to other graphs']",
+          "[aria-label='Copy style to other graphs']",
           "Reuse this style",
-          "Magic copies the formatting to compatible graphs. Their source data stays linked to each individual graph.",
+          "Copy style applies the formatting to other graphs of the same kind. Their source data stays linked to each individual graph.",
         ],
         [
-          ".graphWorkspace .titleRow .ml-auto",
+          ".ribbon [aria-label='Send tools'], .ribbon [aria-label='Files tools']",
           "Share the figure",
           native
-            ? "Use Export for a publication file or Ctrl+C for a vector picture in Office. The picture does not contain editable Prism data."
-            : "Save an SVG for a scalable copy of this graph.",
+            ? "Send it to PowerPoint or Word, or press Ctrl+C and paste it there. Double-click it in the document to edit it in Graphy. Export makes a file for a journal."
+            : "Export saves a scalable copy of this graph.",
         ],
       ],
     });
@@ -133,7 +138,7 @@ function routes(): Route[] {
         [
           ".resultSub",
           "Check the status",
-          "Wait for a clean result before reporting numbers. A stale preview may describe an earlier version of your data.",
+          "Wait for “Up to date” before you report numbers. Until then you see the previous results.",
         ],
         [
           ".resultSheet",

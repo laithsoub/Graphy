@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 import pyarrow as pa
 
-from . import comparisons, design, explore
+from . import comparisons, curves, design, explore
 from .common import AnalysisContext
 from .correlation import correlation
 from .variables import pca, linear, logistic, poisson, cox
@@ -71,6 +71,12 @@ OPERATIONS: dict[str, tuple[int, OperationFn]] = {
     "column.power": (1, design.power),
     "column.monte_carlo": (1, design.monte_carlo),
     "contingency.simulate": (1, design.simulate),
+    "xy.interpolate": (1, curves.interpolate_unknowns),
+    "xy.deming": (1, curves.deming),
+    "xy.correlation": (1, curves.xy_correlation),
+    "xy.smoother": (1, curves.smooth_curve),
+    "xy.logistic": (1, curves.simple_logistic),
+    "contingency.mcnemar": (1, curves.mcnemar),
 }
 
 

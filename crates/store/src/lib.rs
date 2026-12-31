@@ -153,6 +153,43 @@ impl RowIndex {
         });
     }
 
+    /// Splits a run so that a run starts at `row`. Returns its position in `runs`.
+    fn split_at(&mut self, row: usize) -> usize {
+        let mut offset = 0;
+        for i in 0..self.runs.len() {
+            let len = self.runs[i].len;
+            if row == offset {
+                return i;
+            }
+            if row < offset + len {
+                let head = row - offset;
+                let tail = RowRun {
+                    start_id: self.runs[i].start_id + head as u64,
+                    len: len - head,
+                };
+                self.runs[i].len = head;
+                self.runs.insert(i + 1, tail);
+                return i + 1;
+            }
+            offset += len;
+        }
+        self.runs.len()
+    }
+    /// New rows get new IDs. Existing rows keep theirs.
+    pub fn insert(&mut self, row: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let at = self.split_at(row);
+        self.runs.insert(at, RowRun { start_id: self.next_id, len: count });
+        self.next_id += count as u64;
+    }
+    pub fn remove(&mut self, row: usize, count: usize) {
+        let from = self.split_at(row);
+        let to = self.split_at(row + count);
+        self.runs.drain(from..to);
+    }
+
     pub fn id_number(&self, row: usize) -> Option<u64> {
         let mut offset = 0usize;
         for run in &self.runs {
@@ -326,4 +363,18 @@ fn dense_capacity() {
     s.patch(patch);
     assert_eq!(snap.get(0, 0).value, Some(Value::Number(0.)));
     assert!(s.get(0, 0).value.is_none());
+}
+
+#[test]
+fn row_ids_survive_inserting_and_removing_rows() {
+    let ids = |x: &RowIndex| (0..x.len()).map(|r| x.id_number(r).unwrap()).collect::<Vec<_>>();
+    let mut idx = RowIndex::new(5);
+    idx.insert(2, 2);
+    assert_eq!(ids(&idx), [1, 2, 6, 7, 3, 4, 5]);
+    idx.remove(1, 2);
+    assert_eq!(ids(&idx), [1, 7, 3, 4, 5]);
+    idx.insert(5, 1);
+    idx.insert(0, 1);
+    assert_eq!(ids(&idx), [9, 1, 7, 3, 4, 5, 8]);
+    assert!(idx.validate(7).is_ok());
 }

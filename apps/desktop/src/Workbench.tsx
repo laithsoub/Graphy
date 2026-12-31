@@ -1,65 +1,73 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  ArrowDownToLine,
   ArrowLeft,
-  ArrowRight,
   ArrowLeftRight,
-  FilePlus2,
-  FolderOpen,
-  Save,
-  Printer,
-  Undo2,
-  Redo2,
-  Copy,
-  Scissors,
-  ClipboardPaste,
+  ArrowRight,
+  ArrowDownAZ,
+  ArrowUpAZ,
+  Ban,
+  BetweenHorizontalEnd,
+  BetweenHorizontalStart,
+  BetweenVerticalStart,
+  BookOpen,
   Calculator,
+  ChartLine,
   ChartNoAxesCombined,
+  ChartSpline,
+  ChevronDown,
+  ClipboardList,
+  ClipboardPaste,
+  ClipboardPen,
+  Columns3,
+  Copy,
+  Eraser,
   FileOutput,
-  Sliders,
+  FilePlus2,
+  FileSpreadsheet,
+  FileText,
+  Filter,
+  FlaskConical,
+  FolderOpen,
+  FunctionSquare,
+  LayoutDashboard,
+  LayoutGrid,
+  Link2,
   MessageSquarePlus,
+  NotebookPen,
   PanelLeft,
+  PenLine,
+  Plus,
+  Presentation,
+  Printer,
+  Redo2,
+  RefreshCw,
+  Save,
+  Scale,
+  Scissors,
   Search,
   Settings,
-  FileSpreadsheet,
-  Columns3,
-  Filter,
+  Sigma,
+  SquareFunction,
+  SquareStack,
   Table2,
+  TableColumnsSplit,
+  TableRowsSplit,
+  Trash2,
+  Undo2,
+  WandSparkles,
+  X,
   ZoomIn,
   ZoomOut,
-  ChartSpline,
-  Axis3D,
-  Palette,
-  Type,
-  Presentation,
-  FileText,
-  LayoutGrid,
-  Plus,
-  RefreshCw,
-  Link2,
-  BookOpen,
-  WandSparkles,
-  NotebookPen,
-  ChevronDown,
-  X,
-  SquareStack,
-  ClipboardPen,
-  ClipboardList,
-  type LucideIcon,
 } from "lucide-react";
 import type { DAGNode } from "../../../contracts/types";
-import { analysesFor, type Kind } from "./model";
-import {
-  Sigma,
-  ChartScatter,
-  ChartLine,
-  FlaskConical,
-  TableRowsSplit,
-  TableColumnsSplit,
-  LayoutDashboard,
-  ChartArea,
-} from "lucide-react";
+import { analysesFor, isDataNode, isDerivedDataNode, type PlotType } from "./model";
 import { native } from "./bridge";
 import { sendCommand as emit } from "./commands";
+import { Big, Group, Pop, Small, Stack, stacks, tool, type Tool } from "./Ribbon";
+import { Flow, tableOf } from "./Flow";
+import { PlotPicker } from "./graphs/PlotPicker";
+import { plotsFor } from "./graphs/drawings";
 import { Feedback } from "./Feedback";
 import type { DataToolTab } from "./DataToolsModal";
 import logo from "../graphy.svg";
@@ -77,39 +85,26 @@ type Props = {
   openTemplate: () => void;
   duplicateFamily?: () => void;
   save: () => void;
+  saveAs?: () => void;
   importData: () => void;
   exportData: () => void;
   undo?: () => void;
   redo?: () => void;
   table: () => void;
-  graph: () => void;
-  schema?: Kind;
-  analyze: (op?: string) => void;
+  /** These act on the given table, whichever sheet is open. */
+  graph: (table: string, type?: PlotType) => void;
+  analyze: (table: string, op?: string) => void;
   tools: (tab: DataToolTab) => void;
   wand: () => void;
+  plotFunction: () => void;
   settings: () => void;
   guide: () => void;
   help: () => void;
   info: () => void;
-  layout: () => void;
+  layout: (graphs?: string[]) => void;
+  remove: () => void;
   children: ReactNode;
 };
-type Tool = {
-  label: string;
-  key?: string;
-  run?: () => unknown;
-  icon: LucideIcon;
-  cls?: string;
-};
-function tool(
-  label: string,
-  icon: LucideIcon,
-  run?: () => unknown,
-  key?: string,
-  cls?: string,
-): Tool {
-  return { label, key, run, icon, cls };
-}
 const names: Record<string, string> = {
   data: "Data table",
   info: "Info sheet",
@@ -173,229 +168,225 @@ export function Workbench(p: Props) {
     find(mode);
     search("");
   };
-  const prev = tool(
-    "Previous sheet",
-    ArrowLeft,
-    current > 0 ? () => go(ordered[current - 1]) : undefined,
-  );
+  const table = tableOf(p.nodes, sheet);
+  const source = table && isDataNode(table) ? table : undefined;
+  const schema = source?.payload.table.schema.kind;
+  const locked = data && source ? isDerivedDataNode(source) : false;
+  // Tools that change cells rest while a calculated table is open.
+  const cell = (run: () => unknown) => (locked ? undefined : run);
+  const analyzeNow = source && ((op?: string) => p.analyze(source.id, op));
+
+  const prev = tool("Previous sheet", ArrowLeft, current > 0 ? () => go(ordered[current - 1]) : undefined);
   const next = tool(
     "Next sheet",
     ArrowRight,
-    current >= 0 && current + 1 < ordered.length
-      ? () => go(ordered[current + 1])
-      : undefined,
+    current >= 0 && current + 1 < ordered.length ? () => go(ordered[current + 1]) : undefined,
   );
-  const lookup = tool("Search sheets", Search, () => choose("Search sheets"));
-  const links = tool(
-    "Linked sheets",
-    Link2,
-    sheet ? () => choose("Linked sheets") : undefined,
-  );
-  const ping = tool(
-    "Previous location",
-    ArrowLeftRight,
-    ordered.some((n) => n.id === previous)
-      ? () => go(ordered.find((n) => n.id === previous))
-      : undefined,
-  );
-  const newFile = tool("New project", FilePlus2, p.create),
-    open = tool("Open", FolderOpen, p.open, "Ctrl+O"),
-    openTemplate = tool("Open as template…", FolderOpen, p.openTemplate),
-    save = tool("Save project", Save, p.save, "Ctrl+S", "save");
+  const lookup = tool("Find a sheet", Search, () => choose("Search sheets"));
+  const links = tool("Linked sheets", Link2, sheet ? () => choose("Linked sheets") : undefined);
+  const back = ordered.find((n) => n.id === previous);
+  const ping = tool("Back to the last sheet", ArrowLeftRight, back && (() => go(back)));
+  const newFile = tool("New project", FilePlus2, p.create);
+  const open = tool("Open", FolderOpen, p.open, { key: "Ctrl+O" });
+  const save = tool("Save project", Save, p.save, { key: "Ctrl+S", cls: "save" });
   const print = tool("Print current view", Printer, () => window.print());
-  const importData = tool("Import data", FileSpreadsheet, p.importData);
-  const undo = tool("Undo", Undo2, p.undo, "Ctrl+Z"),
-    redo = tool("Redo", Redo2, p.redo, "Ctrl+Y");
-  const cut = tool("Cut", Scissors, () => emit("cut"));
-  const copy = tool(
-    graph ? "Copy graph" : "Copy",
-    Copy,
-    () => emit("copy"),
-    "Ctrl+C",
-  );
-  const paste = tool("Paste", ClipboardPaste, () => emit("paste"), "Ctrl+V");
-  const transpose = tool("Paste transpose", Columns3, () => emit("transpose"));
-  const special = tool("Paste special…", ClipboardPen, () =>
-    emit("pasteSpecial"),
-  );
-  const z = [
+  const undo = tool("Undo", Undo2, p.undo, { key: "Ctrl+Z" });
+  const redo = tool("Redo", Redo2, p.redo, { key: "Ctrl+Y" });
+  const importData = tool("Import data", FileSpreadsheet, p.importData, { short: "Import", hint: "CSV, Excel and Prism files" });
+  const cut = tool("Cut", Scissors, cell(() => emit("cut")));
+  const copy = tool(graph ? "Copy graph" : layout ? "Copy page" : "Copy", Copy, () => emit("copy"), {
+    key: "Ctrl+C",
+    hint: graph || layout ? "Paste it into Office, then double-click it to edit." : undefined,
+  });
+  const paste = tool("Paste", ClipboardPaste, cell(() => emit("paste")), { key: "Ctrl+V" });
+  const transpose = tool("Paste transposed", Columns3, cell(() => emit("transpose")), {
+    short: "Transposed",
+    hint: "Rows become columns",
+  });
+  const special = tool("Paste special…", ClipboardPen, cell(() => emit("pasteSpecial")));
+  const zoom = [
     tool("Zoom in", ZoomIn, () => emit("in")),
     tool("Zoom out", ZoomOut, () => emit("out")),
     tool("Actual size", Search, () => emit("actual")),
   ];
-  const analyze = tool(
-    "Analyze",
-    Calculator,
-    p.analyze,
-    undefined,
-    "analyzeBtn",
-  );
-  const newGraph = tool(
-    data ? "New graph" : "Graph from results",
-    ChartNoAxesCombined,
-    data ? p.graph : () => emit("resultGraph"),
-    undefined,
-    "graphBtn",
-  );
-  const tf = tool("Data tools", Sliders, () => p.tools("transform"));
-  const processTool = tool("Process data (Green-Grid)", Sliders, () =>
-    p.tools("process"),
-  );
-  const filter = tool("Filter rows", Filter, () => p.tools("filter"));
-  const reshape = tool("Reshape options", Columns3, () => p.tools("reshape"));
-  const pipeline = tool("Wand", WandSparkles, p.wand);
-  const duplicateFam = tool("Duplicate family", SquareStack, p.duplicateFamily);
-  const blankInfo = tool("New Info sheet", NotebookPen, p.info),
-    newLayout = tool("New Layout", LayoutGrid, p.layout);
-  const table = tool("New table", Table2, p.table);
-  const configure = tool("Analysis parameters", Settings, () =>
-      emit("configure"),
-    ),
-    recompute = tool("Recompute analysis", RefreshCw, () => emit("rerun"));
-  const graphTools = [
-    tool("Format graph", ChartSpline, () => emit("plot")),
-    tool("Format axes", Axis3D, () => emit("axes")),
-    tool("Data sets", Palette, () => emit("series")),
-    tool("Annotations", Type, () => emit("annotations")),
-    tool("Copy graph style", WandSparkles, () => emit("style")),
+  const rows = [
+    tool("Insert row above", BetweenHorizontalStart, cell(() => emit("insertRow")), { short: "Insert above" }),
+    tool("Insert row below", BetweenHorizontalEnd, cell(() => emit("insertRowBelow")), { short: "Insert below" }),
+    tool("Delete selected rows", TableRowsSplit, cell(() => emit("deleteRows")), { short: "Delete" }),
   ];
-  const arrange = [
-    tool("Arrange panels", LayoutGrid, () => emit("arrange")),
-    tool("Duplicate panel", SquareStack, () => emit("duplicate")),
-    tool("Add layout page", Plus, () => emit("addPage")),
+  const addRows = tool("Add 20 rows at the end", ArrowDownToLine, cell(() => emit("addRows")));
+  const single = schema === "partsOfWhole";
+  const sets = [
+    tool("Insert data set", BetweenVerticalStart, single ? undefined : cell(() => emit("insertDataSet")), {
+      short: "Insert",
+      hint: "Adds one before the selected data set.",
+    }),
+    tool("Rename data set", PenLine, () => emit("renameDataSet"), { short: "Rename" }),
+    tool("Delete selected data sets", TableColumnsSplit, single ? undefined : cell(() => emit("deleteDataSet")), {
+      short: "Delete",
+    }),
   ];
-  const exportFile = tool(
-    "Export…",
-    FileOutput,
-    data ? p.exportData : () => emit("publish"),
-  );
-  const office = [
-    tool(
-      "Send to PowerPoint",
-      Presentation,
-      () => emit("powerpoint"),
-      undefined,
-      "ppt",
-    ),
-    tool("Send to Word", FileText, () => emit("word"), undefined, "word"),
+  const addSet = tool("Insert data set after", BetweenVerticalStart, single ? undefined : cell(() => emit("insertDataSetRight")));
+  const cells = [
+    tool("Exclude or include", Ban, cell(() => emit("exclude")), {
+      short: "Exclude",
+      key: "Ctrl+E",
+      hint: "Excluded values stay visible but are not used.",
+    }),
+    tool("Sort smallest first", ArrowDownAZ, cell(() => emit("sortUp")), { short: "Sort up", hint: "Sorts rows by the selected column." }),
+    tool("Sort largest first", ArrowUpAZ, cell(() => emit("sortDown")), { short: "Sort down", hint: "Sorts rows by the selected column." }),
+    tool("Find and replace", Search, () => emit("find"), { short: "Find", key: "Ctrl+F" }),
+    tool("Clear selection", Eraser, cell(() => emit("clear")), { short: "Clear", key: "Delete" }),
+    ...(schema === "multipleVariables"
+      ? [tool("Calculated column", SquareFunction, cell(() => emit("calculate")), { short: "Formula" })]
+      : []),
   ];
-  const settings = tool("Settings", Settings, p.settings);
-  const guide = tool("User guide", BookOpen, p.guide, "F1");
-  const feedbackTool = tool("Feedback", MessageSquarePlus, () => report(true));
-  const navigator = tool("Toggle Navigator", PanelLeft, p.toggle);
-  const exportable = data || (native && (graph || layout));
-  const clipboard = data
-    ? [cut, copy, paste, transpose, special]
-    : graph && native
-      ? [copy]
-      : result
-        ? [tool("Copy result values", Copy, () => emit("copyResult"))]
-        : [];
-  const tabs = [
-    tool("Next results tab", ArrowRight, () => emit("nextTab")),
-    tool("Previous results tab", ArrowLeft, () => emit("previousTab")),
+  const select = [
+    tool("Select all", Table2, () => emit("all"), { key: "Ctrl+A" }),
+    tool("Select row", TableRowsSplit, () => emit("row")),
+    tool("Select column", TableColumnsSplit, () => emit("column")),
   ];
-  const methods = (data && p.schema ? analysesFor(p.schema) : []).map((a, i) => ({
+  const prepare = [
+    tool("Transform values", Sigma, () => p.tools("transform"), { short: "Transform", hint: "Logarithm, square root, your own formula" }),
+    tool("Normalize, convert, transpose…", Scale, () => p.tools("process"), {
+      short: "Normalize…",
+      hint: "Also unit conversion, fractions of the total, row means and thinning out rows",
+    }),
+    tool("Filter rows", Filter, () => p.tools("filter"), { short: "Filter" }),
+    tool("Change table shape", Columns3, () => p.tools("reshape"), { short: "Reshape", hint: "Between wide and long tables" }),
+  ];
+  const simulate = tool("Simulate new data", FlaskConical, () => p.tools("simulate"), { short: "Simulate", hint: "A new table of made-up values" });
+  const plotFunction = tool("Plot a function", FunctionSquare, p.plotFunction, { short: "Function", hint: "Draws y = f(x)" });
+  const analyze = tool("Analyze", Calculator, analyzeNow && (() => analyzeNow()), {
+    cls: "analyzeBtn",
+    hint: "Choose from every analysis for this table.",
+  });
+  const methods = (schema ? analysesFor(schema) : []).map((a, i) => ({
     common: a.common,
-    ...tool(
-      a.title,
-      [ChartLine, ChartSpline, ChartScatter, Sigma, FlaskConical, ChartArea][
-        i % 6
-      ],
-      () => p.analyze(a.operation),
-    ),
+    ...tool(a.title, [ChartLine, ChartSpline, Sigma, FlaskConical][i % 4], analyzeNow && (() => analyzeNow(a.operation)), {
+      hint: a.summary,
+    }),
   }));
   const quick = methods.filter((m) => m.common).slice(0, 6);
-  const selectRow = tool("Select row", TableRowsSplit, () => emit("row")),
-    selectColumn = tool("Select column", TableColumnsSplit, () =>
-      emit("column"),
-    );
+  const newGraph = tool(
+    "New graph",
+    ChartNoAxesCombined,
+    result ? () => emit("resultGraph") : source && (() => p.graph(source.id)),
+    { cls: "graphBtn" },
+  );
+  const wand = tool("Repeat this analysis on another table", WandSparkles, data ? p.wand : undefined);
+  const duplicate = tool("Duplicate with empty data", SquareStack, p.duplicateFamily, {
+    hint: "Copies the table with its analyses and graphs, ready for new numbers.",
+  });
+  const configure = tool("Change settings", Settings, () => emit("configure"));
+  const resultTools = [
+    tool("Recompute", RefreshCw, () => emit("rerun")),
+    tool("Go to the data", Table2, source && (() => go(source))),
+    tool("Delete this analysis", Trash2, p.remove, { short: "Delete" }),
+  ];
+  const resultFiles = [
+    tool("Copy result tables", Copy, () => emit("copyResult"), { short: "Copy tables" }),
+    tool("Save result tables as CSV", FileOutput, () => emit("saveResult"), { short: "Save as CSV" }),
+  ];
+  const tabs = [
+    tool("Next results tab", ArrowRight, () => emit("nextTab"), { short: "Next tab" }),
+    tool("Previous results tab", ArrowLeft, () => emit("previousTab"), { short: "Previous tab" }),
+  ];
+  const arrange = [
+    tool("Arrange panels", LayoutGrid, () => emit("arrange"), { hint: "Lines up every graph on this page." }),
+    tool("Duplicate panel", SquareStack, () => emit("duplicate")),
+    tool("Add a page", Plus, () => emit("addPage")),
+  ];
+  const exportFile = tool("Export to a file…", FileOutput, data ? p.exportData : native ? () => emit("publish") : () => emit("svg"), {
+    short: "Export",
+    hint: data ? "CSV, Excel and Prism" : "PDF, PNG, TIFF, SVG and EMF",
+  });
+  const office = [
+    tool("Send to PowerPoint", Presentation, () => emit("powerpoint"), {
+      short: "PowerPoint",
+      cls: "ppt",
+      hint: "Double-click it there to edit it in Graphy.",
+    }),
+    tool("Send to Word", FileText, () => emit("word"), {
+      short: "Word",
+      cls: "word",
+      hint: "Double-click it there to edit it in Graphy.",
+    }),
+  ];
+  const officeMore = tool("More ways to send…", Presentation, () => emit("office"), { short: "More…", hint: "As a Prism object or a picture" });
+  const drawn = graph || layout;
+  const insert = [
+    tool("New data table", Table2, p.table, { short: "Data table" }),
+    tool("New info sheet", NotebookPen, p.info, { short: "Info sheet" }),
+    tool("New layout", LayoutDashboard, () => p.layout(), { short: "Layout" }),
+  ];
+  const feedbackTool = tool("Feedback", MessageSquarePlus, () => report(true));
+  const settings = tool("Settings", Settings, p.settings);
+  const remove = tool("Delete this sheet", Trash2, sheet && p.remove);
+  const drawTools = (["text", "line", "arrow", "rectangle", "ellipse", "bracket"] as const).map((k) =>
+    tool("Draw " + k, PenLine, () => emit("draw", k)),
+  );
   const groups: Record<string, Tool[]> = {
     File: [
       newFile,
       open,
-      openTemplate,
+      tool("Open as template…", FolderOpen, p.openTemplate),
       save,
-      print,
+      ...(p.saveAs ? [tool("Save as…", Save, p.saveAs, { key: "Ctrl+Shift+S" })] : []),
       ...(native ? [importData] : []),
-      ...(exportable ? [exportFile] : []),
-      ...((graph || layout) && native ? office : []),
+      ...(data || drawn ? [exportFile] : result ? resultFiles.slice(1) : []),
+      ...(drawn && native ? [...office, officeMore] : []),
+      print,
+      tool("Rename project…", ClipboardPen, p.rename),
       settings,
     ],
     Edit: [
       undo,
       redo,
-      ...clipboard,
-      ...(data
-        ? [
-            tool("Select all", Table2, () => emit("all"), "Ctrl+A"),
-            selectRow,
-            selectColumn,
-            tool("Exclude or include", Filter, () => emit("exclude"), "Ctrl+E"),
-            tool("Clear selection", X, () => emit("clear"), "Delete"),
-          ]
-        : []),
+      ...(data ? [cut, copy, paste, transpose, special] : drawn && native ? [copy] : result ? resultFiles.slice(0, 1) : []),
+      ...(data ? [...select, ...cells] : []),
+      remove,
     ],
     View: [
-      navigator,
+      tool("Show or hide the sheet list", PanelLeft, p.toggle),
       lookup,
       links,
       prev,
       next,
       ping,
       ...(result ? tabs : []),
-      ...(data || graph ? z : []),
-      ...["data", "result", "graph", "layout"].map((k) => {
-        const n = ordered.find((n) => n.payload.kind === k);
-        return tool(
-          "Go to " + names[k],
-          ArrowRight,
-          n ? () => go(n) : undefined,
-        );
-      }),
+      ...(data || graph ? zoom : []),
     ],
     Insert: [
-      table,
-      blankInfo,
-      ...(data || result ? [newGraph] : []),
-      newLayout,
+      ...insert,
+      newGraph,
+      ...(data ? [...rows.slice(0, 2), addRows, sets[0], addSet] : []),
+      ...(graph ? drawTools : []),
+      simulate,
+      plotFunction,
     ],
-    Change: [
-      tool("Project name…", ClipboardPen, p.rename),
-      ...(data
-        ? [tf, processTool, filter, reshape, pipeline, duplicateFam]
-        : result
-          ? [configure, recompute]
-          : graph
-            ? graphTools
-            : []),
-    ],
-    Analyze: [
-      ...(data
-        ? [analyze, ...quick, tf, processTool, filter, reshape]
-        : result
-          ? [configure, recompute]
-          : []),
-      tool("Simulate data", ChartSpline, () => p.tools("simulate")),
-    ],
-    ...(layout ? { Arrange: arrange } : {}),
-    Family: [
-      links,
-      ...(p.duplicateFamily ? [duplicateFam] : []),
-      prev,
-      next,
-      ping,
-    ],
-    Window: [
-      lookup,
-      links,
-      ...ordered.map((n) => tool(n.title, FileText, () => go(n))),
-    ],
+    Change: data
+      ? [...prepare, ...sets.slice(1), rows[2], wand, duplicate]
+      : result
+        ? [configure, ...resultTools]
+        : graph
+          ? [
+              tool("Titles and size", ChartSpline, () => emit("plot")),
+              tool("Axes", ChartLine, () => emit("axes")),
+              tool("Data sets", Columns3, () => emit("series")),
+              tool("Results on the graph", Sigma, () => emit("annotations")),
+              tool("Add P values", Sigma, () => emit("pValues")),
+              tool("Copy style to other graphs", WandSparkles, () => emit("style")),
+            ]
+          : layout
+            ? arrange
+            : [],
+    Analyze: [analyze, ...methods],
+    Window: [lookup, links, ...ordered.map((n) => tool(n.title, FileText, () => go(n)))],
     Help: [
-      guide,
+      tool("User guide", BookOpen, p.guide, { key: "F1" }),
       tool("Keyboard shortcuts", ClipboardList, p.help),
       feedbackTool,
-      settings,
     ],
   };
   const run = (t: Tool) => {
@@ -463,20 +454,6 @@ export function Workbench(p: Props) {
       document.removeEventListener("pointerdown", outside, true);
     };
   });
-  const icon = (t: Tool, caption = false) => (
-    <button
-      type="button"
-      className={t.cls}
-      key={t.label}
-      title={t.label + (t.key ? "  (" + t.key + ")" : "")}
-      aria-label={t.label}
-      disabled={!t.run}
-      onClick={() => run(t)}
-    >
-      <t.icon />
-      {caption && <span>{t.label}</span>}
-    </button>
-  );
   const linked =
     picker === "Linked sheets" && sheet ? family(p.nodes, sheet.id) : null;
   const choices = ordered.filter(
@@ -540,126 +517,104 @@ export function Workbench(p: Props) {
           aria-label="Project and sheet tools"
           className="ribbon"
         >
-          <div role="group" aria-label="File">
-            <small>File</small>
-            {[newFile, open, save, print].map((t) => icon(t))}
-          </div>
-          <div role="group" aria-label="Edit">
-            <small>Edit</small>
-            {[undo, redo, ...clipboard].map((t) => icon(t))}
-          </div>
+          <Group title="Project">
+            {[[newFile, open, save], [undo, redo, print]].map((list, i) => (
+              <Stack key={i}>
+                {list.map((t) => (
+                  <Small key={t.label} t={t} bare />
+                ))}
+              </Stack>
+            ))}
+            {data && stacks([...(native ? [importData] : []), exportFile])}
+          </Group>
           {data ? (
             <>
-              <div className="major" role="group" aria-label="Analyze">
-                <small>Analyze</small>
-                {icon(analyze, true)}
-                {icon(tf, true)}
-              </div>
-              <div role="group" aria-label="Quick analysis">
-                <small>Quick analysis</small>
-                {quick.map((t) => icon(t))}
-                {methods.length > quick.length && (
-                  <select
-                    className="methodPicker"
-                    aria-label="All analyses"
-                    title="Choose any compatible analysis"
-                    value=""
-                    onChange={(e) => {
-                      const t = methods[Number(e.target.value)];
-                      if (t) run(t);
-                    }}
-                  >
-                    <option value="" disabled>
-                      All methods…
-                    </option>
-                    {methods.map((t, i) => (
-                      <option key={t.label} value={i}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
+              <Group title="Clipboard">
+                <Big t={paste} />
+                {stacks([cut, copy, transpose])}
+              </Group>
+              <Group title="Rows">{stacks(rows)}</Group>
+              <Group title={schema === "multipleVariables" ? "Variables" : "Data sets"}>{stacks(sets)}</Group>
+              <Group title="Cells">{stacks(cells)}</Group>
+              <Group title="Prepare">{stacks([...prepare, simulate, plotFunction])}</Group>
+              <Group title="Next">
+                <Big t={analyze} />
+                <Big t={newGraph} />
+                {schema && plotsFor(schema).length > 1 && (
+                  <Pop big t={tool("Choose a graph type", ChartNoAxesCombined, newGraph.run, { short: "", cls: "slim" })}>
+                    {(close) => (
+                      <PlotPicker
+                        kind={schema}
+                        pick={(type) => {
+                          close();
+                          p.graph(source!.id, type);
+                        }}
+                      />
+                    )}
+                  </Pop>
                 )}
-              </div>
-              <div role="group" aria-label="Change">
-                <small>Change</small>
-                {[
-                  filter,
-                  reshape,
-                  pipeline,
-                  selectRow,
-                  selectColumn,
-                  tool("Simulate new data", FlaskConical, () =>
-                    p.tools("simulate"),
-                  ),
-                ].map((t) => icon(t))}
-              </div>
-              <div role="group" className="major" aria-label="Graphs">
-                <small>Graphs</small>
-                {icon(newGraph, true)}
+              </Group>
+              <div className="quick" role="group" aria-label="Common analyses">
+                <small>Common analyses</small>
+                {stacks(quick)}
               </div>
             </>
           ) : graph ? (
-            <>
-              <div role="group" aria-label="Change">
-                <small>Change</small>
-                {graphTools.map((t) => icon(t))}
-              </div>
-              <div id="graphFormatting" />
-            </>
+            <div id="graphFormatting" />
           ) : result ? (
             <>
-              <div role="group" aria-label="Analysis">
-                <small>Analysis</small>
-                {[configure, recompute].map((t) => icon(t, true))}
-              </div>
-              <div role="group" aria-label="Results">
-                <small>Results</small>
-                {tabs.map((t) => icon(t))}
-                {icon(newGraph)}
-              </div>
+              <Group title="This analysis">
+                <Big t={configure} />
+                {stacks(resultTools)}
+              </Group>
+              <Group title="Results">
+                {stacks(resultFiles)}
+                {stacks(tabs)}
+              </Group>
+              <Group title="Next">
+                <Big t={newGraph} />
+                <Big t={tool("Analyze again", Calculator, analyze.run, { cls: "analyzeBtn", hint: "Another analysis of the same table" })} />
+              </Group>
             </>
           ) : layout ? (
-            <div role="group" aria-label="Arrange">
-              <small>Arrange</small>
-              {arrange.map((t) => icon(t, true))}
-            </div>
+            <Group title="Page">{stacks(arrange)}</Group>
           ) : null}
-          <div role="group" aria-label="Insert">
-            <small>Insert</small>
-            {[
-              tool("Insert data table", Table2, p.table),
-              tool("Insert info sheet", NotebookPen, p.info),
-              tool("Insert layout", LayoutDashboard, p.layout),
-            ].map((t) => icon(t))}
-          </div>
-          {(native || exportable) && (
-            <div role="group" aria-label="Import and export">
-              <small>{graph ? "Send" : "Files"}</small>
-              {native && icon(importData)}
-              {exportable && icon(exportFile)}
-              {native && (graph || layout) && office.map((t) => icon(t))}
-            </div>
+          {!data && !graph && <Group title="Insert">{stacks(insert)}</Group>}
+          {drawn && (
+            <Group title={native ? "Send" : "Files"}>
+              {native && office.map((t) => <Big key={t.label} t={t} />)}
+              {stacks(native ? [copy, exportFile, officeMore] : [exportFile])}
+            </Group>
           )}
-          <div role="group" aria-label="View">
-            <small>View</small>
-            {[
-              navigator,
-              lookup,
-              ...(data || graph ? z.slice(0, 2) : []),
-              settings,
-              guide,
-            ].map((t) => icon(t))}
-          </div>
         </div>
       </div>
+      {sheet && (
+        <Flow
+          nodes={p.nodes}
+          sheet={sheet}
+          select={go}
+          analyze={() => source && p.analyze(source.id)}
+          graph={() => source && p.graph(source.id)}
+          layout={p.layout}
+          send={
+            native
+              ? (n) => {
+                  if (n.id === sheet.id) return emit("office");
+                  go(n);
+                  setTimeout(() => emit("office"), 700);
+                }
+              : undefined
+          }
+        />
+      )}
       <div className="workArea">{p.children}</div>
       <div className="winStatus">
-        {icon(prev)}
-        {icon(next)}
-        {icon(ping)}
+        {[prev, next, ping].map((t) => (
+          <Small key={t.label} t={t} bare />
+        ))}
         <button onClick={() => run(links)} title="Linked sheets">
           <Link2 />
-          Family
+          Linked
           <ChevronDown />
         </button>
         <span className="currentSheet">

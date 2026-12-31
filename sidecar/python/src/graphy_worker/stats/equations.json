@@ -39,6 +39,91 @@
       "5pl"
     ]
   },
+  "threePL": {
+    "group": "Dose response",
+    "label": "Three parameters (standard slope)",
+    "parameters": [
+      "Bottom",
+      "Top",
+      "EC50"
+    ],
+    "formula": "Bottom + (Top − Bottom) × X / (EC50 + X)",
+    "positive": [
+      "EC50"
+    ],
+    "nonnegative": true,
+    "logFormula": "Bottom + (Top − Bottom) / (1 + 10^(LogEC50 − X))",
+    "aliases": []
+  },
+  "threePLInhibition": {
+    "group": "Dose response",
+    "label": "Inhibition, three parameters",
+    "parameters": [
+      "Bottom",
+      "Top",
+      "IC50"
+    ],
+    "formula": "Bottom + (Top − Bottom) / (1 + X/IC50)",
+    "positive": [
+      "IC50"
+    ],
+    "nonnegative": true,
+    "logFormula": "Bottom + (Top − Bottom) / (1 + 10^(X − LogIC50))",
+    "aliases": []
+  },
+  "normalizedResponse": {
+    "group": "Dose response",
+    "label": "Normalized 0–100%, variable slope",
+    "parameters": [
+      "EC50",
+      "HillSlope"
+    ],
+    "formula": "100 / (1 + (EC50/X)^HillSlope)",
+    "positive": [
+      "EC50"
+    ],
+    "nonnegative": true,
+    "logFormula": "100 / (1 + 10^((LogEC50 − X) × HillSlope))",
+    "aliases": []
+  },
+  "biphasic": {
+    "group": "Dose response",
+    "label": "Biphasic",
+    "parameters": [
+      "Bottom",
+      "Top",
+      "Fraction",
+      "EC50_1",
+      "EC50_2"
+    ],
+    "formula": "Bottom + (Top − Bottom) × (Fraction × X/(EC50_1 + X) + (1 − Fraction) × X/(EC50_2 + X))",
+    "positive": [
+      "EC50_1",
+      "EC50_2"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "bellShaped": {
+    "group": "Dose response",
+    "label": "Bell-shaped",
+    "parameters": [
+      "Base",
+      "Rise",
+      "Fall",
+      "EC50_1",
+      "EC50_2"
+    ],
+    "formula": "Base + Rise × X/(EC50_1 + X) − Fall × X/(EC50_2 + X)",
+    "positive": [
+      "EC50_1",
+      "EC50_2"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
   "michaelisMenten": {
     "group": "Enzyme kinetics",
     "label": "Michaelis–Menten enzyme kinetics",
@@ -49,6 +134,40 @@
     "formula": "Vmax × X / (Km + X)",
     "positive": [
       "Km"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "allosteric": {
+    "group": "Enzyme kinetics",
+    "label": "Allosteric sigmoidal",
+    "parameters": [
+      "Vmax",
+      "Khalf",
+      "h"
+    ],
+    "formula": "Vmax × X^h / (Khalf^h + X^h)",
+    "positive": [
+      "Khalf",
+      "h"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "substrateInhibition": {
+    "group": "Enzyme kinetics",
+    "label": "Substrate inhibition",
+    "parameters": [
+      "Vmax",
+      "Km",
+      "Ki"
+    ],
+    "formula": "Vmax × X / (Km + X × (1 + X/Ki))",
+    "positive": [
+      "Km",
+      "Ki"
     ],
     "nonnegative": true,
     "logFormula": null,
@@ -100,6 +219,94 @@
     "logFormula": null,
     "aliases": []
   },
+  "onePhaseAssociation": {
+    "group": "Kinetics",
+    "label": "One-phase association",
+    "parameters": [
+      "Y0",
+      "Plateau",
+      "K"
+    ],
+    "formula": "Y0 + (Plateau − Y0) × (1 − exp(−K × X))",
+    "positive": [
+      "K"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "plateauDecay": {
+    "group": "Kinetics",
+    "label": "Plateau followed by one-phase decay",
+    "parameters": [
+      "X0",
+      "Y0",
+      "Plateau",
+      "K"
+    ],
+    "formula": "X < X0: Y0, then Plateau + (Y0 − Plateau) × exp(−K × (X − X0))",
+    "positive": [
+      "K"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "plateauAssociation": {
+    "group": "Kinetics",
+    "label": "Plateau followed by one-phase association",
+    "parameters": [
+      "X0",
+      "Y0",
+      "Plateau",
+      "K"
+    ],
+    "formula": "X < X0: Y0, then Y0 + (Plateau − Y0) × (1 − exp(−K × (X − X0)))",
+    "positive": [
+      "K"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "twoPhaseDecay": {
+    "group": "Kinetics",
+    "label": "Two-phase decay",
+    "parameters": [
+      "Plateau",
+      "SpanFast",
+      "KFast",
+      "SpanSlow",
+      "KSlow"
+    ],
+    "formula": "Plateau + SpanFast × exp(−KFast × X) + SpanSlow × exp(−KSlow × X)",
+    "positive": [
+      "KFast",
+      "KSlow"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "twoPhaseAssociation": {
+    "group": "Kinetics",
+    "label": "Two-phase association",
+    "parameters": [
+      "Y0",
+      "SpanFast",
+      "KFast",
+      "SpanSlow",
+      "KSlow"
+    ],
+    "formula": "Y0 + SpanFast × (1 − exp(−KFast × X)) + SpanSlow × (1 − exp(−KSlow × X))",
+    "positive": [
+      "KFast",
+      "KSlow"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
   "oneSiteBinding": {
     "group": "Receptor binding",
     "label": "One site • specific binding",
@@ -128,6 +335,305 @@
       "Kd"
     ],
     "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "oneSiteHill": {
+    "group": "Receptor binding",
+    "label": "One site with Hill slope",
+    "parameters": [
+      "Bmax",
+      "Kd",
+      "h"
+    ],
+    "formula": "Bmax × X^h / (Kd^h + X^h)",
+    "positive": [
+      "Kd",
+      "h"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "twoSiteBinding": {
+    "group": "Receptor binding",
+    "label": "Two sites, specific binding",
+    "parameters": [
+      "BmaxHi",
+      "KdHi",
+      "BmaxLo",
+      "KdLo"
+    ],
+    "formula": "BmaxHi × X/(KdHi + X) + BmaxLo × X/(KdLo + X)",
+    "positive": [
+      "KdHi",
+      "KdLo"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "nonspecificBinding": {
+    "group": "Receptor binding",
+    "label": "Nonspecific binding",
+    "parameters": [
+      "NS",
+      "Background"
+    ],
+    "formula": "NS × X + Background",
+    "positive": [],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "exponentialGrowth": {
+    "group": "Growth",
+    "label": "Exponential growth",
+    "parameters": [
+      "Y0",
+      "K"
+    ],
+    "formula": "Y0 × exp(K × X)",
+    "positive": [],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "exponentialPlateau": {
+    "group": "Growth",
+    "label": "Exponential plateau",
+    "parameters": [
+      "YM",
+      "Y0",
+      "K"
+    ],
+    "formula": "YM − (YM − Y0) × exp(−K × X)",
+    "positive": [
+      "K"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "logisticGrowth": {
+    "group": "Growth",
+    "label": "Logistic growth",
+    "parameters": [
+      "YM",
+      "Y0",
+      "K"
+    ],
+    "formula": "YM × Y0 / ((YM − Y0) × exp(−K × X) + Y0)",
+    "positive": [
+      "K"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "gompertzGrowth": {
+    "group": "Growth",
+    "label": "Gompertz growth",
+    "parameters": [
+      "YM",
+      "Y0",
+      "K"
+    ],
+    "formula": "YM × (Y0/YM)^exp(−K × X)",
+    "positive": [
+      "YM",
+      "Y0",
+      "K"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "betaGrowth": {
+    "group": "Growth",
+    "label": "Beta growth then decay",
+    "parameters": [
+      "Ym",
+      "Te",
+      "Tm"
+    ],
+    "formula": "Ym × (1 + (Te − X)/(Te − Tm)) × (X/Te)^(Te/(Te − Tm))",
+    "positive": [
+      "Te",
+      "Tm"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "straightLine": {
+    "group": "Lines",
+    "label": "Straight line",
+    "parameters": [
+      "YIntercept",
+      "Slope"
+    ],
+    "formula": "YIntercept + Slope × X",
+    "positive": [],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "lineOrigin": {
+    "group": "Lines",
+    "label": "Line through the origin",
+    "parameters": [
+      "Slope"
+    ],
+    "formula": "Slope × X",
+    "positive": [],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "horizontalLine": {
+    "group": "Lines",
+    "label": "Horizontal line",
+    "parameters": [
+      "Mean"
+    ],
+    "formula": "Mean",
+    "positive": [],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "segmental": {
+    "group": "Lines",
+    "label": "Segmental regression (two lines)",
+    "parameters": [
+      "Intercept1",
+      "Slope1",
+      "X0",
+      "Slope2"
+    ],
+    "formula": "X < X0: Intercept1 + Slope1 × X, then continues with Slope2",
+    "positive": [],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "semilogX": {
+    "group": "Lines",
+    "label": "Line on a log X axis",
+    "parameters": [
+      "YIntercept",
+      "Slope"
+    ],
+    "formula": "YIntercept + Slope × log10(X)",
+    "positive": [],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "semilogY": {
+    "group": "Lines",
+    "label": "Line on a log Y axis",
+    "parameters": [
+      "YIntercept",
+      "Slope"
+    ],
+    "formula": "10^(Slope × X + YIntercept)",
+    "positive": [],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "powerLaw": {
+    "group": "Lines",
+    "label": "Power (log–log line)",
+    "parameters": [
+      "A",
+      "B"
+    ],
+    "formula": "A × X^B",
+    "positive": [],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "quadratic": {
+    "group": "Polynomial",
+    "label": "Quadratic",
+    "parameters": [
+      "A",
+      "B",
+      "C"
+    ],
+    "formula": "A + B × X + C × X²",
+    "positive": [],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "cubic": {
+    "group": "Polynomial",
+    "label": "Third order (cubic)",
+    "parameters": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "formula": "A + B × X + C × X² + D × X³",
+    "positive": [],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "quartic": {
+    "group": "Polynomial",
+    "label": "Fourth order",
+    "parameters": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E"
+    ],
+    "formula": "A + B × X + C × X² + D × X³ + E × X⁴",
+    "positive": [],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "quintic": {
+    "group": "Polynomial",
+    "label": "Fifth order",
+    "parameters": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+      "F"
+    ],
+    "formula": "A + B × X + C × X² + D × X³ + E × X⁴ + F × X⁵",
+    "positive": [],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "sextic": {
+    "group": "Polynomial",
+    "label": "Sixth order",
+    "parameters": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+      "F",
+      "G"
+    ],
+    "formula": "A + B × X + C × X² + D × X³ + E × X⁴ + F × X⁵ + G × X⁶",
+    "positive": [],
+    "nonnegative": false,
     "logFormula": null,
     "aliases": []
   },
@@ -165,17 +671,109 @@
     "logFormula": null,
     "aliases": []
   },
-  "quadratic": {
-    "group": "Polynomial",
-    "label": "Quadratic",
+  "logGaussian": {
+    "group": "Peaks",
+    "label": "Log-normal peak",
     "parameters": [
-      "A",
-      "B",
-      "C"
+      "Amplitude",
+      "Center",
+      "Width"
     ],
-    "formula": "A + B × X + C × X²",
-    "positive": [],
+    "formula": "Amplitude × exp(−0.5 × (ln(X/Center)/Width)²)",
+    "positive": [
+      "Center",
+      "Width"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "twoGaussians": {
+    "group": "Peaks",
+    "label": "Sum of two Gaussians",
+    "parameters": [
+      "Amplitude1",
+      "Center1",
+      "Sigma1",
+      "Amplitude2",
+      "Center2",
+      "Sigma2"
+    ],
+    "formula": "Amplitude1 × exp(−0.5 × ((X − Center1)/Sigma1)²) + Amplitude2 × exp(−0.5 × ((X − Center2)/Sigma2)²)",
+    "positive": [
+      "Sigma1",
+      "Sigma2"
+    ],
     "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "cumulativeGaussian": {
+    "group": "Peaks",
+    "label": "Cumulative Gaussian (0–100%)",
+    "parameters": [
+      "Mean",
+      "SD"
+    ],
+    "formula": "100 × Φ((X − Mean)/SD)",
+    "positive": [
+      "SD"
+    ],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "sineWave": {
+    "group": "Waves",
+    "label": "Sine wave",
+    "parameters": [
+      "Amplitude",
+      "Wavelength",
+      "PhaseShift"
+    ],
+    "formula": "Amplitude × sin(2π × X/Wavelength + PhaseShift)",
+    "positive": [
+      "Amplitude",
+      "Wavelength"
+    ],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "sineBaseline": {
+    "group": "Waves",
+    "label": "Sine wave with baseline",
+    "parameters": [
+      "Baseline",
+      "Amplitude",
+      "Wavelength",
+      "PhaseShift"
+    ],
+    "formula": "Baseline + Amplitude × sin(2π × X/Wavelength + PhaseShift)",
+    "positive": [
+      "Amplitude",
+      "Wavelength"
+    ],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "dampedSine": {
+    "group": "Waves",
+    "label": "Damped sine wave",
+    "parameters": [
+      "Amplitude",
+      "Wavelength",
+      "PhaseShift",
+      "K"
+    ],
+    "formula": "Amplitude × exp(−K × X) × sin(2π × X/Wavelength + PhaseShift)",
+    "positive": [
+      "Amplitude",
+      "Wavelength",
+      "K"
+    ],
+    "nonnegative": true,
     "logFormula": null,
     "aliases": []
   }

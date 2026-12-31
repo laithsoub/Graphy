@@ -170,7 +170,7 @@ def main() -> None:
             page.keyboard.type("20", delay=30)
             page.keyboard.press("Enter")
             page.get_by_role("button", name="Descriptive statistics of Response").click()
-            expect(page.get_by_text("Stale preview")).to_be_visible()
+            expect(page.get_by_text("Updating", exact=True)).to_be_visible()
         finally:
             os.unlink(tmp_path)
 

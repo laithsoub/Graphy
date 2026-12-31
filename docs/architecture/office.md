@@ -2,7 +2,14 @@
 
 [Handover](../../HANDOVER.md) · [Acceptance checklist](review.md#phase-5-acceptance--windows-office-and-prism)
 
-**0.5.0 status** — Graphy renders an EMF and supplies it to the Windows clipboard with SVG and PDF alternatives. The PowerPoint action embeds the EMF as a picture on the active slide. Settings includes a local Prism registration diagnostic. The separate PZFX writer exports one source table. Native OLE storage and editable Prism graphs remain open. The following sections describe the target behavior and required tests.
+**0.9.0 status** — A graph or layout goes into PowerPoint and Word as an OLE object (`Graphy.Graph.1`, class `614a0554-f878-4e18-ab53-f3bf1bbd26d1`, never change it). It holds the project behind that graph and an EMF picture.
+
+- **Transfer.** [documents.rs](../../apps/desktop/src-tauri/src/documents.rs) packs the graph with its tables and analyses. [crates/office](../../crates/office) puts it on the clipboard, object before picture, and drives PowerPoint or Word through COM without PowerShell.
+- **Double-click.** Windows starts `graphy.exe -Embedding`. That process edits only this graph, stores every finished change in the document and ends with its window. The document usually hands over the graph before the window has loaded, so the window asks for it at startup.
+- **Registration.** Every normal start registers the class for the current user. No administrator rights are needed.
+- **Test.** [document.rs](../../crates/office/tests/document.rs) plays the Office side: paste, save, reopen, double-click, edit, redraw, save, reopen. Windows CI runs it once against a stand-in and once against the built app, started with `--verify-embed=<log>`.
+- **Prism object.** With Prism installed, **More… → Prism** inserts a `.pzfx` with the source tables. It carries data, not the graph.
+- **Not verified.** Real PowerPoint, Word and Prism. An editable Prism graph remains open. The rest of this page describes that target.
 
 ## Recipient experience
 

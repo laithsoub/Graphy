@@ -31,7 +31,7 @@ export function rpc<T>(input: Record<string, unknown>): Promise<T> {
       artifactName: "Graphy-Windows-x64",
       hasToken: false,
       tokenHint: null,
-      currentVersion: "0.8.2",
+      currentVersion: "0.9.0",
       currentCommit: "web",
       currentShortCommit: "web",
     } as unknown as T);
@@ -114,12 +114,21 @@ export function base64(file: Blob) {
   });
 }
 
+/** Saves text where the person chooses, or to the downloads folder in a browser. */
+export async function saveText(text: string, name: string, format: string) {
+  if (native) return rpc<string | null>({ op: "saveText", text, name, format });
+  download(text, `${name}.${format}`);
+  return `${name}.${format}`;
+}
+
 export function download(text: string, name: string) {
   const mime = name.toLowerCase().endsWith(".svg")
     ? "image/svg+xml;charset=utf-8"
     : /\.(pzfx|xml)$/i.test(name)
       ? "application/xml"
-      : "application/json";
+      : /\.csv$/i.test(name)
+        ? "text/csv;charset=utf-8"
+        : "application/json";
   const url = URL.createObjectURL(new Blob([text], { type: mime }));
   const a = document.createElement("a");
   a.href = url;

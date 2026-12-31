@@ -444,7 +444,7 @@ export function DataToolsModal({
                     checked={tfLive}
                     onChange={(e) => setTfLive(e.target.checked)}
                   />
-                  Keep live (Green-Grid · updates automatically when source changes)
+                  Keep it up to date when the source changes
                 </label>
                 <label>
                   New table name (optional)
@@ -462,7 +462,7 @@ export function DataToolsModal({
         {tab === "process" && source && (
           <>
             <label>
-              Live Green-Grid processing operation
+              What to do
               <select
                 aria-label="Processing operation"
                 value={procOp}
@@ -719,7 +719,7 @@ export function DataToolsModal({
             )}
 
             <label>
-              Derived Green-Grid table name (optional)
+              Name of the new table (optional)
               <input
                 value={procTitle}
                 onChange={(e) => setProcTitle(e.target.value)}
@@ -1089,7 +1089,7 @@ export function DataToolsModal({
             {tab === "transform"
               ? "Apply transform"
               : tab === "process"
-                ? "Create live Green-Grid"
+                ? "Create table"
                 : tab === "filter"
                   ? "Create filtered table"
                   : tab === "reshape"

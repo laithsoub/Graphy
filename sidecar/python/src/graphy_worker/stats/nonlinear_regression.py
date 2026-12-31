@@ -166,7 +166,7 @@ def build_model_definition(options: dict[str, Any]) -> ModelDefinition:
         if model == "michaelisMenten":
             return ModelDefinition("Michaelis–Menten", names, _eval_mm, _guess_mm, bounds)
         return ModelDefinition(spec.label, names, CURVES[model],
-                               lambda x, y: starting_values(model, x, y), bounds)
+                               lambda x, y: starting_values(model, x, y, x_scale), bounds)
 
     if model == "custom":
         equation = options.get("equation")
@@ -367,6 +367,23 @@ def _match_orientation(residuals, theta, start, names, lb, ub, size):
         return theta
     same = np.linalg.norm(residuals(flipped) - residuals(theta)) <= 1e-9 * size
     return flipped if same else theta
+
+
+def curve_bands(model, params, free, cov, x, t_crit, syx=0.0, new=0.0):
+    """Half-width of the band around a curve: t * sqrt(g' C g + new * Sy.x²).
+
+    ``cov`` belongs to the ``free`` parameters. ``new`` is 0 for the curve itself and 1 / m for
+    the mean of m further measurements.
+    """
+    size = np.sqrt(np.clip(np.diag(cov), 0.0, None))
+    grad = np.empty((x.size, len(free)))
+    for i, name in enumerate(free):
+        step = 1e-3 * size[i] or 1e-6 * max(abs(params[name]), 1e-30)
+        up, down = ({**params, name: params[name] + d} for d in (step, -step))
+        high, low = model.evaluate(x, up), model.evaluate(x, down)
+        grad[:, i] = (high - low) / (2.0 * step)
+    variance = np.einsum("ij,jk,ik->i", grad, cov, grad)
+    return t_crit * np.sqrt(np.clip(variance, 0.0, None) + new * syx * syx)
 
 
 def _influence(weighted_residuals: np.ndarray, rsdr: float) -> np.ndarray:
@@ -672,6 +689,9 @@ def fit_single_series(
         "lackOfFitP": lof_p,
         "yPred": y_pred,
         "residuals": raw_resid,
+        "cov": None if robust or ambiguous or at_limit else cov,
+        "tCrit": t_crit,
+        "sigma": None if robust else math.sqrt(s2),
     }
 
 
@@ -895,7 +915,13 @@ def _global_series_fits(
             converged=True, ambiguous=ambiguous,
             # Degrees of freedom and model-selection statistics belong to the joint fit.
             k=None, df=None, syx=None, adjustedRSquared=None, aicc=None, lackOfFitP=None,
+            freeNames=[p for p in model.param_names if p not in fixed], cov=None, tCrit=None, sigma=result["syx"],
         )
+        if not robust and not ambiguous and not boundary:
+            slots = [shared.index(p) if p in shared else len(shared) + i * len(local) + local.index(p)
+                     for p in fits[s.id]["freeNames"]]
+            half = (vt / sv[:, None])[:, slots] * to_units[slots]
+            fits[s.id].update(cov=result["syx"] ** 2 * half.T @ half, tCrit=critical)
     return fits
 
 
@@ -942,6 +968,13 @@ def run_xy_nonlinear_regression(
 
     robust = is_robust(options)
     profiled = wants_profile(options)
+    band = "none" if robust else str(options.get("band", "none"))
+    if band not in ("none", "confidence", "prediction"):
+        raise InvalidInputError("band must be 'none', 'confidence' or 'prediction'.")
+    if band == "prediction" and str(options.get("weighting", "none")) != "none":
+        raise InvalidInputError(
+            "A prediction band needs an unweighted fit, because the scatter changes along a weighted one.", {"field": "band"}
+        )
     shared = options.get("sharedParameters", [])
     if not isinstance(shared, list):
         raise InvalidInputError("sharedParameters must be a list.")
@@ -1019,8 +1052,18 @@ def run_xy_nonlinear_regression(
         else:
             x_grid = np.linspace(x_min, x_max, curve_points)
         y_grid = model.evaluate(x_grid, fit["params"])
-        for xg, yg in zip(x_grid, y_grid):
-            curve_rows.append([s.title, float(xg), sanitize_float(float(yg))])
+        half = None
+        if band != "none":
+            if fit["cov"] is None:
+                ctx.warn("noBand", f"No band can be drawn for {s.title}, because this fit has no standard errors.", column=s.id)
+            else:
+                half = curve_bands(model, fit["params"], fit["freeNames"], fit["cov"], x_grid, fit["tCrit"],
+                                   fit["sigma"], 1.0 if band == "prediction" else 0.0)
+        for i, (xg, yg) in enumerate(zip(x_grid, y_grid)):
+            row = [s.title, float(xg), sanitize_float(float(yg))]
+            if band != "none":
+                row += [None, None] if half is None else [sanitize_float(float(yg - half[i])), sanitize_float(float(yg + half[i]))]
+            curve_rows.append(row)
 
         for i, (rid, xv, yv, yp, rv) in enumerate(zip(s.row_ids, s.x, s.y, fit["yPred"], fit["residuals"])):
             row = [s.title, rid, float(xv), float(yv), float(yp), float(rv)]
@@ -1084,6 +1127,11 @@ def run_xy_nonlinear_regression(
         {"key": "x", "title": "X", "type": "float64"},
         {"key": "yFit", "title": "Fitted Y", "type": "float64"},
     ]
+    if band != "none":
+        curve_cols += [
+            {"key": "bandLower", "title": f"{ci_pct}% {band} band lower", "type": "float64"},
+            {"key": "bandUpper", "title": f"{ci_pct}% {band} band upper", "type": "float64"},
+        ]
     curve_desc, curve_ipc = encode_result_table_arrow(
         "curve_att", "curve", "fitted_curve", "Fitted nonlinear curve", curve_cols, curve_rows
     )

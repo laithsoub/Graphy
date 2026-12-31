@@ -63,7 +63,7 @@ with sync_playwright() as pw:
     expect(page.locator(".breakChip")).to_contain_text("70")
 
     # 5. Stats tab: add a significance bracket and verify it renders in the SVG
-    page.get_by_role("button", name="Stats", exact=True).click()
+    page.locator(".inspTabs").get_by_role("button", name="Results", exact=True).click()
     page.get_by_label("Bracket group A").select_option("0")
     page.get_by_label("Bracket group B").select_option("3")
     page.get_by_label("Bracket label").fill("****")
@@ -108,8 +108,8 @@ with sync_playwright() as pw:
         page.get_by_role("button", name="New graph", exact=True).click()
         expect(page.get_by_role("heading", name="Graph of Response")).to_be_visible()
 
-        page.get_by_role("button", name="Stats", exact=True).click()
-        page.get_by_role("button", name="Add scalar hook").click()
+        page.locator(".inspTabs").get_by_role("button", name="Results", exact=True).click()
+        page.get_by_role("button", name="Add value").click()
         expect(page.locator('svg.graphSvg [data-object-kind="hook"]').first).to_be_visible()
 
         # Edit source table -> graph hook becomes stale visibly!
@@ -117,7 +117,7 @@ with sync_playwright() as pw:
         page.keyboard.type("25", delay=25)
         page.keyboard.press("Enter")
         page.get_by_role("button", name="Graph of Response").click()
-        expect(page.locator("svg.graphSvg")).to_contain_text("stale")
+        expect(page.locator("svg.graphSvg")).to_contain_text("updating")
     finally:
         os.unlink(tmp_path)
 

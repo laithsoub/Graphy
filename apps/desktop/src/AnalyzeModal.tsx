@@ -94,7 +94,8 @@ export function AnalyzeModal({ source, preset, editing, onClose, onSubmit }: Pro
     setOptions((old) => ({ ...old, ...settle(operation, { ...old, ...patch }, schema) }));
 
   // Equations need more than one plain field each, so they are drawn and checked here.
-  const nonlinear = operation === "xy.nonlinear_regression";
+  const reading = operation === "xy.interpolate";
+  const nonlinear = reading || operation === "xy.nonlinear_regression";
   const comparing = operation === "xy.compare_models";
   const model = nonlinear ? String(options.model ?? "") : "";
   const equation = nonlinear && model && model !== "custom" ? equationFor(model, String(options.xScale)) : null;
@@ -273,7 +274,7 @@ export function AnalyzeModal({ source, preset, editing, onClose, onSubmit }: Pro
         delete out.sharedParameters;
       } else {
         out.constraints = fit.constraints;
-        out.sharedParameters = shared;
+        if (!reading) out.sharedParameters = shared;
       }
     }
     return out;
@@ -400,7 +401,7 @@ export function AnalyzeModal({ source, preset, editing, onClose, onSubmit }: Pro
               error={fit.error}
             />
           )}
-          {equation && schema.kind === "xy" && schema.y.length > 1 && (
+          {equation && !reading && schema.kind === "xy" && schema.y.length > 1 && (
             <fieldset className="globalFit">
               <legend>Share between curves</legend>
               <p>Ticked parameters get one value for all curves. Leave blank to fit each curve alone.</p>

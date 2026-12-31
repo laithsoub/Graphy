@@ -8,15 +8,28 @@ import {
   type PointerEvent,
 } from "react";
 import {
-  ArrowDown,
-  ArrowDownToLine,
-  ArrowUp,
+  ArrowDownAZ,
+  ArrowUpAZ,
+  Ban,
+  BetweenHorizontalEnd,
+  BetweenHorizontalStart,
+  BetweenVerticalEnd,
+  BetweenVerticalStart,
+  ChevronDown,
+  ChevronUp,
+  ClipboardPaste,
+  Copy,
+  Eraser,
   Link2,
   Minus,
+  PenLine,
   Plus,
-  Strikethrough,
-  Trash2,
+  Scissors,
+  TableColumnsSplit,
+  TableRowsSplit,
+  X,
 } from "lucide-react";
+import { ContextMenu, tool, type MenuItem } from "./Ribbon";
 import {
   bands,
   letters,
@@ -83,6 +96,7 @@ function bounds(a: Point, b: Point): Rect {
     w: Math.abs(a.c - b.c) + 1,
   };
 }
+const READ_ONLY = "This table is calculated from another one. Change the source table instead.";
 type Props = {
   node: DataNode;
   session: Session;
@@ -490,7 +504,7 @@ export function Grid({
   }
   function edit(value = get(start.r, start.c)[0], point = start) {
     if (isDerived) {
-      notify("Live Green-Grid sheets are read-only and update automatically from their source.");
+      notify(READ_ONLY);
       return;
     }
     if (variables?.[point.c]?.formula) {
@@ -514,7 +528,7 @@ export function Grid({
   }
   function paste(text: string) {
     if (isDerived) {
-      notify("Live Green-Grid sheets are read-only and update automatically from their source.");
+      notify(READ_ONLY);
       focus();
       return;
     }
@@ -541,7 +555,7 @@ export function Grid({
   }
   function action(op: string) {
     if (isDerived) {
-      notify("Live Green-Grid sheets are read-only and update automatically from their source.");
+      notify(READ_ONLY);
       focus();
       return;
     }
@@ -565,6 +579,10 @@ export function Grid({
       if (k === "e") {
         e.preventDefault();
         action("exclude");
+      }
+      if (k === "f") {
+        e.preventDefault();
+        openFind();
       }
       if (k === "end" || k === "home") {
         e.preventDefault();
@@ -671,6 +689,109 @@ export function Grid({
     out: () => setZoom((z) => Math.max(70, z - 10)),
     actual: () => setZoom(100),
   });
+  // Rows, data sets, and find and replace.
+  const [menuAt, showMenu] = useState<{ x: number; y: number }>();
+  const [search, setSearch] = useState<{ text: string; with: string; whole: boolean }>();
+  const [hits, setHits] = useState<[number, number][]>([]);
+  const [hitAt, setHitAt] = useState(0);
+  const findField = useRef<HTMLInputElement>(null);
+  const single = table.schema.kind === "partsOfWhole";
+  const bandAt = (c: number) => groups.find((g) => c >= g.start && c < g.start + g.count)!;
+  /** Data sets touched by the selection, without the X or row title column. */
+  const touched = groups.filter((g) => g.index >= 0 && g.start < rect.c + rect.w && g.start + g.count > rect.c);
+  function alter(input: Record<string, unknown>) {
+    if (isDerived) notify(READ_ONLY);
+    else void change({ id, ...input });
+    focus();
+  }
+  const addSet = (after: number) => {
+    const near = touched.at(after ? -1 : 0);
+    alter({ op: "insertSeries", at: near ? near.index + after : after ? groups.at(-1)!.index + 1 : 0 });
+  };
+  const deleteRows = () => alter({ op: "deleteRows", at: rect.r, count: rect.h });
+  const deleteSets = () =>
+    touched.length
+      ? alter({ op: "deleteSeries", series: touched.map((g) => g.id) })
+      : notify("Select a cell in the data set to delete.");
+  const sort = (descending: boolean) => alter({ op: "sortTable", column: start.c, descending });
+  const renameSet = () => {
+    const band = bandAt(start.c);
+    rename(band.id, band.title);
+  };
+  function openFind() {
+    setSearch((s) => s ?? { text: "", with: "", whole: false });
+    requestAnimationFrame(() => findField.current?.select());
+  }
+  useEffect(() => {
+    if (!search?.text.trim()) {
+      setHits([]);
+      return;
+    }
+    let live = true;
+    rpc<[number, number][]>({ op: "find", id, text: search.text, whole: search.whole })
+      .then((found) => {
+        if (!live) return;
+        setHits(found);
+        setHitAt((i) => Math.min(i, Math.max(0, found.length - 1)));
+      })
+      .catch((e) => live && notify(String(e)));
+    return () => {
+      live = false;
+    };
+  }, [search?.text, search?.whole, id, session.document.revision]);
+  function step(by: number) {
+    if (!hits.length) return;
+    // The first match is not skipped when nothing has been shown yet.
+    const [r, c] = hits[hitAt];
+    const at = start.r === r && start.c === c ? (hitAt + by + hits.length) % hits.length : hitAt;
+    setHitAt(at);
+    move(hits[at][0], hits[at][1]);
+  }
+  useSheetCommands({
+    insertRow: () => alter({ op: "insertRows", at: rect.r, count: rect.h }),
+    insertRowBelow: () => alter({ op: "insertRows", at: rect.r + rect.h, count: rect.h }),
+    addRows: () => alter({ op: "extend", rows: 20 }),
+    deleteRows,
+    insertDataSet: () => addSet(0),
+    insertDataSetRight: () => addSet(1),
+    deleteDataSet: deleteSets,
+    renameDataSet: renameSet,
+    sortUp: () => sort(false),
+    sortDown: () => sort(true),
+    find: openFind,
+    calculate: () =>
+      variables?.some((v) => v.role === "continuous")
+        ? calculate(start.c, start.r, false)
+        : notify("A formula needs at least one numeric variable."),
+  });
+  const cellMenu = (): MenuItem[] => {
+    const free = (run: () => unknown) => (isDerived ? undefined : run);
+    const many = rect.h > 1 ? `${rect.h} rows` : "row";
+    return [
+      tool("Cut", Scissors, free(() => copy(true))),
+      tool("Copy", Copy, () => copy(), { key: "Ctrl+C" }),
+      tool("Paste", ClipboardPaste, free(() => readClipboard("plain")), { key: "Ctrl+V" }),
+      "-",
+      tool(ex ? "Include" : "Exclude", Ban, free(() => action("exclude")), { key: "Ctrl+E" }),
+      tool("Clear", Eraser, free(() => action("clear")), { key: "Delete" }),
+      "-",
+      tool(`Insert ${many} above`, BetweenHorizontalStart, free(() => alter({ op: "insertRows", at: rect.r, count: rect.h }))),
+      tool(`Insert ${many} below`, BetweenHorizontalEnd, free(() => alter({ op: "insertRows", at: rect.r + rect.h, count: rect.h }))),
+      tool(`Delete ${many}`, TableRowsSplit, free(deleteRows)),
+      "-",
+      ...(single
+        ? []
+        : [
+            tool("Insert data set before", BetweenVerticalStart, free(() => addSet(0))),
+            tool("Insert data set after", BetweenVerticalEnd, free(() => addSet(1))),
+            tool(touched.length > 1 ? `Delete ${touched.length} data sets` : "Delete data set", TableColumnsSplit, touched.length ? free(deleteSets) : undefined),
+          ]),
+      tool("Rename column…", PenLine, renameSet),
+      "-",
+      tool("Sort rows, smallest first", ArrowDownAZ, free(() => sort(false))),
+      tool("Sort rows, largest first", ArrowUpAZ, free(() => sort(true))),
+    ];
+  };
   const [value, ex] = get(start.r, start.c);
   const address = letters(start.c) + (start.r + 1);
   return (
@@ -729,92 +850,93 @@ export function Grid({
           </form>
         </div>
       )}
-      <div className={"tools flex items-center" + (isDerived ? " derivedTools" : "")}>
-        <button
-          title="Toggle exclusion · Ctrl+E"
-          disabled={isDerived}
-          onClick={() => action("exclude")}
-        >
-          <Strikethrough />
-          {ex ? "Include" : "Exclude"}
-        </button>
-        <button
-          title="Clear selection · Delete"
-          disabled={isDerived}
-          onClick={() => action("clear")}
-        >
-          <Trash2 />
-          Clear
-        </button>
-        <button
-          title="Sort ascending by active column"
-          disabled={isDerived}
-          onClick={() => {
-            void change({
-              op: "sortTable",
-              id,
-              column: start.c,
-              descending: false,
-            });
-            focus();
-          }}
-        >
-          <ArrowUp />
-          Sort ↑
-        </button>
-        <button
-          title="Sort descending by active column"
-          disabled={isDerived}
-          onClick={() => {
-            void change({
-              op: "sortTable",
-              id,
-              column: start.c,
-              descending: true,
-            });
-            focus();
-          }}
-        >
-          <ArrowDown />
-          Sort ↓
-        </button>
-        {variables && !isDerived && (
-          <button
-            className="calculateBtn"
-            aria-label="Calculate"
-            disabled={!variables.some((v) => v.role === "continuous")}
-            onClick={() => calculate(start.c, start.r, false)}
-          >
-            <b>ƒx</b> Calculate
-          </button>
-        )}
-        {isDerived && derivation && (
+      {isDerived && derivation && (
+        <div className="tools derivedTools flex items-center">
           <div className="derivedBanner flex items-center" data-testid="green-grid-banner">
-            <span className="derivedPill">Live Green-Grid · {derivationLabel(derivation)}</span>
+            <span className="derivedPill">Calculated · {derivationLabel(derivation)}</span>
             {sourceNode && onSelectNode && (
-              <button
-                type="button"
-                className="sourceJumpBtn"
-                onClick={() => onSelectNode(sourceNode.id)}
-              >
+              <button type="button" className="sourceJumpBtn" onClick={() => onSelectNode(sourceNode.id)}>
                 <Link2 />
                 Source: {sourceNode.title}
               </button>
             )}
+            <span>Updates by itself when the source changes.</span>
           </div>
-        )}
-        <button
-          className="ml-auto"
-          disabled={isDerived}
-          onClick={() => {
-            void change({ op: "extend", id, rows: 20 });
+        </div>
+      )}
+      {search && (
+        <form
+          className="findBar"
+          role="search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            step(1);
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            e.stopPropagation();
+            setSearch(undefined);
             focus();
           }}
         >
-          <ArrowDownToLine />
-          Add 20 rows
-        </button>
-      </div>
+          <input
+            ref={findField}
+            autoFocus
+            aria-label="Find in table"
+            placeholder="Find"
+            value={search.text}
+            onChange={(e) => {
+              setSearch({ ...search, text: e.target.value });
+              setHitAt(0);
+            }}
+          />
+          <output>{search.text.trim() ? (hits.length ? `${hitAt + 1} of ${hits.length}` : "No match") : ""}</output>
+          <button type="button" aria-label="Previous match" disabled={!hits.length} onClick={() => step(-1)}>
+            <ChevronUp />
+          </button>
+          <button aria-label="Next match" disabled={!hits.length}>
+            <ChevronDown />
+          </button>
+          <label>
+            <input type="checkbox" checked={search.whole} onChange={(e) => setSearch({ ...search, whole: e.target.checked })} />
+            Whole cell
+          </label>
+          {!isDerived && (
+            <>
+              <input
+                aria-label="Replace with"
+                placeholder="Replace with"
+                value={search.with}
+                onChange={(e) => setSearch({ ...search, with: e.target.value })}
+              />
+              <button
+                type="button"
+                disabled={!hits.length}
+                onClick={() => {
+                  const n = hits.length;
+                  void change({ op: "replace", id, text: search.text, with: search.with, whole: search.whole }).then(
+                    (ok) => ok && notify(`Replaced ${n} value${n > 1 ? "s" : ""}.`),
+                  );
+                }}
+              >
+                Replace all
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="ml-auto"
+            aria-label="Close find"
+            onClick={() => {
+              setSearch(undefined);
+              focus();
+            }}
+          >
+            <X />
+          </button>
+        </form>
+      )}
+      {menuAt && <ContextMenu at={menuAt} items={cellMenu()} close={() => showMenu(undefined)} />}
       <div className="entry flex items-center">
         <span>{address}</span>
         {(() => {
@@ -840,7 +962,7 @@ export function Grid({
           readOnly={!!formula || isDerived}
           placeholder={
             isDerived
-              ? "Live derived cell (read-only)"
+              ? "Calculated cell"
               : formula
                 ? "Missing input"
                 : "Enter a value"
@@ -913,6 +1035,17 @@ export function Grid({
           }}
           onPointerUp={() => (dragging.current = false)}
           onLostPointerCapture={() => (dragging.current = false)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            const { r, c } = hit(e);
+            if (r >= rows || c >= cols) return;
+            const inside = (r < 0 || (r >= rect.r && r < rect.r + rect.h)) && (c < 0 || (c >= rect.c && c < rect.c + rect.w));
+            if (!inside) {
+              setStart({ r: Math.max(0, r), c: Math.max(0, c) });
+              setEnd({ r: r < 0 ? rows - 1 : r, c: c < 0 ? cols - 1 : c });
+            }
+            showMenu({ x: e.clientX, y: e.clientY });
+          }}
           onDoubleClick={(e) => {
             const { r, c } = hit(e);
             if (c < 0 || c >= cols || r >= rows) return;

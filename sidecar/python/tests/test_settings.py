@@ -77,8 +77,14 @@ def good(operation):
     if kind == "xy":
         y = 100 * x / (4 + x)
         grid = np.column_stack([x, y + rng.normal(0, 1, 12), 1.1 * y + rng.normal(0, 1, 12)])
-        if operation == "xy.nonlinear_regression":
+        if operation in ("xy.nonlinear_regression", "xy.interpolate"):
             options["model"] = "michaelisMenten"
+        if operation == "xy.interpolate":
+            grid = np.vstack([grid, [np.nan, 50, 60], [np.nan, 40, 30]])
+        if operation == "xy.logistic":
+            chance = 1 / (1 + np.exp(6 - x))
+            grid = np.column_stack([x, chance > 0.4, np.where(x == 9, 0, chance > 0.6)]).astype(float)
+            grid[2, 1:], grid[8, 1] = 1, 0
         if operation == "xy.compare_models":
             options |= {"modelA": {"model": "michaelisMenten"}, "modelB": {"model": "fourPL", "xScale": "linear"}}
         return sample("xy", grid), options

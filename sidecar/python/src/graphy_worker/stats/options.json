@@ -207,8 +207,9 @@
     {"key": "series", "type": "list", "label": "Series", "optional": true, "hidden": true},
     {"key": "xScale", "type": "choice", "label": "X values are", "default": "linear", "choices": [{"value": "linear", "label": "Concentrations or plain numbers"}, {"value": "log", "label": "Already log10"}]},
     {"key": "objective", "type": "choice", "label": "Fitting method", "default": "leastSquares", "advanced": true, "choices": [{"value": "leastSquares", "label": "Least squares"}, {"value": "robust", "label": "Robust (Lorentzian)", "hint": "Outliers have little influence"}]},
-    {"key": "weighting", "type": "choice", "label": "Weighting", "default": "none", "advanced": true, "choices": [{"value": "none", "label": "None"}, {"value": "1/Y", "label": "1 / Y"}, {"value": "1/Y^2", "label": "1 / Y²"}]},
     {"key": "replicatesMode", "type": "choice", "label": "Replicates", "default": "individual", "choices": [{"value": "individual", "label": "Fit each replicate point"}, {"value": "means", "label": "Fit replicate means"}], "advanced": true},
+    {"key": "weighting", "type": "choice", "label": "Weighting", "default": "none", "advanced": true, "choices": [{"value": "none", "label": "None"}, {"value": "1/Y", "label": "1 / Y"}, {"value": "1/Y^2", "label": "1 / Y²"}]},
+    {"key": "band", "type": "choice", "label": "Show around the curve", "default": "none", "legacy": "none", "when": {"objective": ["leastSquares"]}, "choices": [{"value": "none", "label": "Nothing"}, {"value": "confidence", "label": "Confidence band", "hint": "Where the true curve lies"}, {"value": "prediction", "label": "Prediction band", "hint": "Where new measurements will fall", "when": {"weighting": ["none"]}}]},
     {"key": "intervals", "type": "choice", "label": "Confidence intervals", "default": "profile", "legacy": "symmetric", "advanced": true, "when": {"objective": ["leastSquares"]}, "choices": [{"value": "profile", "label": "Profile likelihood", "hint": "Follows the real shape of the uncertainty, and shows when a limit cannot be found"}, {"value": "symmetric", "label": "Symmetric", "hint": "Best-fit value ± t × standard error. Quicker, less accurate"}]},
     {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
     {"key": "maxIterations", "type": "integer", "label": "Iteration limit", "min": 100, "max": 50000, "default": 6000, "optional": true, "hidden": true},
@@ -234,5 +235,45 @@
   "xy.calculus": [
     {"key": "window", "type": "integer", "label": "Points to average when smoothing (odd)", "default": 3, "min": 1, "max": 101, "step": 2},
     {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "xy.interpolate": [
+    {"key": "model", "type": "equation", "label": "Equation"},
+    {"key": "equation", "type": "text", "label": "Formula Y(X)", "when": {"model": ["custom"]}},
+    {"key": "parameters", "type": "list", "label": "Parameters", "when": {"model": ["custom"]}},
+    {"key": "constants", "type": "object", "label": "Constants", "optional": true, "hidden": true},
+    {"key": "constraints", "type": "object", "label": "Starting values and constraints", "optional": true, "hidden": true},
+    {"key": "series", "type": "list", "label": "Series", "optional": true, "hidden": true},
+    {"key": "xScale", "type": "choice", "label": "X values are", "default": "linear", "choices": [{"value": "linear", "label": "Concentrations or plain numbers"}, {"value": "log", "label": "Already log10"}]},
+    {"key": "weighting", "type": "choice", "label": "Weighting", "default": "none", "advanced": true, "choices": [{"value": "none", "label": "None"}, {"value": "1/Y", "label": "1 / Y"}, {"value": "1/Y^2", "label": "1 / Y²"}]},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "maxIterations", "type": "integer", "label": "Iteration limit", "min": 100, "max": 50000, "default": 6000, "optional": true, "hidden": true},
+    {"key": "curvePoints", "type": "integer", "label": "Curve points", "min": 20, "max": 500, "default": 150, "optional": true, "hidden": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "xy.deming": [
+    {"key": "errorModel", "type": "choice", "label": "Measurement error", "default": "equal", "choices": [{"value": "equal", "label": "X and Y are equally precise", "hint": "Orthogonal regression"}, {"value": "known", "label": "I know the SD of each"}]},
+    {"key": "sdX", "type": "number", "label": "SD of X measurements", "min": 1e-300, "when": {"errorModel": ["known"]}},
+    {"key": "sdY", "type": "number", "label": "SD of Y measurements", "min": 1e-300, "when": {"errorModel": ["known"]}},
+    {"key": "replicatesMode", "type": "choice", "label": "Replicates", "default": "individual", "choices": [{"value": "individual", "label": "Fit each replicate point"}, {"value": "means", "label": "Fit replicate means"}], "advanced": true},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "xy.correlation": [
+    {"key": "method", "type": "choice", "label": "Method", "default": "pearson", "choices": [{"value": "pearson", "label": "Pearson", "hint": "Straight-line relation"}, {"value": "spearman", "label": "Spearman", "hint": "Any steady rise or fall, resists outliers"}]},
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "xy.smoother": [
+    {"key": "method", "type": "choice", "label": "Curve", "default": "lowess", "choices": [{"value": "lowess", "label": "LOWESS", "hint": "Follows the trend, ignores outliers"}, {"value": "smoothing", "label": "Smoothing spline", "hint": "Chooses its own smoothness"}, {"value": "spline", "label": "Cubic spline", "hint": "Passes through every mean"}]},
+    {"key": "span", "type": "number", "label": "Share of points used at each X", "default": 0.5, "min": 0.05, "max": 1, "percent": true, "when": {"method": ["lowess"]}},
+    {"key": "curvePoints", "type": "integer", "label": "Curve points", "min": 20, "max": 500, "default": 150, "optional": true, "hidden": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "xy.logistic": [
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true},
+    {"key": "dataSets", "type": "dataSets", "label": "Data sets to include", "optional": true, "advanced": true, "minCount": 1, "maxCount": 2048, "help": "Leave all ticked to use every one."}
+  ],
+  "contingency.mcnemar": [
+    {"key": "confidenceLevel", "type": "number", "label": "Confidence level", "default": 0.95, "min": 0.5, "max": 0.9999, "percent": true, "advanced": true}
   ]
 }

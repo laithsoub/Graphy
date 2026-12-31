@@ -1336,3 +1336,99 @@ fn phase6_duplicate_family_and_open_as_template() {
     assert_eq!(tmpl_der["values"][0][0], json!(null));
 }
 
+
+#[test]
+fn rows_and_data_sets_can_be_added_and_removed() {
+    let mut s = setup(json!({"kind":"grouped","rowFactor":{"id":"r","title":"Row"},"groups":[
+        {"id":"a","title":"A","values":{"mode":"replicates","count":2}},
+        {"id":"b","title":"B","values":{"mode":"replicates","count":2}}]}));
+    paste(&mut s, "x\t1\t2\t3\t4\ny\t5\t6\t7\t8").unwrap();
+    s.dispatch(json!({"op":"exclude","id":"t1","rect":{"r":1,"c":3,"w":1,"h":1}})).unwrap();
+    let all = |s: &mut Session, h: usize, w: usize| {
+        s.dispatch(json!({"op":"copy","id":"t1","rect":{"r":0,"c":0,"h":h,"w":w}})).unwrap()
+    };
+    s.dispatch(json!({"op":"insertRows","id":"t1","at":1,"count":1})).unwrap();
+    assert_eq!(all(&mut s, 3, 5), "x\t1\t2\t3\t4\r\n\t\t\t\t\r\ny\t5\t6\t7\t8");
+    s.dispatch(json!({"op":"insertSeries","id":"t1","at":1})).unwrap();
+    assert_eq!(all(&mut s, 1, 7), "x\t1\t2\t\t\t3\t4");
+    let tile = s.dispatch(json!({"op":"tile","id":"t1","rect":{"r":2,"c":5,"h":1,"w":1}})).unwrap();
+    assert_eq!(tile, json!([[["7", true]]]), "exclusions move with their values");
+    s.dispatch(json!({"op":"deleteSeries","id":"t1","series":["a"]})).unwrap();
+    assert_eq!(all(&mut s, 1, 5), "x\t\t\t3\t4");
+    s.dispatch(json!({"op":"deleteRows","id":"t1","at":0,"count":2})).unwrap();
+    assert_eq!(all(&mut s, 1, 5), "y\t\t\t7\t8");
+    for bad in [
+        json!({"op":"deleteRows","id":"t1","at":0,"count":9}),
+        json!({"op":"deleteSeries","id":"t1","series":["b","c2"]}),
+        json!({"op":"deleteSeries","id":"t1","series":["nope"]}),
+        json!({"op":"insertRows","id":"t1","at":99,"count":1}),
+    ] {
+        assert!(s.dispatch(bad).is_err());
+    }
+    for _ in 0..4 {
+        s.dispatch(json!({"op":"undo"})).unwrap();
+    }
+    assert_eq!(all(&mut s, 2, 5), "x\t1\t2\t3\t4\r\ny\t5\t6\t7\t8");
+    let saved = s.dispatch(json!({"op":"save"})).unwrap();
+    assert!(s.dispatch(json!({"op":"open","text":saved})).is_ok());
+}
+
+#[test]
+fn find_and_replace_checks_every_new_value_first() {
+    let mut s = setup(columns());
+    paste(&mut s, "10\t2\n3\t100").unwrap();
+    let find = |s: &mut Session, whole: bool| {
+        s.dispatch(json!({"op":"find","id":"t1","text":"10","whole":whole})).unwrap()
+    };
+    assert_eq!(find(&mut s, false), json!([[0, 0], [1, 1]]));
+    assert_eq!(find(&mut s, true), json!([[0, 0]]));
+    let before = s.state();
+    assert!(s.dispatch(json!({"op":"replace","id":"t1","text":"10","with":"x"})).is_err());
+    assert!(s.dispatch(json!({"op":"replace","id":"t1","text":"77","with":"1"})).is_err());
+    assert_eq!(s.state(), before);
+    s.dispatch(json!({"op":"replace","id":"t1","text":"10","with":"20"})).unwrap();
+    assert_eq!(s.dispatch(rect("copy")).unwrap(), "20\t2\r\n3\t200");
+}
+
+#[test]
+fn drawings_are_kept_and_checked() {
+    let mut s = setup(columns());
+    let state = s.dispatch(json!({"op":"createGraph","source":"t1"})).unwrap();
+    let id = state["document"]["nodes"][1]["id"].clone();
+    let mut def = s.dispatch(json!({"op":"getGraphData","id":id})).unwrap()["definition"].clone();
+    let arrow = json!({"id":"d1","kind":"arrow","x1":0.1,"y1":0.2,"x2":0.5,"y2":0.6,"color":"#ff0000"});
+    def["drawings"] = json!([arrow]);
+    def["plotType"] = json!("heatMap");
+    s.dispatch(json!({"op":"updateGraph","id":id,"definition":def})).unwrap();
+    let saved = s.dispatch(json!({"op":"save"})).unwrap();
+    s.dispatch(json!({"op":"open","text":saved})).unwrap();
+    let back = s.dispatch(json!({"op":"getGraphData","id":id})).unwrap();
+    assert_eq!(back["definition"]["drawings"][0]["kind"], "arrow");
+    for (key, value) in [("x1", json!(3)), ("color", json!("red\"/>")), ("sizePt", json!(500))] {
+        let mut bad = def.clone();
+        bad["drawings"][0][key] = value;
+        assert!(s.dispatch(json!({"op":"updateGraph","id":id,"definition":bad})).is_err());
+    }
+}
+
+#[test]
+fn functions_are_plotted_only_where_they_exist() {
+    let mut s = Session::default();
+    s.dispatch(json!({"op":"new","title":"P"})).unwrap();
+    let state = s.dispatch(json!({"op":"plotFunction","formula":"ln(x)","xMin":-1,"xMax":2})).unwrap();
+    let nodes = state["document"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    let data = s.dispatch(json!({"op":"getGraphData","id":nodes[1]["id"]})).unwrap();
+    let points = data["series"][0]["points"].as_array().unwrap();
+    assert!(points.iter().all(|p| (p["y"].as_f64().unwrap() - p["x"].as_f64().unwrap().ln()).abs() < 1e-12));
+    assert_eq!(points.len(), 200, "x = 0 and below have no logarithm");
+    for bad in [
+        json!({"op":"plotFunction","formula":"a*x","xMin":0,"xMax":2}),
+        json!({"op":"plotFunction","formula":"x +","xMin":0,"xMax":2}),
+        json!({"op":"plotFunction","formula":"x","xMin":2,"xMax":2}),
+    ] {
+        assert!(s.dispatch(bad).is_err());
+    }
+    s.dispatch(json!({"op":"undo"})).unwrap();
+    assert!(s.state()["document"]["nodes"].as_array().unwrap().is_empty());
+}

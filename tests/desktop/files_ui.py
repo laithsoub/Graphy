@@ -63,7 +63,7 @@ with sync_playwright() as pw:
         expect(page.get_by_text(reason)).to_be_visible()
         expect(nav.get_by_text("Weights", exact=True)).to_be_visible()
 
-    page.locator('.ribbon button[aria-label="Export…"]').click()
+    page.locator('.ribbon button[aria-label="Export to a file…"]').click()
     dialog = page.get_by_role("dialog", name="Export data")
     dialog.get_by_label("What to export").select_option("all")
     with page.expect_download() as saved:
