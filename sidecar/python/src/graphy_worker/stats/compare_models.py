@@ -17,6 +17,7 @@ from .nonlinear_regression import (
     compute_aicc,
     fit_global_shared,
     fit_single_series,
+    is_robust,
 )
 
 
@@ -112,6 +113,10 @@ def run_xy_compare_models(
     alpha = float(options.get("alpha", 0.05))
     if not (0.0001 <= alpha <= 0.5):
         raise InvalidInputError("alpha must be between 0.0001 and 0.5.")
+
+    for opts in (options, *(options.get(key) for key in ("modelOptions", "modelA", "modelB"))):
+        if isinstance(opts, dict) and is_robust(opts):
+            raise InvalidInputError("The F test and AICc need least-squares fits. Robust fits cannot be compared.")
 
     mode = str(options.get("mode", "twoModels"))
     series_list = extract_xy_table(descriptor, table, replicates_mode=replicates_mode)

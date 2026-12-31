@@ -44,13 +44,14 @@ def test_global_fit_in_molar(unit):
     assert actual["se"] / unit == pytest.approx(expected["se"], rel=1e-5)
 
 
+@pytest.mark.parametrize("objective", ["leastSquares", "robust"])
 @pytest.mark.parametrize("hill", [1, -1])
-def test_dose_response_keeps_bottom_below_top(hill):
+def test_dose_response_keeps_bottom_below_top(hill, objective):
     x = np.repeat(np.arange(-9, -3.5, 0.5), 3)
     for seed in range(40):
         noise = np.random.default_rng(seed).normal(0, 4, x.size)
         y = 5 + 95 / (1 + 10 ** ((-6.5 - x) * hill)) + noise
-        best = fit(x, [y], model="fourPL", xScale="log")[0]["s0"]["bestFit"]
+        best = fit(x, [y], model="fourPL", xScale="log", objective=objective)[0]["s0"]["bestFit"]
         assert best["Bottom"] < best["Top"], seed
         assert best["HillSlope"] * hill > 0, seed
 
@@ -77,3 +78,13 @@ def test_individual_fit_at_a_limit_omits_intervals():
     assert "activeBound" in warnings
     assert result["s0"]["bestFit"]["Top"] == pytest.approx(80, abs=1e-4)
     assert all(p["se"] is None and p["ciLower"] is None for p in result["s0"]["parameters"].values())
+
+
+@pytest.mark.parametrize("unit", [1e-9, 1e-6, 1e6])
+def test_same_fit_in_any_response_unit(unit):
+    y = 5 + 95 * DOSE / (12 + DOSE) + np.random.default_rng(5).normal(0, 3, DOSE.size)
+    expected = fit(DOSE, [y], model="fourPL")[0]["s0"]["parameters"]
+    actual = fit(DOSE, [y * unit], model="fourPL")[0]["s0"]["parameters"]
+    for name, factor in [("EC50", 1), ("HillSlope", 1), ("Top", unit), ("Bottom", unit)]:
+        assert actual[name]["value"] / factor == pytest.approx(expected[name]["value"], rel=1e-5)
+        assert actual[name]["se"] / factor == pytest.approx(expected[name]["se"], rel=1e-5)

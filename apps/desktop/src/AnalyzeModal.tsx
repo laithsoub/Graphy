@@ -292,6 +292,9 @@ export function AnalyzeModal({
   const [weighting, setWeighting] = useState(
     String(initOpts.weighting ?? "none"),
   );
+  const [objective, setObjective] = useState(
+    initOpts.objective === "robust" ? "robust" : "leastSquares",
+  );
   const [customEq, setCustomEq] = useState(
     String(initOpts.equation ?? "b1 * (1 - exp(-b2 * X))"),
   );
@@ -470,6 +473,7 @@ export function AnalyzeModal({
             parameters: params,
             replicatesMode,
             weighting,
+            objective,
             confidenceLevel: conf,
           };
         }
@@ -481,6 +485,7 @@ export function AnalyzeModal({
           xScale: equation?.logFormula ? xScale : "linear",
           replicatesMode,
           weighting,
+          objective,
           confidenceLevel: conf,
         };
       case "xy.compare_models": {
@@ -1339,7 +1344,23 @@ export function AnalyzeModal({
                   <option value="1/Y^2">1 / Y²</option>
                 </select>
               </label>
+              <label>
+                Fitting method
+                <select
+                  value={objective}
+                  onChange={(e) => setObjective(e.target.value)}
+                >
+                  <option value="leastSquares">Least squares</option>
+                  <option value="robust">Robust (Lorentzian)</option>
+                </select>
+              </label>
             </div>
+            {objective === "robust" && (
+              <p className="fitNote">
+                Outliers have little influence on a robust fit. It reports no
+                standard errors, confidence intervals, R² or AICc.
+              </p>
+            )}
             {nlModel === "custom" && (
               <>
                 <label>

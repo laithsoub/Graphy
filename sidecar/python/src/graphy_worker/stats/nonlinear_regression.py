@@ -230,6 +230,7 @@ def compute_aicc(n: int, sse: float, k_free: int) -> float | None:
 
 # Relative finite-difference step used by least_squares (2-point rule).
 _FD_STEP = float(np.finfo(np.float64).eps ** 0.5)
+_P6827 = 100.0 * math.erf(1.0 / math.sqrt(2.0))
 
 
 def _parameter_scales(residuals, x0: np.ndarray, size: float) -> np.ndarray:
@@ -250,24 +251,29 @@ def _parameter_scales(residuals, x0: np.ndarray, size: float) -> np.ndarray:
     return scale
 
 
-def _solve(residuals, x0, lb, ub, max_nfev, size):
+def _solve(residuals, x0, lb, ub, max_nfev, size, loss_scale=None):
     """Bounded least squares that gives the same answer whatever units X and Y use.
 
     SciPy's finite-difference step has an absolute floor near 1.5e-8, which is larger
     than a nanomolar EC50 expressed in molar. Solving for theta / scale keeps every
-    parameter near 1. ``x`` comes back in original units, ``jac`` in scaled units,
-    with ``scale`` and ``at_limit`` attached. ``size`` is the norm of the weighted Y.
+    parameter near 1. Residuals are divided by ``size``, the norm of the weighted Y,
+    because the gradient tolerance is absolute too. ``x`` comes back in original units, ``jac`` in scaled units,
+    with ``scale`` and ``at_limit`` attached.
+    ``loss_scale`` switches from squares to the Lorentzian sum of ln(1 + (r / loss_scale)^2).
     """
     bounded = bool(np.any(np.isfinite(lb)) or np.any(np.isfinite(ub)))
     start = np.asarray(x0, dtype=np.float64)
+    size = size or 1.0
     best = None
     for _ in range(3):
         scale = _parameter_scales(residuals, start, size)
         res = optimize.least_squares(
-            lambda u: residuals(u * scale),
+            lambda u: residuals(u * scale) / size,
             start / scale,
             bounds=(lb / scale, ub / scale) if bounded else (-np.inf, np.inf),
-            method="trf" if bounded else "lm",
+            method="trf" if bounded or loss_scale else "lm",
+            loss="cauchy" if loss_scale else "linear",
+            f_scale=loss_scale / size if loss_scale else 1.0,
             x_scale="jac",
             max_nfev=max_nfev,
             ftol=1e-12,
@@ -276,6 +282,7 @@ def _solve(residuals, x0, lb, ub, max_nfev, size):
         )
         res.x = np.clip(res.x * scale, lb, ub)
         res.scale = scale
+        res.fun, res.jac, res.cost = res.fun * size, res.jac * size, res.cost * size**2
         if best is None or res.cost <= best.cost:
             best = res
         # A start far larger than the solution leaves the steps too coarse. Go again from there.
@@ -285,6 +292,92 @@ def _solve(residuals, x0, lb, ub, max_nfev, size):
     margin = 1e-7 * np.maximum(np.abs(best.x), best.scale)
     best.at_limit = bool(np.any((best.x - lb <= margin) | (ub - best.x <= margin)))
     return best
+
+
+def robust_sd(residuals: np.ndarray, k_free: int) -> float:
+    """RSDR of Motulsky & Brown (2006): 68.27th percentile of |r| with the N / (N - K) correction."""
+    n = residuals.size
+    return float(np.percentile(np.abs(residuals), _P6827)) * n / (n - k_free)
+
+
+def _solve_robust(residuals, starts, lb, ub, max_nfev, size, ctx):
+    """Minimize the Lorentzian objective with an adaptive scale (Motulsky & Brown 2006).
+
+    The scale is the RSDR of the current residuals, so it starts wide and tightens as the
+    curve settles on the bulk of the data. Each start is tried directly and through its
+    least-squares solution. The Lorentzian likelihood picks between the end points.
+    """
+    k = len(starts[0])
+    n = residuals(starts[0]).size
+    # With fewer points the curve can pass through 68% of them exactly and ignore the rest.
+    if math.ceil(_P6827 / 100.0 * (n - 1)) + 1 <= k:
+        raise InvalidInputError(
+            f"Robust fitting needs more observations: {n} points cannot determine {k} parameters and a robust scale.",
+            {"reason": "insufficientN"},
+        )
+    floor = 1e-10 * size / math.sqrt(n)
+    seeds = [np.asarray(x, dtype=np.float64) for x in starts]
+    for x in list(seeds):
+        try:
+            seeds.append(_solve(residuals, x, lb, ub, max_nfev, size).x)
+        except (ValueError, np.linalg.LinAlgError):
+            continue
+    best = None
+    for theta in seeds:
+        rsdr = robust_sd(residuals(theta), k)
+        res, settled = None, False
+        for step in range(100):
+            ctx.check_cancelled()
+            try:
+                res = _solve(residuals, theta, lb, ub, max_nfev, size, max(rsdr, floor))
+            except (ValueError, np.linalg.LinAlgError):
+                res = None
+                break
+            theta = res.x
+            new = robust_sd(residuals(theta), k)
+            settled = new <= floor or abs(new - rsdr) <= 1e-8 * rsdr
+            # The percentile is not smooth, so damp late steps that could cycle.
+            rsdr = new if settled or step < 20 else math.sqrt(new * rsdr)
+            if settled:
+                break
+        if res is None or not np.all(np.isfinite(theta)):
+            continue
+        scale = max(rsdr, floor)
+        merit = n * math.log(scale) + float(np.sum(np.log1p((residuals(theta) / scale) ** 2)))
+        # Mirrored curves tie, so keep the earlier start unless the gain is real.
+        if best is None or (settled, -merit) > (best.success, -best.merit + 1e-6):
+            res.success, res.merit, res.rsdr = settled, merit, scale
+            res.message = "the robust scale did not settle" if not settled else res.message
+            best = res
+    return best
+
+
+def _match_orientation(residuals, theta, start, names, lb, ub, size):
+    """Report a 4PL with the slope direction of its start: swapping Bottom and Top gives the same curve."""
+    if not {"Bottom", "Top", "HillSlope"} <= set(names):
+        return theta
+    bottom, top, hill = (names.index(p) for p in ("Bottom", "Top", "HillSlope"))
+    if theta[hill] * start[hill] >= 0.0:
+        return theta
+    flipped = theta.copy()
+    flipped[[bottom, top]] = theta[[top, bottom]]
+    flipped[hill] = -theta[hill]
+    if np.any(flipped < lb) or np.any(flipped > ub):
+        return theta
+    same = np.linalg.norm(residuals(flipped) - residuals(theta)) <= 1e-9 * size
+    return flipped if same else theta
+
+
+def _influence(weighted_residuals: np.ndarray, rsdr: float) -> np.ndarray:
+    """Weight of each observation relative to least squares: 1 on the curve, near 0 far away."""
+    return 1.0 / (1.0 + (weighted_residuals / rsdr) ** 2)
+
+
+def is_robust(options: dict[str, Any]) -> bool:
+    objective = options.get("objective", "leastSquares")
+    if objective not in ("leastSquares", "robust"):
+        raise InvalidInputError("objective must be 'leastSquares' or 'robust'.")
+    return objective == "robust"
 
 
 def _scaled_svd(res):
@@ -390,10 +483,15 @@ def fit_single_series(
         if lb[hi_idx] < alt[hi_idx] < ub[hi_idx]:
             starts.append(alt)
 
-    best_res = None
+    robust = is_robust(options)
     size = float(np.linalg.norm(w_sqrt * y))
     tie = 1e-10 * size * size
-    for st in starts:
+    best_res = None
+    if robust:
+        best_res = _solve_robust(_residuals, starts, lb, ub, max_nfev, size, ctx)
+        if best_res is not None:
+            best_res.x = _match_orientation(_residuals, best_res.x, x0, free_names, lb, ub, size)
+    for st in [] if robust else starts:
         ctx.check_cancelled()
         try:
             res = _solve(_residuals, st, lb, ub, max_nfev, size)
@@ -445,7 +543,8 @@ def fit_single_series(
     if at_limit and not ambiguous:
         ctx.warn(
             "activeBound",
-            f"Fit for {series.title} reached a parameter limit. Standard errors and intervals are omitted.",
+            f"Fit for {series.title} reached a parameter limit."
+            + ("" if robust else " Standard errors and intervals are omitted."),
             column=series.id,
         )
     if not best_res.success:
@@ -482,7 +581,7 @@ def fit_single_series(
         else:
             idx = free_idx_map[pname]
             var_i = float(cov[idx, idx]) if np.isfinite(cov[idx, idx]) and cov[idx, idx] >= 0 else None
-            se_i = math.sqrt(var_i) if (var_i is not None and not ambiguous and not at_limit) else None
+            se_i = math.sqrt(var_i) if (var_i is not None and not ambiguous and not at_limit and not robust) else None
             ci_lo = val - t_crit * se_i if se_i is not None else None
             ci_hi = val + t_crit * se_i if se_i is not None else None
             param_results[pname] = {
@@ -495,8 +594,13 @@ def fit_single_series(
 
     runs_n, runs_p = runs_test_residuals(x, raw_resid)
     lof_f, lof_p = replicates_lack_of_fit(x, y, y_pred, k_free)
+    if robust:
+        # These all assume the curve minimizes the sum of squares.
+        sse_weighted = sse_raw = syx = r2 = adj_r2 = aicc = lof_f = lof_p = None
 
     return {
+        "rsdr": best_res.rsdr if robust else None,
+        "influence": _influence(weighted_resid, best_res.rsdr) if robust else None,
         "series": series,
         "params": best_params,
         "paramResults": param_results,
@@ -636,13 +740,18 @@ def fit_global_shared(
         return np.concatenate(chunks)
 
     size = float(np.linalg.norm(np.concatenate([w * s.y for s, w in zip(series_list, w_list)])))
-    res = _solve(_residuals, np.asarray(x0, dtype=np.float64), np.asarray(lb), np.asarray(ub), max_nfev, size)
-    if not res.success or not np.all(np.isfinite(res.x)):
+    start, lower, upper = (np.asarray(v, dtype=np.float64) for v in (x0, lb, ub))
+    robust = is_robust(options)
+    if robust:
+        res = _solve_robust(_residuals, [start], lower, upper, max_nfev, size, ctx)
+    else:
+        res = _solve(_residuals, start, lower, upper, max_nfev, size)
+    if res is None or not res.success or not np.all(np.isfinite(res.x)):
         raise NumericalFailureError("Global shared-parameter fit failed to converge.")
 
-    sse = float(np.sum(res.fun ** 2))
+    sse = None if robust else float(np.sum(res.fun ** 2))
     df = total_n - k_free
-    aicc = compute_aicc(total_n, sse, k_free)
+    aicc = None if robust else compute_aicc(total_n, sse, k_free)
     param_maps = _unpack_all(res.x)
     if any(not np.all(np.isfinite(model.evaluate(s.x, pm))) for s, pm in zip(series_list, param_maps)):
         raise NumericalFailureError("Non-finite predictions in the global fit.")
@@ -651,11 +760,12 @@ def fit_global_shared(
         "k": k_free,
         "df": df,
         "sse": sse,
-        "syx": math.sqrt(sse / df) if df > 0 else None,
+        "syx": math.sqrt(sse / df) if df > 0 and not robust else None,
         "aicc": aicc,
         "converged": bool(res.success),
         "perSeriesParams": {s.id: pm for s, pm in zip(series_list, param_maps)},
         "sharedParameters": free_shared,
+        "rsdr": res.rsdr if robust else None,
     }
     # The comparison operation consumes only the pooled fit and parameter maps.
     if include_series:
@@ -673,10 +783,13 @@ def _global_series_fits(series_list, model, result, local, fixed, res, weights, 
     ambiguous = bool(sv[0] == 0 or sv[-1] < sv[0] * 1e-8)
     result["ambiguous"] = ambiguous
     boundary = res.at_limit
+    rsdr = result["rsdr"]
+    robust = rsdr is not None
     if ambiguous or boundary:
         ctx.warn("ambiguousFit" if ambiguous else "activeBound",
-                 "The global fit is ill-conditioned or reached a parameter limit. Intervals are omitted.")
-    else:
+                 "The global fit is ill-conditioned or reached a parameter limit."
+                 + ("" if robust else " Intervals are omitted."))
+    elif not robust:
         errors = result["syx"] * np.linalg.norm(vt / sv[:, None], axis=0) * to_units
         critical = float(sp_stats.t.ppf(1 - alpha / 2, df))
     fits = {}
@@ -691,7 +804,7 @@ def _global_series_fits(series_list, model, result, local, fixed, res, weights, 
         for name in model.param_names:
             value = params[name]
             se = lo = hi = None
-            if name not in fixed and not ambiguous and not boundary:
+            if name not in fixed and not ambiguous and not boundary and not robust:
                 slot = (shared.index(name) if name in shared
                         else len(shared) + i * len(local) + local.index(name))
                 se = float(errors[slot])
@@ -700,9 +813,10 @@ def _global_series_fits(series_list, model, result, local, fixed, res, weights, 
                               fixed=name in fixed, shared=name in shared)
         fits[s.id] = dict(
             params=params, paramResults=rows, yPred=pred, residuals=resid,
-            n=int(s.x.size), sse=float(np.sum((weight * resid) ** 2)),
+            n=int(s.x.size), sse=None if robust else float(np.sum((weight * resid) ** 2)),
             rmse=math.sqrt(raw_ss / s.x.size),
-            rSquared=1 - raw_ss / total_ss if total_ss else None,
+            rSquared=1 - raw_ss / total_ss if total_ss and not robust else None,
+            rsdr=None, influence=_influence(weight * resid, rsdr) if robust else None,
             runsTestP=runs_test_residuals(s.x, resid)[1],
             converged=True, ambiguous=ambiguous,
             # Degrees of freedom and model-selection statistics belong to the joint fit.
@@ -747,6 +861,7 @@ def run_xy_nonlinear_regression(
     curve_rows: list[list[Any]] = []
     residual_rows: list[list[Any]] = []
 
+    robust = is_robust(options)
     shared = options.get("sharedParameters", [])
     if not isinstance(shared, list):
         raise InvalidInputError("sharedParameters must be a list.")
@@ -760,7 +875,7 @@ def run_xy_nonlinear_regression(
         diag_rows.append([
             "Global fit", joint["n"], joint["df"], None, None, joint["sse"],
             joint["syx"], joint["aicc"], None, None, joint["converged"], joint["ambiguous"],
-        ])
+        ] + ([joint["rsdr"]] if robust else []))
 
     for idx, s in enumerate(active):
         ctx.check_cancelled()
@@ -783,6 +898,7 @@ def run_xy_nonlinear_regression(
                 "ambiguous": fit["ambiguous"],
                 "runsTestP": fit["runsTestP"],
                 "lackOfFitP": fit["lackOfFitP"],
+                **({"objective": "robust", "rsdr": fit["rsdr"]} if robust else {}),
             }
         )
         for pname, pinfo in fit["paramResults"].items():
@@ -813,6 +929,7 @@ def run_xy_nonlinear_regression(
                 fit["converged"],
                 fit["ambiguous"],
             ]
+            + ([fit["rsdr"]] if robust else [])
         )
 
         # Build smooth curve points (log-spaced if strictly positive linear-X spans >2 decades)
@@ -825,12 +942,19 @@ def run_xy_nonlinear_regression(
         for xg, yg in zip(x_grid, y_grid):
             curve_rows.append([s.title, float(xg), sanitize_float(float(yg))])
 
-        for rid, xv, yv, yp, rv in zip(s.row_ids, s.x, s.y, fit["yPred"], fit["residuals"]):
-            residual_rows.append([s.title, rid, float(xv), float(yv), float(yp), float(rv)])
+        for i, (rid, xv, yv, yp, rv) in enumerate(zip(s.row_ids, s.x, s.y, fit["yPred"], fit["residuals"])):
+            row = [s.title, rid, float(xv), float(yv), float(yp), float(rv)]
+            residual_rows.append(row + ([float(fit["influence"][i])] if robust else []))
 
         ctx.report_progress((idx + 1) / len(active))
 
     diagnostics = {}
+    if robust:
+        ctx.warn(
+            "robustFit",
+            "Robust fits do not report standard errors, confidence intervals, R², sums of squares or AICc. "
+            "Compare models with least squares.",
+        )
     if joint:
         diagnostics = clean_scalars({
             key: joint[key] for key in ("n", "k", "df", "sse", "syx", "aicc", "converged", "ambiguous")
@@ -838,10 +962,12 @@ def run_xy_nonlinear_regression(
         diagnostics["sharedEstimates"] = {
             name: joint["perSeriesParams"][active[0].id][name] for name in joint["sharedParameters"]
         }
+        if robust:
+            diagnostics.update(objective="robust", rsdr=joint["rsdr"])
     ci_pct = int(round(confidence * 100))
     summary_tbl = make_table(
         "nonlinear_params",
-        f"Global fit · {model.name}" if joint else f"Nonlinear regression · {model.name}",
+        ("Global fit" if joint else "Nonlinear regression") + f" · {model.name}" + (" · robust" if robust else ""),
         [
             ("series", "Series", "string"),
             ("parameter", "Parameter", "string"),
@@ -869,7 +995,8 @@ def run_xy_nonlinear_regression(
             ("lofP", "Lack-of-fit P", "float64"),
             ("converged", "Converged", "boolean"),
             ("ambiguous", "Ambiguous", "boolean"),
-        ],
+        ]
+        + ([("rsdr", "Robust SD (RSDR)", "float64")] if robust else []),
         diag_rows,
     )
     curve_cols = [
@@ -892,7 +1019,8 @@ def run_xy_nonlinear_regression(
             ("y", "Observed Y", "float64"),
             ("yPred", "Predicted Y", "float64"),
             ("residual", "Residual", "float64"),
-        ],
+        ]
+        + ([("influence", "Influence", "float64")] if robust else []),
         residual_rows,
     )
 

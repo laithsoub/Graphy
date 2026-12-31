@@ -476,6 +476,7 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
       model: "fourPL",
       xScale: "linear",
       weighting: "none",
+      objective: "leastSquares",
       confidenceLevel: 0.95,
     },
   },

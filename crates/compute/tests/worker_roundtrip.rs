@@ -1340,3 +1340,52 @@ fn phase8_global_decay_reopens_both_curves() {
         ).unwrap();
     }
 }
+
+#[test]
+fn phase8_robust_decay_resists_an_outlier_after_reopen() {
+    use compute::{prepare_job_request, DEFAULT_MEMORY_BUDGET};
+    use engine::Session;
+    let mut s = Session::default();
+    s.dispatch(json!({"op":"create","title":"Decay","rows":10,"schema":{
+        "kind":"xy","x":{"id":"x","title":"Time","scale":"number"},
+        "y":[{"id":"a","title":"A","values":{"mode":"single"}}]
+    }}))
+    .unwrap();
+    // Y = 2 + 16 * 2^-X with small scatter. The value at X = 4 should be near 3.
+    s.dispatch(json!({"op":"paste","id":"t1","r":0,"c":0,
+        "text":"0\t18.1\n1\t9.9\n2\t6.1\n3\t3.9\n4\t15\n5\t2.6\n6\t2.2\n7\t2.2\n8\t2\n9\t2.1"
+    }))
+    .unwrap();
+    s.dispatch(json!({"op":"createAnalysis","title":"Robust decay","source":"t1",
+        "operation":"xy.nonlinear_regression",
+        "options":{"model":"onePhaseDecay","objective":"robust"}
+    }))
+    .unwrap();
+    let job = s.claim_analysis_jobs(1).remove(0);
+    let request = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
+    let mut worker = WorkerSupervisor::new(discover_worker());
+    let out = worker
+        .execute_job(&request, &CancelToken::new(), |_| {})
+        .unwrap();
+    worker.shutdown();
+    assert!(s.publish_job_success(&job.receipt, out.tabs, out.warnings, out.provenance));
+    let saved = s.dispatch(json!({"op":"save"})).unwrap();
+    assert!(saved.as_str().unwrap().contains("\"objective\":\"robust\""));
+    s.dispatch(json!({"op":"open","text":saved})).unwrap();
+    let state = s.state();
+    let nodes = state["document"]["nodes"].as_array().unwrap();
+    let analysis = nodes.iter().find(|n| n["title"] == "Robust decay").unwrap();
+    let result = s
+        .dispatch(json!({"op":"getResult","id":analysis["id"]}))
+        .unwrap();
+    let fit = &result["cache"]["tabs"][0]["scalars"]["a"];
+    assert!((fit["bestFit"]["K"].as_f64().unwrap() - std::f64::consts::LN_2).abs() < 0.05);
+    assert!((fit["bestFit"]["Plateau"].as_f64().unwrap() - 2.0).abs() < 0.2);
+    assert!(fit["rsdr"].as_f64().unwrap() < 0.5);
+    assert!(fit["parameters"]["K"]["se"].is_null() && fit["aicc"].is_null());
+    let residuals = result["cache"]["tabs"][3]["tables"][0]["rows"]
+        .as_array()
+        .unwrap();
+    let influence = |row: usize| residuals[row][6].as_f64().unwrap();
+    assert!(influence(4) < 0.01 && influence(0) > 0.1);
+}

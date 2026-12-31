@@ -1,4 +1,4 @@
-# Phase 8 · Curve fitting in Graphy 0.7.3
+# Phase 8 · Curve fitting in Graphy 0.7.4
 
 ## Fit a curve
 
@@ -56,10 +56,33 @@ Sharing is available for built-in equations. Give each Y series a distinct title
 
 For two or more Y series, **Compare models → Shared parameter vs. individual curves** offers the parameter names for the selected equation. The dialog tests one shared parameter at a time. This is a model comparison.
 
+## Fit data with outliers
+
+Least squares lets one bad reading pull the whole curve. **Fitting method → Robust (Lorentzian)** keeps the same equation but gives distant points little influence. Use least squares for clean data, where it is slightly more precise.
+
+| Time | A |
+| --- | --- |
+| 0 | 18.1 |
+| 1 | 9.9 |
+| 2 | 6.1 |
+| 3 | 3.9 |
+| 4 | 15 |
+| 5 | 2.6 |
+| 6 | 2.2 |
+| 7 | 2.2 |
+| 8 | 2 |
+| 9 | 2.1 |
+
+The value at time 4 is an outlier. A robust one-phase decay gives K of about 0.709 and Plateau of about 2.04, close to the underlying 0.693 and 2.
+
+The fit minimizes the sum of ln(1 + (residual / RSDR)²). RSDR, the robust standard deviation of the residuals, is the 68.27th percentile of the absolute residuals multiplied by N / (N − K). It is updated as the curve settles. The method follows [Motulsky & Brown (2006)](https://doi.org/10.1186/1471-2105-7-123). The **Influence** column on the Residuals sheet is 1 / (1 + (residual / RSDR)²), so 1 means the point lies on the curve and values near 0 mean it was effectively ignored. With weighting, both use weighted residuals.
+
+A robust fit reports no standard errors, confidence intervals, R², sums of squares or AICc, and **Compare models** does not accept it. Those statistics assume least squares. Graphy asks for more observations when there are too few to tell the curve from its outliers. No points are removed.
+
 ## Implementation and limits
 
 [The catalog](../../sidecar/python/src/graphy_worker/stats/equations.json) supplies the Windows dialog and the Python worker with IDs, display formulas, aliases and parameter metadata. Display formulas are plain text. The worker runs explicit numerical functions in [equations.py](../../sidecar/python/src/graphy_worker/stats/equations.py) and [nonlinear_regression.py](../../sidecar/python/src/graphy_worker/stats/nonlinear_regression.py). Keep the existing `xy.nonlinear_regression` version 1 operation, XY input and four output tabs compatible. No schema migration is required.
 
-Fits use least squares. The Lorentzian peak describes the shape of the curve. Robust Lorentzian loss, profile-likelihood intervals and nonlinear confidence bands remain open. Current parameter intervals use a local covariance approximation. Fits give the same answer whichever concentration unit X uses. Graphy omits standard errors and intervals when a parameter stops at one of its limits, because the approximation does not hold there. Review the convergence and ambiguity flags before interpreting the estimates. Closely spaced X values, a narrow observed range and strongly correlated parameters can lead to poorly determined estimates. Use distinct series titles because existing curve and residual rows identify series by title.
+Fits use least squares unless the robust method is selected. The Lorentzian peak is an equation for the shape of the curve and is unrelated to the robust Lorentzian method. Profile-likelihood intervals and nonlinear confidence bands remain open. Current parameter intervals use a local covariance approximation. Fits give the same answer whichever concentration unit X uses. Graphy omits standard errors and intervals when a parameter stops at one of its limits, because the approximation does not hold there. Review the convergence and ambiguity flags before interpreting the estimates. Closely spaced X values, a narrow observed range and strongly correlated parameters can lead to poorly determined estimates. Use distinct series titles because existing curve and residual rows identify series by title.
 
 The reference suite in [test_equations.py](../../sidecar/python/tests/test_equations.py) checks dispatch, aliases, parameter recovery, domain errors, fixed values, exclusion handling, 5PL behavior at extreme S and a comparison with shared K. The Rust test `phase8_misra_fit_reopens_with_linked_curve` checks the real Python worker, published results and all 150 linked predictions after reopening. [The desktop test](../../tests/desktop/phase8_ui.py) checks settings, validation, curve rendering, residuals and SVG export.

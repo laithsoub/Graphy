@@ -1,12 +1,24 @@
 # Graphy handover
 
-Updated 31 December 2026 · Windows x64 only · 0.7.3 · Phase 8 curve fitting
+Updated 31 December 2026 · Windows x64 only · 0.7.4 · Phase 8 robust fitting
 
 ## Start here
 
 Work in [laithsoub/Graphy](https://github.com/laithsoub/Graphy) on `main`. Read this file, [README.md](README.md), [the worker protocol](docs/architecture/worker.md) and [the acceptance checks](docs/architecture/review.md) before changing code. The Windows-only instruction supersedes the original two-platform plan. Do not start another platform build. The WebAssembly target is a browser test harness for the same Rust engine.
 
 Graphy is an offline scientific workspace for schema-constrained experiments. The long-term goal is functional parity with Prism 10. Every project connects Data Tables, Info Sheets, Results, Graphs and Layouts through a directed acyclic graph. Keep selection, focus, scroll, zoom and dialogs out of the serialized project. Preserve the staged delivery order. Finish and verify one working workflow before starting the next.
+
+## Phase 8 checkpoint · Robust fitting · 0.7.4
+
+**Reproduce.** Paste the [decay example with one outlier](docs/architecture/phase8.md#fit-data-with-outliers) into an XY table, choose **Nonlinear regression → One-phase decay to a plateau** and set **Fitting method** to **Robust (Lorentzian)**. K should be about 0.709 and Plateau about 2.04. On the Residuals sheet, the point at X = 4 has an Influence near zero.
+
+**Implementation.** The version 1 operation accepts `objective`, either `leastSquares` (the default when missing) or `robust`. `_solve_robust` in the [solver](sidecar/python/src/graphy_worker/stats/nonlinear_regression.py) minimizes the sum of ln(1 + (residual / RSDR)²) and updates RSDR until it settles, following Motulsky & Brown (2006). Individual, global, weighted, fixed and custom fits support it. Robust results leave standard errors, intervals, R², sums of squares, Sy.x, AICc and lack of fit blank, and add an RSDR column and a per-point Influence column. Least-squares tables keep their existing columns. **Compare models** rejects the robust objective.
+
+**Correction to 0.7.3.** Bounded fits in 0.7.3 could stop at their starting values when Y was very small (about 1e-9), because the optimizer's gradient tolerance is absolute. Residuals are now normalized by the size of Y. Use 0.7.4 instead of 0.7.3.
+
+**Verification.** 151 Python tests passed with one Windows-only skip, along with 47 Rust workspace tests, nine frontend tests and the strict TypeScript build. [Robust tests](sidecar/python/tests/test_robust_fit.py) cover a clean control, a contaminated decay, agreement with an independent minimizer, units, weighting and global fits. In 150 simulated 4PL data sets with one outlier, the RMS error of LogEC50 was 0.050 for robust and 0.174 for least squares. Without outliers it was 0.049 and 0.041, so keep least squares for clean data. The Phase 7 and Phase 8 UI scripts passed against the native engine and live worker through a temporary bridge. The WebAssembly target could not be installed in this workspace, so the other Playwright suites were not rerun.
+
+**Next reproducible task.** Add profile-likelihood confidence intervals for least-squares fits as an option beside the current symmetric ones. Start with Misra1a and one dose-response curve with an incomplete top plateau. Report an open limit when the profile never crosses the threshold. ROUT outlier removal for curves can build on the robust fit. Additional equations and publication graph work remain in the Phase 8 roadmap. Editable Prism OLE acceptance remains open separately.
 
 ## Phase 8 checkpoint · Fit reliability · 0.7.3
 
@@ -28,8 +40,6 @@ Individual fits that stop at a parameter limit now omit standard errors and inte
 **Implementation.** The current version 1 nonlinear regression operation accepts an optional list named `sharedParameters`. An empty list fits independently. The [solver](sidecar/python/src/graphy_worker/stats/nonlinear_regression.py) uses one Jacobian across the observations and maps the covariance back to shared and local parameters. Fixed parameters are excluded from the free parameter count. [Global tests](sidecar/python/tests/test_global_curves.py) cover weights, analytic standard errors, exclusions, bounds and invalid inputs. [The live IPC test](crates/compute/tests/worker_roundtrip.rs) checks two curves after reopen. The solver uses dense arrays and rejects global jobs above 16 million Jacobian entries.
 
 **Verification.** Locally 119 Python tests passed with one Windows-only skip. The production frontend, nine frontend tests and Phase 8 Playwright workflow passed. This restored workspace had an older WebAssembly engine, so native Rust tests and final startup verification run on Windows CI. Build #18 is the previous verified release.
-
-**Next reproducible task.** Add robust Lorentzian loss as a distinct objective in the nonlinear solver. Start with one contaminated decay curve and one clean control. Verify that changing the objective affects residual influence without changing the model formula. Preserve least squares as the default. Review which uncertainty estimates and fit comparisons are valid for the robust objective. Profile intervals, additional equations and publication graph work remain in the Phase 8 roadmap. Editable Prism OLE acceptance remains open separately.
 
 ## Phase 8 checkpoint · Curve fitting · 0.7.1
 
