@@ -1,12 +1,29 @@
 # Graphy handover
 
-Updated 31 December 2026 · Windows x64 only · 0.5.0 · Phase 5 in progress
+Updated 31 December 2026 · Windows x64 only · 0.5.1 · Phase 5 in progress
 
 ## Start here
 
 Work in [laithsoub/Graphy](https://github.com/laithsoub/Graphy) on `main`. Read this file, [README.md](README.md), [the worker protocol](docs/architecture/worker.md) and [the acceptance checks](docs/architecture/review.md) before changing code. The Windows-only instruction supersedes the original two-platform plan. Do not start another platform build. The WebAssembly target is a browser test harness for the same Rust engine.
 
 Graphy is an offline scientific workspace for schema-constrained experiments. The long-term goal is functional parity with Prism 10. Every project connects Data Tables, Info Sheets, Results, Graphs and Layouts through a directed acyclic graph. Keep selection, focus, scroll, zoom and dialogs out of the serialized project. Preserve the staged delivery order. Finish and verify one working workflow before starting the next.
+
+## Phase 5 checkpoint · 0.5.1
+
+**Verified Windows build** — [Build #15](https://github.com/laithsoub/Graphy/actions/runs/52883231958) succeeded in 12m 51s on [621c113](https://github.com/laithsoub/Graphy/commit/621c1135b350386b8550b33c0a5a6d76e0d070e7). The [Windows artifact](https://github.com/laithsoub/Graphy/actions/runs/52883231958/artifacts/18296462538) (`Graphy-Windows-x64`, 87,556,921 bytes) contains the unsigned installer `Graphy_0.5.1_x64-setup.exe` (87,549,363 bytes). The downloaded archive matched GitHub’s SHA-256 digest, passed ZIP CRC integrity checks, and contained one valid PE (`MZ` / `PE\0\0`) executable.
+
+- Archive SHA-256 `ffc0c84dd6a4a2dfe091b6cc8fa16162a057178b660b40f172fbf14ae99a5e31`
+- Installer SHA-256 `4a57b2e55f91f98d104ae392ab6fd9a015c4cdede0d5643e03055fedb6aed0bf`
+- Windows CI passed 62 Python tests, 40 Rust workspace + live Rust-to-Python worker tests, 6 desktop host tests (`updater`, `archive`, `feedback`), and 8 frontend tests. The packaged Python 3.12 worker verified EMF, PDF, TIFF and XLSX export. The packaged `graphy.exe` startup check (`GRAPHY_VERIFY_STARTUP=1`) verified the populated Rust-backed grid, two-row ribbon, opened the **Feedback** dialog, and captured a real screenshot of the populated grid inside WebView2.
+- Local verification on `621c113` passed 61 Python tests (1 Windows-only Office test skipped on Linux), 40 Rust workspace tests, `cargo test -p store dense_capacity -- --ignored`, `npm test`, `npm run build`, `npm run build:web`, and all **10** Playwright browser suites in `tests/desktop/` (`smoke`, `analysis_ui`, `graph_ui`, `phase4_ui`, `variables_ui`, `formulas_ui`, `phase4_complete_ui`, `phase5_ui`, `feedback_ui`, `capacity`).
+- **New in 0.5.1**:
+  - **Contextual two-row toolbar & menu bar** (`Workbench.tsx`, `workbench.css`) with sheet navigation (`Previous`/`Next`/`Previous location`), quick sheet search, **Family** linked-sheets switcher, schema-aware Quick Analysis icons, **Paste special** / **Paste transpose** (`Grid.tsx`), and status bar.
+  - **Contextual Graph Formatting Ribbon** (`GraphRibbon.tsx`) with live plot type, error bars, data-set symbol color/shape/size/connect-means, font family/size, legend/points/curve/grid toggles, and fit-to-window.
+  - **Send to Word** vector picture transfer (`office.py`, `transfer.py`, `transfer.rs`) alongside **Send to PowerPoint** (EMF picture only — native editable Prism OLE remains open per [office.md](docs/architecture/office.md)).
+  - **Offline Screenshot Feedback** (`Feedback.tsx`, `feedback.rs`, `feedback.css`, `tests/desktop/feedback_ui.py`): captures the active dialog, sheet, figure, inspector, or full window locally via `modern-screenshot` (excluding token/password fields), supports drag-to-redact with undo, stores reports privately in local IndexedDB (never inside `.graphy` files), and exports a validated `.zip` (`feedback.txt`, `report.json`, optional `screenshot.png`) via native Save dialog.
+- The CI launch check runs the compiled executable. Manual NSIS installation, authenticated in-app upgrade (from `0.5.0+`), live Office paste and PowerPoint/Word automation, and opening in Prism 10 remain pending manual Windows desktop verification. See the acceptance matrix below.
+
+**Next engineering task** is the [Office acceptance matrix](docs/architecture/review.md#phase-5-acceptance--windows-office-and-prism). Verify the picture paths (PowerPoint, Word, and clipboard EMF) on a Windows desktop with Office first. Use authorized synthetic Prism fixtures outside Git to test editable transfer independently.
 
 ## Phase 5 checkpoint · 0.5.0
 
@@ -28,8 +45,6 @@ This work starts from Neon’s published 0.4.3, `fd57696`. The uncommitted chang
 - **Office** offers vector picture transfer via Ctrl+C or Graph → Office → Send to PowerPoint. The read-only Prism registry check in Settings supports a local target CLSID. No native Prism object or Office editing claim. See [verification matrix](docs/architecture/office.md).
 - **Build #12 updater** used a binary release header for Actions ZIPs, leading to HTTP 415. Install the new Windows installer manually once. Subsequent checks use the appropriate headers and require the exact configured artifact. The default channel compares run numbers and commit IDs.
 - **Verification** includes `tests/desktop/phase5_ui.py`, `sidecar/python/tests/test_publication.py`, Rust engine and host tests, and an isolated bundle check for EMF, PDF, TIFF and Excel in Windows CI.
-
-**Next engineering task** is the [Office acceptance matrix](docs/architecture/review.md#phase-5-acceptance--windows-office-and-prism). Verify the picture paths on a Windows desktop with Office first. Use authorized synthetic Prism fixtures outside Git to test editable transfer independently.
 
 ## Phase 4 complete · 0.4.3
 
@@ -147,7 +162,7 @@ The installer lands under `target/x86_64-pc-windows-msvc/release/bundle/nsis/` a
 2. **Phase 2 (Complete; Windows CI run 52784589086 green)** — Private stdio worker protocol v1 (`J`/`B`/`E` + Arrow IPC), offline Python 3.12 packaging, lock-free immutable snapshots, session/generation/input/job rechecks, cancellation/timeout/restart/provenance, and all 9 statistical families with published-reference `pytest` suites.
 3. **Phase 3 (Complete, Windows build 0.3.1 passed)** — Custom selectable SVG vector graph scene (zero chart libraries) with zoom, linear/log10/log2 axes, multi-segment axis breaks, error bars, scatter/bar/bubble/violin/box plots, point-to-row navigation, inspector, live DAG scalar hooks, significance brackets, EMF-preserving physical-point geometry, and Settings menu GitHub updater with Windows DPAPI-encrypted fine-grained PAT support.
 4. **Phase 4 (Complete)** includes the eight table types, additional models, formulas, filtering, reshape, transforms and simulation.
-5. **Phase 5 (In progress)** has the 0.5.0 features above. Editable [Windows Office interoperability](docs/architecture/office.md) remains open.
+5. **Phase 5 (In progress)** has the 0.5.0 and 0.5.1 features above. Editable [Windows Office interoperability](docs/architecture/office.md) remains open.
 
 ## Office dependencies still needed
 

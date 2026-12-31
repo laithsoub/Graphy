@@ -1,6 +1,6 @@
 # Graphy
 
-Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.5.0 starts Phase 5 of the [architecture plan](docs/architecture/workspace.md).
+Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.5.1 continues Phase 5 of the [architecture plan](docs/architecture/workspace.md) with a contextual two-row toolbar, live graph formatting ribbon, Send to Word/PowerPoint picture export, and offline screenshot feedback.
 
 ## Try it
 
@@ -31,9 +31,10 @@ The first launch opens a synthetic inhibition study. Switch between **Dose respo
 - Create an **Info sheet** and add a constant called `Batch`. Create a **Layout**, select one or more graphs, then link the Info sheet and enter `Batch {{Batch}}` as the caption. Drag a panel to move it or drag its corner to resize it.
 - Use **Magic** on a graph to copy its style. Use **Table options → Wand** to copy linked analyses and graphs to a compatible table.
 - Choose **Export** for PDF, EPS, EMF, PNG or TIFF. For multiple pages choose PDF. SVG exports the current page. For large figures, reduce DPI if the image exceeds 110 million pixels.
-- On a graph press **Ctrl+C** for a vector picture, or select **Office → Send to PowerPoint** with a slide open. Pictures cannot be edited in Prism by double-clicking. Prism XML export includes table data only. See the [Office verification plan](docs/architecture/office.md).
+- On a graph press **Ctrl+C** for a vector picture, or select **Send to PowerPoint** / **Send to Word** with a slide or document open. Pictures cannot be edited in Prism by double-clicking. Prism XML export includes table data only. See the [Office verification plan](docs/architecture/office.md).
+- Click **Feedback** in the top bar to capture a local screenshot of the active dialog, sheet, figure, inspector, or window, redact sensitive regions by dragging, keep history privately on your machine, and export a self-contained `.zip` report.
 
-If you are using Build #12 and see HTTP 415, run the newer Windows installer directly once. Version 0.5.0 fixes the Actions download request for future updates.
+If you are using Build #12 and see HTTP 415, run the newer Windows installer directly once. Version 0.5.0+ fixes the Actions download request for future updates.
 
 ## Run the desktop app
 
@@ -71,6 +72,9 @@ python tests/desktop/graph_ui.py
 python tests/desktop/phase4_ui.py
 python tests/desktop/variables_ui.py
 python tests/desktop/formulas_ui.py
+python tests/desktop/phase4_complete_ui.py
+python tests/desktop/phase5_ui.py
+python tests/desktop/feedback_ui.py
 python tests/desktop/capacity.py
 ```
 
