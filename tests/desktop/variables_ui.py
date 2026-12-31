@@ -43,7 +43,7 @@ with sync_playwright() as pw:
     paste("R1\tA\t3\t2\t6\nR2\tB\t4\t3\t12\nR3\tA\t2\t5\t10\nR4\tB\t1\t6\t6")
     expect(cell).to_have_value("R1")
     click("Analyze")
-    expect(page.locator(".opItem")).to_have_count(6)
+    expect(page.locator(".opItem")).to_have_count(10)
     page.get_by_label("Correlation method").select_option("spearman")
     expect(page.locator(".variableChoice label")).to_have_count(3)
     page.locator(".opItem").filter(has_text="Multiple linear regression").click()

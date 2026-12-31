@@ -268,6 +268,7 @@ test("Multiple Variables headers use physical order and stable roles", () => {
       "variables.logistic",
       "variables.poisson",
       "variables.cox",
+      "variables.parallel", "variables.hierarchical", "variables.kmeans", "variables.factorial",
     ],
   );
 });

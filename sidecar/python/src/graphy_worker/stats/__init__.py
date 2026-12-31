@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 import pyarrow as pa
 
+from . import comparisons, design, explore
 from .common import AnalysisContext
 from .variables import correlation, pca, linear, logistic, poisson, cox
 from .frequencies import run_contingency, run_shares
@@ -49,6 +50,26 @@ OPERATIONS: dict[str, tuple[int, OperationFn]] = {
     "xy.nonlinear_regression": (1, run_xy_nonlinear_regression),
     "xy.compare_models": (1, run_xy_compare_models),
     "xy.area_under_curve": (1, run_xy_area_under_curve),
+    "column.frequency": (1, explore.frequency),
+    "column.qq": (1, explore.qq),
+    "column.goodness": (1, explore.goodness),
+    "column.stack": (1, explore.stack),
+    "xy.calculus": (1, explore.calculus),
+    "variables.parallel": (1, explore.parallel),
+    "variables.hierarchical": (1, explore.hierarchical),
+    "variables.kmeans": (1, explore.clustering),
+    "column.ratio": (1, comparisons.ratio),
+    "column.agreement": (1, comparisons.agreement),
+    "column.ks": (1, comparisons.ks),
+    "column.friedman": (1, comparisons.friedman),
+    "column.pairwise": (1, comparisons.pairwise),
+    "grouped.screen": (1, comparisons.screen),
+    "contingency.trend": (1, comparisons.trend),
+    "survival.comparison": (1, design.survival_comparison),
+    "variables.factorial": (1, design.factorial),
+    "column.power": (1, design.power),
+    "column.monte_carlo": (1, design.monte_carlo),
+    "contingency.simulate": (1, design.simulate),
 }
 
 

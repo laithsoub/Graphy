@@ -460,3 +460,46 @@ main:has(.shade) .feedbackTrigger {
     padding-inline: 1px;
   }
 }
+.parameterGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 12px;
+}
+.parameterGrid label {
+  min-width: 0;
+  margin: 0;
+}
+.parameterGrid select,
+.parameterGrid input {
+  width: 100%;
+  min-width: 0;
+}
+.ribbon .methodPicker {
+  width: 106px;
+  grid-row: 1/3;
+  margin-left: 4px;
+}
+.analyzeForm input[type="search"] {
+  height: 30px;
+  margin: 6px 0;
+}
+.analyzeForm .opList {
+  gap: 3px;
+  max-height: min(28vh, 245px);
+}
+.analyzeForm .opItem {
+  border-radius: 3px;
+  padding: 6px 10px;
+}
+@media (max-width: 1100px) {
+  .ribbon .methodPicker {
+    width: 86px;
+  }
+  .ribbon:has(.methodPicker) [role="group"] {
+    padding-inline: 3px;
+  }
+  .ribbon:has(.methodPicker) button {
+    min-width: 21px;
+    padding-inline: 1px;
+  }
+}

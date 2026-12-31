@@ -1,3 +1,4 @@
+import { ExplorationPlot } from "./ExplorationPlot";
 import { useSheetCommands } from "./commands";
 import { useEffect, useState } from "react";
 import {
@@ -295,6 +296,15 @@ export function ResultView({
             </div>
           )}
 
+          {query?.cache && activeTab && (
+            <ExplorationPlot
+              key={node.id}
+              cache={query.cache}
+              tab={activeTab.id}
+              operation={query.definition.operation}
+              stale={!!query.stale || status !== "clean"}
+            />
+          )}
           {query?.definition.operation === "variables.pca" &&
             query.cache &&
             activeTab && (

@@ -214,7 +214,7 @@ export function Feedback({
     area: areas[0].area,
     category: "Bug",
     message: "",
-    build: "Graphy 0.6.0",
+    build: "Graphy 0.7.0",
   }));
   const [busy, work] = useState(false),
     [status, say] = useState(""),

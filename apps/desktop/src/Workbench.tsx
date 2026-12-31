@@ -243,11 +243,7 @@ export function Workbench(p: Props) {
   const filter = tool("Filter rows", Filter, () => p.tools("filter"));
   const reshape = tool("Reshape options", Columns3, () => p.tools("reshape"));
   const pipeline = tool("Wand", WandSparkles, p.wand);
-  const duplicateFam = tool(
-    "Duplicate family",
-    SquareStack,
-    p.duplicateFamily,
-  );
+  const duplicateFam = tool("Duplicate family", SquareStack, p.duplicateFamily);
   const blankInfo = tool("New Info sheet", NotebookPen, p.info),
     newLayout = tool("New Layout", LayoutGrid, p.layout);
   const table = tool("New table", Table2, p.table);
@@ -382,7 +378,13 @@ export function Workbench(p: Props) {
       tool("Simulate data", ChartSpline, () => p.tools("simulate")),
     ],
     ...(layout ? { Arrange: arrange } : {}),
-    Family: [links, ...(p.duplicateFamily ? [duplicateFam] : []), prev, next, ping],
+    Family: [
+      links,
+      ...(p.duplicateFamily ? [duplicateFam] : []),
+      prev,
+      next,
+      ping,
+    ],
     Window: [
       lookup,
       links,
@@ -554,7 +556,28 @@ export function Workbench(p: Props) {
               </div>
               <div role="group" aria-label="Quick analysis">
                 <small>Quick analysis</small>
-                {quick.map((t) => icon(t))}
+                {quick.slice(0, 6).map((t) => icon(t))}
+                {quick.length > 6 && (
+                  <select
+                    className="methodPicker"
+                    aria-label="All analyses"
+                    title="Choose any compatible analysis"
+                    value=""
+                    onChange={(e) => {
+                      const t = quick[Number(e.target.value)];
+                      if (t) run(t);
+                    }}
+                  >
+                    <option value="" disabled>
+                      All methods…
+                    </option>
+                    {quick.map((t, i) => (
+                      <option key={t.label} value={i}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
               <div role="group" aria-label="Change">
                 <small>Change</small>

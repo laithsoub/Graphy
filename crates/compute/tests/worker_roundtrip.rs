@@ -1079,3 +1079,128 @@ fn phase4_new_operations_live_worker_roundtrip() {
     worker.shutdown();
 }
 
+
+#[test]
+fn phase7_live_worker_roundtrip() {
+    use compute::{prepare_job_request, DEFAULT_MEMORY_BUDGET};
+    use engine::Session;
+    let mut worker = WorkerSupervisor::new(discover_worker());
+    let hello = worker.handshake().unwrap();
+    for spec in document::OPERATIONS {
+        assert_eq!(hello.operations.get(spec.id), Some(&spec.version));
+    }
+    let series = json!([
+        {"id":"a","title":"A","values":{"mode":"single"}},
+        {"id":"b","title":"B","values":{"mode":"single"}}
+    ]);
+    let column = json!({"kind":"column","columns":[{"id":"a","title":"A"},{"id":"b","title":"B"},{"id":"c","title":"C"}]});
+    let variables = json!({"kind":"multipleVariables","columns":[
+        {"id":"x","title":"X","role":"continuous"},
+        {"id":"y","title":"Y","role":"continuous"},
+        {"id":"a","title":"Arm","role":"categorical"},
+        {"id":"b","title":"Site","role":"categorical"}]});
+    let cases="1\t1\tA\tL\n2\t3\tA\tL\n3\t4\tA\tR\n4\t5\tA\tR\n10\t9\tB\tL\n11\t10\tB\tL\n12\t11\tB\tR\n13\t13\tB\tR";
+    let values = "1\t2\t1\n3\t2\t6\n2\t3\t7\n4\t3\t2";
+    let row = json!({"id":"row","title":"Group"});
+    let samples = [
+        (
+            column.clone(),
+            values,
+            vec![
+                "column.frequency",
+                "column.qq",
+                "column.goodness",
+                "column.ratio",
+                "column.agreement",
+                "column.ks",
+                "column.friedman",
+                "column.pairwise",
+                "column.power",
+                "column.monte_carlo",
+            ],
+        ),
+        (column, "0.01\t0.04\t0.03", vec!["column.stack"]),
+        (
+            variables,
+            cases,
+            vec![
+                "variables.hierarchical",
+                "variables.kmeans",
+                "variables.parallel",
+                "variables.factorial",
+            ],
+        ),
+        (
+            json!({"kind":"xy","x":{"id":"x","title":"X","scale":"number"},"y":series}),
+            "0\t1\t5\n1\t2\t3\n3\t4\t0",
+            vec!["xy.calculus"],
+        ),
+        (
+            json!({"kind":"survival","x":{"id":"x","title":"Time","scale":"elapsed"},"y":series}),
+            "1\t1\t0\n2\t1\t1\n3\t0\t1",
+            vec!["survival.comparison"],
+        ),
+        (
+            json!({"kind":"contingency","rowFactor":row,"groups":series}),
+            "X\t6\t2\nY\t1\t4",
+            vec!["contingency.trend", "contingency.simulate"],
+        ),
+        (
+            json!({"kind":"grouped","rowFactor":row,"groups":[
+            {"id":"a","title":"A","values":{"mode":"replicates","count":3}},
+            {"id":"b","title":"B","values":{"mode":"replicates","count":3}}]}),
+            "A\t1\t2\t3\t2\t4\t6\nB\t2\t5\t8\t1\t2\t4",
+            vec!["grouped.screen"],
+        ),
+    ];
+    for (schema, text, ops) in samples {
+        let mut s = Session::default();
+        s.dispatch(json!({"op":"create","title":"Experiment","rows":2,"schema":schema}))
+            .unwrap();
+        s.dispatch(json!({"op":"paste","id":"t1","r":0,"c":0,"text":text}))
+            .unwrap();
+        for op in ops {
+            let options = if op == "variables.factorial" {
+                json!({"response":"y","columns":["a","b"]})
+            } else {
+                json!({})
+            };
+            s.dispatch(json!({"op":"createAnalysis","title":op,"source":"t1","operation":op,"options":options})).unwrap();
+            let job = s.claim_analysis_jobs(1).remove(0);
+            let request = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
+            let result = worker
+                .execute_job(&request, &CancelToken::new(), |_| {})
+                .unwrap_or_else(|e| panic!("{op}: {e:?}"));
+            let expected = document::lookup_operation(op, 1).unwrap().tabs;
+            assert_eq!(result.tabs.len(), expected.len());
+            for (tab, spec) in result.tabs.iter().zip(expected) {
+                assert_eq!(tab.id, spec.0);
+                assert!(!tab.tables[0].rows.is_empty());
+            }
+            assert!(s.publish_job_success(
+                &job.receipt,
+                result.tabs,
+                result.warnings,
+                result.provenance
+            ));
+            let saved = s.dispatch(json!({"op":"save"})).unwrap();
+            if let Some(dir) = std::env::var_os("GRAPHY_TEST_EXPORT_DIR") {
+                let path = std::path::PathBuf::from(dir).join(format!("{op}.graphy"));
+                std::fs::write(path, saved.as_str().unwrap()).unwrap();
+            }
+            s.dispatch(json!({"op":"open","text":saved})).unwrap();
+            let state = s.state();
+            let analysis = state["document"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["title"] == op && n["payload"]["kind"] == "analysis")
+                .unwrap();
+            let restored = s
+                .dispatch(json!({"op":"getResult","id":analysis["id"]}))
+                .unwrap();
+            assert_eq!(restored["cache"]["tabs"][0]["id"], expected[0].0);
+        }
+    }
+    worker.shutdown();
+}

@@ -54,8 +54,8 @@ with sync_playwright() as pw:
         paste(valid)
         expect(cell).to_have_value(valid.split("\t")[0])
         click("Analyze")
-        expect(page.locator(".opItem")).to_have_count(1)
-        expect(page.locator(".opItem")).to_contain_text(operation)
+        expect(page.locator(".opItem")).to_have_count({"Contingency":3,"Survival":2,"Parts of whole":1}[kind])
+        expect(page.locator(".opItem[aria-pressed=true]")).to_contain_text(operation)
         click("Run analysis")
         expect(
             page.get_by_role("heading", name=operation + " of " + kind + " demo")

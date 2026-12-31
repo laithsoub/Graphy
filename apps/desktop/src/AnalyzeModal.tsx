@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Calculator, Check, X } from "lucide-react";
+import { ParameterFields } from "./ParameterFields";
 import { rpc } from "./bridge";
 import {
   ANALYSIS_CATALOG,
@@ -34,6 +35,12 @@ export function AnalyzeModal({
     available.find((a) => a.operation === preset)?.operation ??
     available[0]?.operation ??
     "";
+  const [search, filter] = useState("");
+  const matches = available.filter((a) =>
+    (a.title + " " + a.summary + " " + a.operation)
+      .toLowerCase()
+      .includes(search.trim().toLowerCase()),
+  );
   const [operation, setOperation] = useState(initialOp);
   const spec = available.find((a) => a.operation === operation) ?? available[0];
   const initOpts =
@@ -44,6 +51,25 @@ export function AnalyzeModal({
   const [title, setTitle] = useState(
     editing?.title ?? `${spec?.title ?? "Analysis"} of ${source.title}`,
   );
+  const [parameters, setParameters] =
+    useState<Record<string, unknown>>(initOpts);
+  const isFactorial = operation === "variables.factorial";
+  const matrixOp = [
+    "variables.parallel",
+    "variables.hierarchical",
+    "variables.kmeans",
+  ].includes(operation);
+  const pairOp = [
+    "column.agreement",
+    "column.ks",
+    "column.ratio",
+    "column.goodness",
+  ].includes(operation);
+  useEffect(() => {
+    document
+      .querySelector(".opItem[aria-pressed=true]")
+      ?.scrollIntoView({ block: "nearest" });
+  }, [operation]);
   const [confidence, setConfidence] = useState(
     String(initOpts.confidenceLevel ?? 0.95),
   );
@@ -80,7 +106,11 @@ export function AnalyzeModal({
   const [selection, setSelection] = useState<string[]>(() =>
     Array.isArray(initOpts.columns)
       ? initOpts.columns.map(String)
-      : numeric.map((v) => v.id),
+      : variables
+          .filter(
+            (v) => v.role === (isFactorial ? "categorical" : "continuous"),
+          )
+          .map((v) => v.id),
   );
 
   // Discover distinct levels for categorical variables so users can pick explicit reference levels.
@@ -126,13 +156,15 @@ export function AnalyzeModal({
   const isSingleResponseReg = isLinear || isLogistic || isPoisson;
   const isRegression = isSingleResponseReg || isCox;
 
-  const choices = isCox
-    ? variables.filter(
-        (v) => v.role !== "label" && v.id !== coxTime && v.id !== coxEvent,
-      )
-    : isSingleResponseReg
-      ? variables.filter((v) => v.role !== "label" && v.id !== response)
-      : numeric;
+  const choices = isFactorial
+    ? variables.filter((v) => v.role === "categorical")
+    : isCox
+      ? variables.filter(
+          (v) => v.role !== "label" && v.id !== coxTime && v.id !== coxEvent,
+        )
+      : isSingleResponseReg
+        ? variables.filter((v) => v.role !== "label" && v.id !== response)
+        : numeric;
   const chosen = choices
     .filter((v) => selection.includes(v.id))
     .map((v) => v.id);
@@ -141,15 +173,17 @@ export function AnalyzeModal({
   );
   const invalidVariables =
     schema.kind === "multipleVariables" &&
-    (isCox
-      ? !coxTime ||
-        !coxEvent ||
-        coxTime === coxEvent ||
-        chosen.length < 1 ||
-        chosen.length > 126
-      : isSingleResponseReg
-        ? !response || chosen.length < 1 || chosen.length > 127
-        : chosen.length < 2 || chosen.length > 128);
+    (isFactorial
+      ? !response || chosen.length < 2 || chosen.length > 6
+      : isCox
+        ? !coxTime ||
+          !coxEvent ||
+          coxTime === coxEvent ||
+          chosen.length < 1 ||
+          chosen.length > 126
+        : isSingleResponseReg
+          ? !response || chosen.length < 1 || chosen.length > 127
+          : chosen.length < 2 || chosen.length > 128);
 
   // Column t-test & ROC options
   const colList = schema.kind === "column" ? schema.columns : [];
@@ -243,6 +277,17 @@ export function AnalyzeModal({
     setOperation(op);
     const next = available.find((a) => a.operation === op);
     if (next && !editing) {
+      setParameters(next.defaultOptions);
+      if ((op === "variables.factorial") !== isFactorial)
+        setSelection(
+          variables
+            .filter(
+              (v) =>
+                v.role ===
+                (op === "variables.factorial" ? "categorical" : "continuous"),
+            )
+            .map((v) => v.id),
+        );
       setTitle(`${next.title} of ${source.title}`);
     }
     if (
@@ -271,6 +316,9 @@ export function AnalyzeModal({
     const conf = Number(confidence) || 0.95;
     const alp = Number(alpha) || 0.05;
     const refs = activeReferences();
+    if (isFactorial) return { columns: chosen, response };
+    if (matrixOp) return { ...parameters, columns: chosen, standardize };
+    if (pairOp) return { columns: [colA, colB] };
     switch (operation) {
       case "variables.correlation":
         return { columns: chosen, method };
@@ -415,7 +463,7 @@ export function AnalyzeModal({
           ),
         };
       default:
-        return {};
+        return parameters;
     }
   }
 
@@ -465,23 +513,45 @@ export function AnalyzeModal({
         </div>
 
         {!editing && (
-          <div className="opList">
-            {available.map((item) => (
-              <button
-                key={item.operation}
-                type="button"
-                className="opItem"
-                aria-pressed={operation === item.operation}
-                onClick={() => pickOperation(item.operation)}
-              >
-                <div className="opHead">
-                  <strong>{item.title}</strong>
-                  {operation === item.operation && <Check />}
-                </div>
-                <span>{item.summary}</span>
-              </button>
-            ))}
-          </div>
+          <>
+            {available.length > 4 && (
+              <input
+                type="search"
+                aria-label="Find an analysis"
+                placeholder="Find an analysis…"
+                value={search}
+                onChange={(e) => filter(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    if (matches.length === 1)
+                      pickOperation(matches[0].operation);
+                  }
+                }}
+              />
+            )}
+            <div className="opList">
+              {!matches.length && (
+                <p>No compatible methods match your search.</p>
+              )}
+              {matches.map((item) => (
+                <button
+                  key={item.operation}
+                  type="button"
+                  className="opItem"
+                  aria-pressed={operation === item.operation}
+                  onClick={() => pickOperation(item.operation)}
+                >
+                  <div className="opHead">
+                    <strong>{item.title}</strong>
+                    {operation === item.operation && <Check />}
+                  </div>
+                  <span>{item.summary}</span>
+                </button>
+              ))}
+            </div>
+            {search && <p role="status">Selected method · {spec?.title}</p>}
+          </>
         )}
 
         <label>
@@ -494,6 +564,45 @@ export function AnalyzeModal({
           />
         </label>
 
+        {pairOp && (
+          <div className="parameterGrid">
+            {[
+              [colA, setColA],
+              [colB, setColB],
+            ].map(([v, change], i) => (
+              <label key={i}>
+                {operation === "column.goodness"
+                  ? i
+                    ? "Expected counts"
+                    : "Observed counts"
+                  : i
+                    ? "Column B"
+                    : "Column A"}
+                <select
+                  value={String(v)}
+                  onChange={(e) =>
+                    (change as (v: string) => void)(e.target.value)
+                  }
+                >
+                  {colList.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+            {colA === colB && <p>Choose two distinct columns.</p>}
+          </div>
+        )}
+        {spec && (
+          <ParameterFields
+            operation={operation}
+            values={parameters}
+            defaults={spec.defaultOptions}
+            change={setParameters}
+          />
+        )}
         {schema.kind === "multipleVariables" && (
           <>
             {operation === "variables.correlation" && (
@@ -508,7 +617,7 @@ export function AnalyzeModal({
                 </select>
               </label>
             )}
-            {operation === "variables.pca" && (
+            {(operation === "variables.pca" || matrixOp) && (
               <label className="checkRow">
                 <input
                   type="checkbox"
@@ -518,7 +627,7 @@ export function AnalyzeModal({
                 Standardize variables to unit variance
               </label>
             )}
-            {isSingleResponseReg && (
+            {(isSingleResponseReg || isFactorial) && (
               <label>
                 {isLogistic
                   ? "Response variable (0/1)"
@@ -616,8 +725,12 @@ export function AnalyzeModal({
             )}
             <fieldset>
               <legend>
-                {isRegression ? "Predictors" : "Continuous variables"} ·{" "}
-                {chosen.length} selected
+                {isFactorial
+                  ? "Categorical factors"
+                  : isRegression
+                    ? "Predictors"
+                    : "Continuous variables"}{" "}
+                · {chosen.length} selected
               </legend>
               <div className="variableChoice">
                 {choices.map((v) => (
@@ -675,11 +788,13 @@ export function AnalyzeModal({
             )}
             <p>
               {invalidVariables
-                ? isCox
-                  ? "Choose distinct Time and Event (0/1) variables and 1–126 predictors."
-                  : isSingleResponseReg
-                    ? "Choose a numeric response and 1–127 predictors."
-                    : "Choose 2–128 continuous variables."
+                ? isFactorial
+                  ? "Choose a continuous response and 2–6 categorical factors."
+                  : isCox
+                    ? "Choose distinct Time and Event (0/1) variables and 1–126 predictors."
+                    : isSingleResponseReg
+                      ? "Choose a numeric response and 1–127 predictors."
+                      : "Choose 2–128 continuous variables."
                 : "Only rows with complete, included values for the selected variables will be analyzed."}
             </p>
           </>
@@ -1223,7 +1338,15 @@ export function AnalyzeModal({
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" disabled={invalidVariables} className="primary">
+          <button
+            type="submit"
+            disabled={
+              invalidVariables ||
+              (pairOp && colA === colB) ||
+              !matches.some((a) => a.operation === operation)
+            }
+            className="primary"
+          >
             {editing ? "Save & recompute" : "Run analysis"}
           </button>
         </div>

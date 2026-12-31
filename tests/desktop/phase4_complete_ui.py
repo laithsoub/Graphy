@@ -63,7 +63,7 @@ with sync_playwright() as pw:
 
     # Configure Binary Logistic Regression using calculated threshold column & explicit reference level "Drug"
     click("Analyze")
-    expect(page.locator(".opItem")).to_have_count(6)
+    expect(page.locator(".opItem")).to_have_count(10)
     page.locator(".opItem").filter(has_text="Binary logistic regression").click()
     page.get_by_label("Response variable (0/1)").select_option("calc6")
     page.locator(".variableChoice label").filter(has_text="Arm").click()

@@ -506,13 +506,201 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
       "Exact baseline-crossing trapezoidal positive/negative/net AUC, replicate SE and peak table.",
     defaultOptions: { baseline: 0, ignorePeaksBelow: 0 },
   },
+  {
+    operation: "column.frequency",
+    version: 1,
+    schema: "column",
+    title: "Frequency distribution",
+    summary:
+      "Pool the range across samples. Bins include their left edge and the last bin includes the maximum.",
+    defaultOptions: { bins: 10 },
+  },
+  {
+    operation: "column.qq",
+    version: 1,
+    schema: "column",
+    title: "Normal Q–Q plot",
+    summary:
+      "Compare ordered observations with normal quantiles using sample mean and SD.",
+    defaultOptions: {},
+  },
+  {
+    operation: "column.goodness",
+    version: 1,
+    schema: "column",
+    title: "Observed vs. expected",
+    summary:
+      "Pearson goodness of fit. Match counts by row, omitting incomplete pairs. Expected totals must equal observed totals.",
+    defaultOptions: {},
+  },
+  {
+    operation: "column.stack",
+    version: 1,
+    schema: "column",
+    title: "Stack of P values",
+    summary: "Adjust all included P values together as one family.",
+    defaultOptions: { alpha: 0.05, correction: "bh" },
+  },
+  {
+    operation: "xy.calculus",
+    version: 1,
+    schema: "xy",
+    title: "Smooth, differentiate and integrate",
+    summary:
+      "Sort included row means by X. Smooth with a centered, edge-truncated mean. Differentiate and integrate the unsmoothed means across gaps. Dates use days.",
+    defaultOptions: { window: 3 },
+  },
+  {
+    operation: "variables.parallel",
+    version: 1,
+    schema: "multipleVariables",
+    title: "PCA parallel analysis",
+    summary:
+      "Retain consecutive components exceeding the 95th percentile of independently permuted columns.",
+    defaultOptions: { iterations: 100, seed: 42 },
+  },
+  {
+    operation: "variables.hierarchical",
+    version: 1,
+    schema: "multipleVariables",
+    title: "Hierarchical clustering",
+    summary:
+      "Cluster complete cases by Euclidean distance. Return leaf order and all merges.",
+    defaultOptions: { clusters: 2, linkage: "ward" },
+  },
+  {
+    operation: "variables.kmeans",
+    version: 1,
+    schema: "multipleVariables",
+    title: "K-means clustering",
+    summary:
+      "Seeded K-means++ starts with Euclidean distance. Return membership and centers in original units.",
+    defaultOptions: { clusters: 2, seed: 42, starts: 10 },
+  },
+  {
+    operation: "column.ratio",
+    version: 1,
+    schema: "column",
+    title: "Ratio paired t test",
+    summary:
+      "Two-sided t test on log A/B for complete positive pairs with a 95% confidence interval.",
+    defaultOptions: {},
+  },
+  {
+    operation: "column.agreement",
+    version: 1,
+    schema: "column",
+    title: "Bland–Altman plot",
+    summary:
+      "Compare paired methods using mean difference and limits of agreement at ±1.96 SD.",
+    defaultOptions: {},
+  },
+  {
+    operation: "column.ks",
+    version: 1,
+    schema: "column",
+    title: "Two-sample Kolmogorov–Smirnov",
+    summary:
+      "Two-sided comparison of two independent continuous distributions.",
+    defaultOptions: {},
+  },
+  {
+    operation: "column.friedman",
+    version: 1,
+    schema: "column",
+    title: "Friedman test",
+    summary:
+      "Match all populated columns by row. Use complete blocks and correct for ties. Report Kendall’s W.",
+    defaultOptions: {},
+  },
+  {
+    operation: "column.pairwise",
+    version: 1,
+    schema: "column",
+    title: "Pairwise comparisons",
+    summary:
+      "Compare all independent samples using unequal-variance methods or rank-based Dunn tests.",
+    defaultOptions: { postHoc: "gamesHowell" },
+  },
+  {
+    operation: "grouped.screen",
+    version: 1,
+    schema: "grouped",
+    title: "Multiple tests by row",
+    summary:
+      "Compare two groups of raw replicates, adjust across rows and plot log₂ fold change against adjusted P. Paired methods match subcolumns.",
+    defaultOptions: { correction: "bh", alpha: 0.05, screenMethod: "welch" },
+  },
+  {
+    operation: "contingency.trend",
+    version: 1,
+    schema: "contingency",
+    title: "Chi-square for trend",
+    summary:
+      "Cochran–Armitage test of the first outcome across equally spaced, ordered rows. Use two outcome columns.",
+    defaultOptions: {},
+  },
+  {
+    operation: "survival.comparison",
+    version: 1,
+    schema: "survival",
+    title: "Survival trend and risk sets",
+    summary:
+      "Log-rank trend in column order and numbers at risk. Two groups also yield hazard ratios assuming proportional hazards.",
+    defaultOptions: {},
+  },
+  {
+    operation: "variables.factorial",
+    version: 1,
+    schema: "multipleVariables",
+    title: "Three-way and multifactor ANOVA",
+    summary:
+      "Full factorial Type III model with all interactions. Use independent cases, replicated data and every combination of factor levels.",
+    defaultOptions: {},
+  },
+  {
+    operation: "column.power",
+    version: 1,
+    schema: "column",
+    title: "Sample size and power",
+    summary:
+      "Two-sided t test planning. N is per independent group or the number of pairs. Uses design parameters only.",
+    defaultOptions: {
+      n: 30,
+      power: 0.8,
+      alpha: 0.05,
+      effect: 0.5,
+      design: "independent",
+    },
+  },
+  {
+    operation: "column.monte_carlo",
+    version: 1,
+    schema: "column",
+    title: "Monte Carlo simulation",
+    summary:
+      "Simulate pooled t tests for two independent normal groups with unit SD. The table values are ignored.",
+    defaultOptions: {
+      iterations: 1000,
+      seed: 42,
+      n: 30,
+      alpha: 0.05,
+      effect: 0.5,
+    },
+  },
+  {
+    operation: "contingency.simulate",
+    version: 1,
+    schema: "contingency",
+    title: "Simulate 2 × 2 table",
+    summary:
+      "Generate independent binomial event counts for two groups using the parameters below. The source counts are ignored.",
+    defaultOptions: { nA: 50, nB: 50, probA: 0.3, probB: 0.5, seed: 42 },
+  },
 ];
 
 export type ValueModeOption =
-  | "replicates"
-  | "meanSdN"
-  | "meanSemN"
-  | "meanUpperLower";
+  "replicates" | "meanSdN" | "meanSemN" | "meanUpperLower";
 
 export function subcolumnLabel(
   band: Band,
@@ -520,8 +708,10 @@ export function subcolumnLabel(
   schemaKind?: Kind,
 ): string {
   const mode = band.layout?.mode;
-  if (mode === "meanSdN") return ["Mean", "SD", "N"][subIndex] ?? `${subIndex + 1}`;
-  if (mode === "meanSemN") return ["Mean", "SEM", "N"][subIndex] ?? `${subIndex + 1}`;
+  if (mode === "meanSdN")
+    return ["Mean", "SD", "N"][subIndex] ?? `${subIndex + 1}`;
+  if (mode === "meanSemN")
+    return ["Mean", "SEM", "N"][subIndex] ?? `${subIndex + 1}`;
   if (mode === "meanUpperLower")
     return ["Mean", "+Err", "-Err"][subIndex] ?? `${subIndex + 1}`;
   return `${schemaKind === "nested" ? "Sub" : "R"}${subIndex + 1}`;
