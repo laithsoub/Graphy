@@ -13,6 +13,7 @@ import {
 import { native, rpc } from "./bridge";
 
 type SettingsState = {
+  runNumber?: number;
   repo: string;
   source: "actions" | "releases";
   workflow: string;
@@ -93,7 +94,13 @@ export function SettingsModal({ onClose, notify }: Props) {
       .catch((e) => setError(String(e)));
   }, []);
 
+  useEffect(() => {
+    setUpdateInfo(null);
+    setInstallInfo(null);
+  }, [repo, workflow, source, branch, artifactName, tokenInput]);
   async function save(e?: FormEvent) {
+    setUpdateInfo(null);
+    setInstallInfo(null);
     e?.preventDefault();
     setError("");
     setSaving(true);
@@ -128,6 +135,8 @@ export function SettingsModal({ onClose, notify }: Props) {
       });
       setSettings(updated);
       setTokenInput("");
+      setUpdateInfo(null);
+      setInstallInfo(null);
       notify("Stored GitHub token removed");
     } catch (err) {
       setError(String(err));
@@ -207,9 +216,12 @@ export function SettingsModal({ onClose, notify }: Props) {
 
         <div className="versionBanner">
           <div>
-            <strong>Graphy {settings?.currentVersion ?? "0.4.3"}</strong>
+            <strong>Graphy {settings?.currentVersion ?? "0.5.0"}</strong>
             <span>
-              Build commit:{" "}
+              {" "}
+              {settings?.runNumber && (
+                <span>Build #{settings.runNumber} · </span>
+              )}
               <code>{settings?.currentShortCommit ?? "…"}</code>
             </span>
           </div>
@@ -346,10 +358,14 @@ export function SettingsModal({ onClose, notify }: Props) {
               <strong>{updateInfo.latestLabel}</strong>
               <span
                 className={
-                  updateInfo.updateAvailable ? "badge stale ml-auto" : "badge clean ml-auto"
+                  updateInfo.updateAvailable
+                    ? "badge stale ml-auto"
+                    : "badge clean ml-auto"
                 }
               >
-                {updateInfo.updateAvailable ? "Update available" : "Up to date"}
+                {updateInfo.updateAvailable
+                  ? "Update available"
+                  : "No newer successful build"}
               </span>
             </div>
             {updateInfo.summary && <p>{updateInfo.summary}</p>}
@@ -357,27 +373,35 @@ export function SettingsModal({ onClose, notify }: Props) {
               <span>Artifact: {updateInfo.artifactName}</span>
               <span>Size: {formatBytes(updateInfo.sizeBytes)}</span>
               {updateInfo.publishedAt && (
-                <span>Built: {new Date(updateInfo.publishedAt).toLocaleString()}</span>
+                <span>
+                  Built: {new Date(updateInfo.publishedAt).toLocaleString()}
+                </span>
               )}
             </div>
-            <div className="flex items-center gap-2 mt-2">
-              <button
-                type="button"
-                className="primary"
-                disabled={installing}
-                onClick={() => void downloadAndInstall(true)}
-              >
-                {installing ? <Loader2 className="spin" /> : <Download />}
-                Download &amp; run installer
-              </button>
-              <button
-                type="button"
-                disabled={installing}
-                onClick={() => void downloadAndInstall(false)}
-              >
-                Download only
-              </button>
-            </div>
+            {updateInfo.requiresTokenForDownload && !updateInfo.hasToken && (
+              <p>Add an Actions read token above to download this build.</p>
+            )}
+            {updateInfo.updateAvailable &&
+              (!updateInfo.requiresTokenForDownload || updateInfo.hasToken) && (
+                <div className="flex items-center gap-2 mt-2">
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={installing}
+                    onClick={() => void downloadAndInstall(true)}
+                  >
+                    {installing ? <Loader2 className="spin" /> : <Download />}
+                    Download &amp; run installer
+                  </button>
+                  <button
+                    type="button"
+                    disabled={installing}
+                    onClick={() => void downloadAndInstall(false)}
+                  >
+                    Download only
+                  </button>
+                </div>
+              )}
           </div>
         )}
 
@@ -395,6 +419,7 @@ export function SettingsModal({ onClose, notify }: Props) {
           </div>
         )}
 
+        {native && <PrismSettings />}
         <div className="actions flex justify-end gap-2">
           <button type="button" onClick={onClose}>
             Done
@@ -402,5 +427,68 @@ export function SettingsModal({ onClose, notify }: Props) {
         </div>
       </form>
     </div>
+  );
+}
+
+function PrismSettings() {
+  const key = "graphy.prismClass";
+  const [id, setId] = useState(() => localStorage.getItem(key) ?? "");
+  const [manual, setManual] = useState(Boolean(id));
+  const [message, report] = useState("");
+  async function detect() {
+    const clsid = manual ? id.trim().replace(/^\{([\da-f-]+)\}$/i, "$1") : "";
+    if (manual && !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(clsid)) {
+      report("Enter a valid CLSID, with or without braces.");
+      return;
+    }
+    try {
+      report("Checking local registration…");
+      const info = await rpc<string>({
+        op: "tableTool",
+        task: "detect",
+        clsid,
+      });
+      localStorage.setItem(key, clsid);
+      report(info);
+    } catch (e) {
+      report(String(e));
+    }
+  }
+  return (
+    <details className="tokenBox">
+      <summary className="cursor-pointer">GraphPad Prism registration</summary>
+      <p>
+        Check which document server Windows can find. This diagnostic does not
+        enable editable Office objects. Office transfer currently sends a vector
+        picture.
+      </p>
+      <label className="checkRow">
+        <input
+          type="checkbox"
+          checked={manual}
+          onChange={(e) => {
+            setManual(e.target.checked);
+            report("");
+          }}
+        />{" "}
+        Check a specific Prism CLSID
+      </label>
+      {manual && (
+        <label>
+          Prism CLSID
+          <input
+            value={id}
+            onChange={(e) => {
+              setId(e.target.value);
+              report("");
+            }}
+          />
+        </label>
+      )}
+      <button type="button" onClick={detect}>
+        {manual ? "Save and check CLSID" : "Save and detect automatically"}
+      </button>
+      <p role="status">{message}</p>
+    </details>
   );
 }

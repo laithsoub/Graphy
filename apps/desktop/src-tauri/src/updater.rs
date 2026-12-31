@@ -282,6 +282,7 @@ fn public_settings_json(s: &StoredSettings) -> Value {
         "hasToken": s.token_protected.is_some(),
         "tokenHint": s.token_hint,
         "currentVersion": BUILD_VERSION,
+        "runNumber": env!("GRAPHY_RUN_NUMBER").parse::<u64>().ok(),
         "currentCommit": BUILD_SHA,
         "currentShortCommit": BUILD_SHORT_SHA,
     })
@@ -387,6 +388,23 @@ fn github_get_json(agent: &ureq::Agent, url: &str, token: Option<&str>) -> Resul
     }
 }
 
+// Actions returns a redirect using the GitHub API media type. Release assets
+// require the binary media type to select the file rather than its metadata.
+fn download_accept(url: &str) -> &'static str {
+    if url.contains("/actions/artifacts/") {
+        "application/vnd.github+json"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn newer_build(local: &str, installed: Option<u64>, remote: &str, number: u64) -> bool {
+    !remote.is_empty()
+        && local != "dev"
+        && !local.eq_ignore_ascii_case(remote)
+        && installed.is_none_or(|n| number > n)
+}
+
 pub fn check_update(config_dir: &Path) -> Result<Value, String> {
     let stored = load_stored(config_dir);
     let token = match stored.token_protected.as_deref() {
@@ -435,11 +453,6 @@ pub fn check_update(config_dir: &Path) -> Result<Value, String> {
                     a["name"].as_str() == Some(stored.artifact_name.as_str())
                         && a["expired"].as_bool() != Some(true)
                 })
-                .or_else(|| {
-                    artifacts
-                        .iter()
-                        .find(|a| a["expired"].as_bool() != Some(true))
-                })
                 .ok_or("Latest successful build has no unexpired Windows installer artifact.")?;
 
             let download_url = artifact["archive_download_url"]
@@ -455,8 +468,15 @@ pub fn check_update(config_dir: &Path) -> Result<Value, String> {
                 .and_then(|d| d.strip_prefix("sha256:"))
                 .map(str::to_owned);
 
-            let update_available =
-                !head_sha.is_empty() && BUILD_SHA != "dev" && !head_sha.eq_ignore_ascii_case(BUILD_SHA);
+            let installed = if stored.repo.eq_ignore_ascii_case(DEFAULT_REPO)
+                && stored.workflow == DEFAULT_WORKFLOW
+                && stored.branch == DEFAULT_BRANCH
+            {
+                env!("GRAPHY_RUN_NUMBER").parse().ok()
+            } else {
+                None
+            };
+            let update_available = newer_build(BUILD_SHA, installed, &head_sha, run_number);
 
             Ok(json!({
                 "source": "actions",
@@ -601,7 +621,7 @@ pub fn install_update(
     let mut req = agent
         .get(&input.download_url)
         .set("User-Agent", &format!("Graphy/{BUILD_VERSION}"))
-        .set("Accept", "application/octet-stream")
+        .set("Accept", download_accept(&input.download_url))
         .set("X-GitHub-Api-Version", "2022-11-28");
     if let Some(tok) = token.as_deref() {
         req = req.set("Authorization", &format!("Bearer {tok}"));
@@ -612,6 +632,7 @@ pub fn install_update(
             "GitHub denied the artifact download{}. Confirm your fine-grained PAT grants Repository permissions: Actions (Read-only), Contents (Read-only), and Metadata (Read-only).",
             github_error_detail(resp)
         ),
+        ureq::Error::Status(415, _) => "GitHub rejected the download format (HTTP 415). Check the update channel and try again.".to_string(),
         other => format!("Update download failed: {other}"),
     })?;
 
@@ -634,6 +655,9 @@ pub fn install_update(
         first_resp
     };
 
+    if final_resp.status() != 200 {
+        return Err("Unexpected response from the download server.".into());
+    }
     let updates_dir = cache_dir.join("updates");
     fs::create_dir_all(&updates_dir)
         .map_err(|e| format!("Could not create updates cache folder: {e}"))?;
@@ -782,6 +806,25 @@ fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn actions_and_release_downloads_negotiate_different_formats() {
+        let api = "https://api.github.com/repos/laithsoub/Graphy";
+        assert_eq!(
+            download_accept(&format!("{api}/actions/artifacts/18279104451/zip")),
+            "application/vnd.github+json"
+        );
+        assert_eq!(
+            download_accept(&format!("{api}/releases/assets/123")),
+            "application/octet-stream"
+        );
+    }
+    #[test]
+    fn only_a_newer_successful_build_is_an_update() {
+        assert!(!newer_build("fd57696", Some(12), "FD57696", 12));
+        assert!(!newer_build("fd57696", Some(12), "older", 11));
+        assert!(newer_build("fd57696", Some(12), "newer", 13));
+        assert!(newer_build("fd57696", None, "newer", 13));
+    }
     #[test]
     fn http_agent_initializes_native_tls() {
         let agent = http_agent().expect("native-tls connector must initialize");

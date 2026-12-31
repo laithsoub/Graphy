@@ -79,7 +79,7 @@ aside {
   padding: 0 14px;
   user-select: none;
 }
-.hideNav aside {
+.hideNav > aside {
   display: none;
 }
 .brand {
@@ -556,7 +556,7 @@ kbd {
   header {
     padding: 0 10px;
   }
-  main.hideNav aside {
+  main.hideNav > aside {
     display: flex;
     position: fixed;
     z-index: 9;
@@ -1380,3 +1380,174 @@ aside button.simulateSideBtn:hover {
   color: #ffffff;
 }
 
+
+.sheetEditor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.sheetEditor .titleRow input {
+  font-size: 23px;
+  font-weight: 650;
+  max-width: 60%;
+  flex: 1;
+  min-width: 0;
+}
+.sheetEditor .titleRow input:hover {
+  outline: 1px solid #cbd5e1;
+}
+.noteGrid,
+.composition {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  min-height: 0;
+  flex: 1;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+  overflow: hidden;
+}
+.noteGrid {
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 36%);
+}
+.noteGrid > *,
+.layoutControls {
+  padding: 22px;
+  overflow: auto;
+}
+.noteGrid > label {
+  display: flex;
+  flex-direction: column;
+}
+.noteGrid textarea {
+  flex: 1;
+  resize: none;
+  padding: 15px 0;
+  font-weight: 400;
+  font-size: 15px;
+  line-height: 1.75;
+}
+.noteGrid > div,
+.layoutControls {
+  border-left: 1px solid var(--line);
+}
+.sheetEditor p {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--dim);
+  margin: 7px 0 15px;
+}
+.constantRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr 34px;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.constantRow input,
+.layoutControls input {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  height: 34px;
+  padding: 0 10px;
+  width: 100%;
+}
+.layoutControls h3 {
+  margin-top: 22px;
+  margin-bottom: 8px;
+  font-weight: 650;
+}
+.layoutControls h3:first-child {
+  margin-top: 0;
+}
+.layoutControls button {
+  width: 100%;
+  justify-content: start;
+  padding: 0 4px;
+  color: #116c64;
+}
+.layoutControls select {
+  margin-bottom: 8px;
+}
+.pageArea {
+  min-width: 0;
+  background: #e8eef3;
+  overflow: auto;
+}
+.pageBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  background: white;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: auto;
+}
+.paper {
+  position: relative;
+  background: white;
+  margin: 20px auto;
+  box-shadow: 0 3px 14px #18314025;
+  touch-action: none;
+}
+.paper img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.emptyPaper {
+  position: absolute;
+  inset: 30px;
+  display: grid;
+  place-items: center;
+  color: #718096;
+  border: 1px dashed #c3ceda;
+}
+.panelBox {
+  position: absolute;
+  cursor: move;
+  touch-action: none;
+}
+.panelBox.chosen,
+.panelBox:hover {
+  outline: 1.5px solid #189988;
+}
+.panelBox i {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  bottom: -5px;
+  right: -5px;
+  background: var(--green);
+  cursor: nwse-resize;
+  opacity: 0;
+}
+.panelBox.chosen i {
+  opacity: 1;
+}
+@media (max-width: 1150px) {
+  .graphWorkspace .titleRow {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 85px;
+    gap: 4px;
+    padding-block: 6px;
+  }
+  .graphWorkspace .titleRow button {
+    padding-inline: 4px;
+  }
+  .composition {
+    grid-template-columns: minmax(0, 1fr) 215px;
+  }
+  .layoutControls {
+    padding: 14px;
+  }
+}

@@ -4,9 +4,8 @@ import {
   ChevronDown,
   ChevronRight,
   Table2,
-  FileText,
+  Compass,
   ChartNoAxesCombined,
-  PanelsTopLeft,
   FolderOpen,
   Save,
   Plus,
@@ -51,6 +50,8 @@ import {
   type Session,
 } from "./model";
 import { native, rpc, download, recovery, subscribeSession } from "./bridge";
+import { SheetList, SheetEditor, CopyDialog } from "./Sheets";
+import { FileTools } from "./Publish";
 import { Grid } from "./Grid";
 import { VariableEditor, initialVariables } from "./VariableEditor";
 import { FormulaEditor } from "./FormulaEditor";
@@ -58,6 +59,7 @@ import { AnalyzeModal } from "./AnalyzeModal";
 import { DataToolsModal, type DataToolTab } from "./DataToolsModal";
 import { ResultView } from "./ResultView";
 import { GraphView } from "./graphs/GraphView";
+import { firstLaunch, Tours, type TourMode } from "./Tours";
 import { SettingsModal } from "./SettingsModal";
 import logo from "../graphy.svg";
 import "./styles.css";
@@ -96,10 +98,6 @@ const icons = {
   partsOfWhole: ChartPie,
   multipleVariables: Columns3Cog,
 };
-const emptyFamilies = [
-  ["Info sheets", FileText],
-  ["Layouts", PanelsTopLeft],
-] as const;
 const help = [
   ["Move selection", "Arrow keys"],
   ["Extend selection", "Shift + arrows"],
@@ -117,6 +115,7 @@ function App() {
   const [session, setSession] = useState<Session>();
   const [active, setActive] = useState("");
   const [modal, setModal] = useState<Modal>();
+  const [tools, setTools] = useState<"pipeline" | "files">();
   const [showSettings, setShowSettings] = useState(false);
   const [dataTools, setDataTools] = useState<{
     source?: DataNode;
@@ -156,6 +155,13 @@ function App() {
   const [collapsed, setCollapsed] = useState(false);
   const [resultsCollapsed, setResultsCollapsed] = useState(false);
   const [graphsCollapsed, setGraphsCollapsed] = useState(false);
+  const [tour, setTour] = useState<TourMode>(() =>
+    firstLaunch() ? "welcome" : undefined,
+  );
+  function guides() {
+    setHidden(innerWidth <= 920);
+    setTour("menu");
+  }
   const [hidden, setHidden] = useState(false);
   const [notice, setNotice] = useState("");
   const [status, setStatus] = useState("Local workspace");
@@ -171,13 +177,11 @@ function App() {
   const graphNodes: GraphNode[] = doc ? doc.nodes.filter(isGraphNode) : [];
 
   const selectedNode =
-    doc?.nodes.find(
-      (n) =>
-        n.id === active && (isDataNode(n) || isResultNode(n) || isGraphNode(n)),
-    ) ??
+    doc?.nodes.find((n) => n.id === active && n.payload.kind !== "analysis") ??
     dataNodes[0] ??
     graphNodes[0] ??
-    resultNodes[0];
+    resultNodes[0] ??
+    doc?.nodes.find((n) => n.payload.kind !== "analysis");
 
   const activeDataNode =
     selectedNode && isDataNode(selectedNode) ? selectedNode : undefined;
@@ -267,12 +271,19 @@ function App() {
         const results = nodes.filter(isResultNode);
         const graphs = nodes.filter(isGraphNode);
         const createdTable =
+          input.op === "tableTool" ||
           input.op === "create" ||
           input.op === "filterTable" ||
           input.op === "reshapeTable" ||
           input.op === "simulateData" ||
           (input.op === "transformTable" && !input.inPlace);
-        if (createdTable) {
+        if (input.op === "putSheet" && !input.id) {
+          setActive(nodes.at(-1)?.id ?? "");
+        } else if (input.op === "copyPipeline") {
+          setActive(String(input.target));
+          setResultsCollapsed(false);
+          setGraphsCollapsed(false);
+        } else if (createdTable) {
           setActive(datas[datas.length - 1]?.id ?? "");
           setCollapsed(false);
         } else if (input.op === "createGraph") {
@@ -304,11 +315,7 @@ function App() {
           setEpoch((v) => v + 1);
         } else {
           setActive((old) =>
-            nodes.some(
-              (n) =>
-                n.id === old &&
-                (isDataNode(n) || isResultNode(n) || isGraphNode(n)),
-            )
+            nodes.some((n) => n.id === old && n.payload.kind !== "analysis")
               ? old
               : (datas[0]?.id ?? graphs[0]?.id ?? results[0]?.id ?? ""),
           );
@@ -372,12 +379,18 @@ function App() {
 
   useEffect(() => {
     function globalKey(e: KeyboardEvent) {
+      if (e.key === "F1" && !document.querySelector(".shade")) {
+        e.preventDefault();
+        guides();
+        return;
+      }
       if (e.key === "Escape") {
         setModal(undefined);
         setAnalyzeState(null);
         setDataTools(null);
         setFormulaState(undefined);
         setShowSettings(false);
+        setTools(undefined);
         setMenu(false);
         return;
       }
@@ -386,6 +399,7 @@ function App() {
         analyzeState ||
         dataTools ||
         formulaState ||
+        tools ||
         showSettings ||
         !(e.ctrlKey || e.metaKey)
       )
@@ -393,14 +407,22 @@ function App() {
       const k = e.key.toLowerCase();
       if (k === "s") {
         e.preventDefault();
-        if (e.target instanceof HTMLInputElement) e.target.blur();
+        if (
+          e.target instanceof HTMLInputElement ||
+          e.target instanceof HTMLTextAreaElement
+        )
+          e.target.blur();
         void save();
       }
       if (k === "o") {
         e.preventDefault();
         open();
       }
-      if (e.target instanceof HTMLInputElement) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
+      )
+        return;
       if (k === "y" || k === "z") {
         e.preventDefault();
         const redo = k === "y" || e.shiftKey;
@@ -631,20 +653,22 @@ function App() {
             </div>
           )}
 
-          {emptyFamilies.map(([famLabel, Icon]) => (
-            <div
-              key={famLabel}
-              className="family empty"
-              title="No sheets in this family"
-            >
-              <ChevronRight />
-              <Icon />
-              {famLabel}
-              <span>0</span>
-            </div>
-          ))}
+          <SheetList
+            session={session}
+            change={change}
+            active={active}
+            select={setActive}
+          />
         </nav>
         <div className="sideFooter">
+          <button
+            className="shortcuts"
+            onClick={guides}
+            title="Guided tours · F1"
+          >
+            <Compass />
+            Guided tours
+          </button>
           <button className="shortcuts" onClick={() => setShowSettings(true)}>
             <Settings />
             Settings &amp; updates
@@ -692,6 +716,15 @@ function App() {
             >
               <FilePlus2 />
             </button>
+            {native && (
+              <button
+                onClick={() => setTools("files")}
+                title="Excel, CSV, TSV and Prism tables"
+              >
+                <Table2 />
+                Table files
+              </button>
+            )}
             <button onClick={open} title="Open project · Ctrl+O">
               <FolderOpen />
               Open
@@ -724,7 +757,17 @@ function App() {
             />
           </div>
         </header>
-        {activeDataNode && shape ? (
+        {selectedNode &&
+        (selectedNode.payload.kind === "info" ||
+          selectedNode.payload.kind === "layout") ? (
+          <SheetEditor
+            key={selectedNode.id}
+            session={session}
+            node={selectedNode}
+            change={change}
+            notify={notify}
+          />
+        ) : activeDataNode && shape ? (
           <article>
             <div className="titleRow flex items-center">
               <h1
@@ -750,6 +793,9 @@ function App() {
                     >
                       <PenLine />
                       Rename table
+                    </button>
+                    <button onClick={() => setTools("pipeline")}>
+                      Wand · Copy pipeline
                     </button>
                     <button onClick={() => dialog("delete")}>
                       <Trash2 />
@@ -887,6 +933,25 @@ function App() {
           </div>
         )}
       </section>
+      {tools === "pipeline" && activeDataNode && (
+        <CopyDialog
+          session={session}
+          node={activeDataNode}
+          change={change}
+          close={() => setTools(undefined)}
+          notify={notify}
+        />
+      )}
+      {tools === "files" && (
+        <FileTools
+          change={change}
+          id={activeDataNode?.id}
+          kind={shape?.kind}
+          close={() => setTools(undefined)}
+          notify={notify}
+        />
+      )}
+      {tour && <Tours mode={tour} setMode={setTour} />}
       {showSettings && (
         <SettingsModal onClose={() => setShowSettings(false)} notify={notify} />
       )}
@@ -973,21 +1038,21 @@ function App() {
               <p>
                 Remove “{activeDataNode?.title}” and its data from this project?
                 {hasLinkedDependents
-                  ? " Linked statistical analyses, graphs, and result sheets will also be removed."
+                  ? " Linked analyses, graphs, layouts and results will also be removed."
                   : ""}{" "}
                 You can undo this change.
               </p>
             ) : modal === "deleteAnalysis" ? (
               <p>
-                Remove “{deleteTarget?.title}” and its result tabs from this
-                project? Your source data table remains intact and you can undo
-                this change.
+                Remove “{deleteTarget?.title}”, its result tabs and any
+                dependent graphs and layouts from this project? Your source data
+                table remains intact and you can undo this change.
               </p>
             ) : modal === "deleteGraph" ? (
               <p>
-                Remove graph “{deleteTarget?.title}” from this project? Your
-                source data table and results remain intact and you can undo
-                this change.
+                Remove graph “{deleteTarget?.title}” and its dependent layouts?
+                Your source data table and results remain intact and you can
+                undo this change.
               </p>
             ) : (
               <label>
@@ -1065,7 +1130,9 @@ function App() {
                         key={kind}
                         name="groups"
                         type="number"
-                        min={kind === "contingency" || kind === "nested" ? 2 : 1}
+                        min={
+                          kind === "contingency" || kind === "nested" ? 2 : 1
+                        }
                         max="2048"
                         defaultValue={
                           kind === "contingency" || kind === "survival" ? 2 : 3

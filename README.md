@@ -1,8 +1,10 @@
 # Graphy
 
-Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.4.3 completes Phase 4 of the [architecture plan](docs/architecture/workspace.md).
+Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.5.0 starts Phase 5 of the [architecture plan](docs/architecture/workspace.md).
 
 ## Try it
+
+**First time here?** Select **Start tour** on the welcome card. Press **F1** or choose **Guided tours** at any time. The available walkthroughs follow the active sheet. On a table, try **Make your first graph**, then reopen the guides on the graph to explore the inspector.
 
 The first launch opens a synthetic inhibition study. Switch between **Dose response**, **Cell viability** and **Time course** to see XY, Column and Grouped tables. Click **New table** to enter your own data, **Simulate data** to generate seeded synthetic datasets, **Data tools** to transform, filter or reshape tables, **Analyze** to run offline statistical analyses across all 21 operations, **New graph** to create a selectable vector figure, or open **Settings & updates** to fetch the latest Windows build from GitHub using a fine-grained Personal Access Token.
 
@@ -21,9 +23,17 @@ The first launch opens a synthetic inhibition study. Switch between **Dose respo
 - Click **New graph** on any Data Table or Result sheet to open the custom vector graph scene (no off-the-shelf chart libraries). Switch between **Bar**, **Stacked bar**, **Pie**, **Box & whisker**, **Violin (KDE)**, **Scatter / XY** and **Bubble** plots; configure Linear, Log10 or Log2 scales, multi-segment axis breaks, SD/SEM/95% CI/Range error bars, series styling, live DAG scalar hooks and significance brackets; double-click any data point or slice (or click **Jump to cell**) to jump straight to its exact row and column in the source Data Table; and export standalone vector `.svg`.
 - Open **Settings & updates** to configure the GitHub repository/channel (GitHub Actions Windows CI builds or Releases) and store your fine-grained PAT encrypted locally with Windows DPAPI (never written into `.graphy` files) to check, download, SHA-256 verify, and launch the latest Windows installer.
 - Double-click a column header to rename it. Edit a cell by typing, double-clicking or pressing F2. Use **Ctrl+Z** and **Ctrl+Y** for undo and redo.
-- **Save project** writes a versioned Graphy JSON file (v3 with calculated columns, v2 otherwise, with support for opening v1 files) with the extension `.graphy`. **Open** restores `.graphy` files (table schemas, data, exclusions, row IDs, analysis definitions, graph definitions and validated result caches) and imports **GraphPad Prism `.pzfx` XML** projects (OneWay, XY, TwoWay, Nested, Survival, Contingency and PartsOfWhole tables with titles and exclusion flags).
+- **Save project** writes a `.graphy` project. Projects with Info sheets or layouts use a compressed v4 document on Windows. Older projects retain JSON v2 or v3, and v1 can still be opened. **Open** restores `.graphy` files (table schemas, data, exclusions, row IDs, analysis definitions, graph definitions and validated result caches) and imports **GraphPad Prism `.pzfx` XML** projects (OneWay, XY, TwoWay, Nested, Survival, Contingency and PartsOfWhole tables with titles and exclusion flags).
 
-This build completes Phase 4 (all 8 Prism table schemas, 21 offline statistical operations, live calculated columns, pure-Rust data wrangling & simulation, and interactive vector graphs). Multi-graph Layouts, Info sheets, Prism/Office OLE/EMF interoperability and publication exports are planned for Phase 5.
+## Figures and data exchange
+
+- Click **Table files** to import Excel, CSV or TSV. Export one table to Excel or delimited text, or export Column, XY and Grouped measurements to Prism XML. Review exclusion flags and values before sharing.
+- Create an **Info sheet** and add a constant called `Batch`. Create a **Layout**, select one or more graphs, then link the Info sheet and enter `Batch {{Batch}}` as the caption. Drag a panel to move it or drag its corner to resize it.
+- Use **Magic** on a graph to copy its style. Use **Table options → Wand** to copy linked analyses and graphs to a compatible table.
+- Choose **Export** for PDF, EPS, EMF, PNG or TIFF. For multiple pages choose PDF. SVG exports the current page. For large figures, reduce DPI if the image exceeds 110 million pixels.
+- On a graph press **Ctrl+C** for a vector picture, or select **Office → Send to PowerPoint** with a slide open. Pictures cannot be edited in Prism by double-clicking. Prism XML export includes table data only. See the [Office verification plan](docs/architecture/office.md).
+
+If you are using Build #12 and see HTTP 415, run the newer Windows installer directly once. Version 0.5.0 fixes the Actions download request for future updates.
 
 ## Run the desktop app
 

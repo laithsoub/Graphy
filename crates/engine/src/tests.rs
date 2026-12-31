@@ -938,3 +938,84 @@ fn pzfx_import_nested_survival_contingency_and_parts() {
     assert_eq!(nodes[3]["payload"]["table"]["schema"]["kind"], "partsOfWhole");
 }
 
+#[test]
+fn layout_info_and_pipeline_are_live_and_atomic() {
+    let mut s = setup(columns());
+    paste(&mut s, "1\t2\n3\t4").unwrap();
+    s.dispatch(json!({"op":"createAnalysis","source":"t1","operation":"column.describe"}))
+        .unwrap();
+    let graph = s
+        .dispatch(json!({"op":"createGraph","source":"t1","title":"Test graph"}))
+        .unwrap();
+    let id = graph["document"]["nodes"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["id"]
+        .clone();
+    let info=s.dispatch(json!({"op":"putSheet","title":"Notes","payload":{"kind":"info","notes":"Origin","constants":{"Batch":"27"}}})).unwrap();
+    let infoid = info["document"]["nodes"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["id"]
+        .clone();
+    let mut layout = json!({"op":"putSheet","title":"Page","payload":{"kind":"layout","width":600,"height":800,"pages":1,"caption":"Batch {{Batch}}","info":infoid,"panels":[{"graph":id,"x":10,"y":12,"width":400,"height":300,"label":"A","page":0}]}});
+    let st = s.dispatch(layout.clone()).unwrap();
+    let page = st["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].clone();
+    assert_eq!(
+        s.scheduler.status(page.as_str().unwrap()),
+        Some(Status::Clean)
+    );
+    let before = s.active.file().unwrap();
+    layout["payload"]["panels"][0]["x"] = json!(500);
+    assert!(s.dispatch(layout).is_err());
+    assert!(s.dispatch(json!({"op":"delete","id":id})).is_err());
+    assert!(s.dispatch(json!({"op":"delete","id":infoid})).is_err());
+    assert_eq!(s.active.file().unwrap(), before);
+    let st = paste(&mut s, "9").unwrap();
+    assert!(st["affected"].as_array().unwrap().contains(&page));
+    let st=s.dispatch(json!({"op":"create","title":"Other","schema":columns(),"rows":3,"text":"8\t9\n10\t12"})).unwrap();
+    let other = st["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].clone();
+    let st = s
+        .dispatch(json!({"op":"copyPipeline","source":"t1","target":other}))
+        .unwrap();
+    let graphs = st["document"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["payload"]["kind"] == "graph")
+        .collect::<Vec<_>>();
+    assert_eq!(graphs.len(), 2);
+    let dest = &graphs[1]["id"];
+    assert_eq!(graphs[1]["inputs"][0]["source"], other);
+    let gd = s.dispatch(json!({"op":"getGraphData","id":dest})).unwrap();
+    assert_eq!(gd["series"][0]["points"][0]["y"], 8.);
+    let mut style = gd["definition"].clone();
+    style["fontSizePt"] = json!(18);
+    s.dispatch(json!({"op":"updateGraph","id":dest,"definition":style}))
+        .unwrap();
+    s.dispatch(json!({"op":"copyStyle","source":dest,"targets":[id]}))
+        .unwrap();
+    let styled = s.dispatch(json!({"op":"getGraphData","id":id})).unwrap();
+    assert_eq!(styled["definition"]["fontSizePt"], 18.);
+    assert_eq!(styled["definition"]["title"], "Test graph");
+    let file = s.active.file().unwrap();
+    assert_eq!(Snapshot::open(&file).unwrap().file().unwrap(), file);
+    assert_eq!(s.claim_analysis_jobs(5).len(), 2);
+}
+
+#[test]
+fn import_exports_only_committed_cells_and_rejects_bad_rows() {
+    let mut s = Session::default();
+    let mut cmd = json!({"op":"create","title":"Imported","schema":columns(),"rows":2,"text":"0\t1\n2\tbad\n"});
+    assert!(s.dispatch(cmd.clone()).is_err());
+    assert!(s.active.doc.nodes.is_empty());
+    cmd["text"] = json!("0\t1\n2\t\n");
+    s.dispatch(cmd).unwrap();
+    let id = s.active.doc.nodes[0].id.clone();
+    let result = s.dispatch(json!({"op":"tableValues","id":id})).unwrap();
+    assert_eq!(result["values"], json!([[0.0, 1.0], [2.0, null]]));
+    s.dispatch(json!({"op":"undo"})).unwrap();
+    assert!(s.active.doc.nodes.is_empty());
+}

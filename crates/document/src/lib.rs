@@ -46,12 +46,40 @@ pub struct Input {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Payload {
-    Data { table: DataTable },
-    Info { definition: String },
-    Analysis { definition: String },
-    Result { tab: String },
-    Graph { definition: String },
-    Layout { definition: String },
+    Data {
+        table: DataTable,
+    },
+    Info {
+        notes: String,
+        constants: BTreeMap<String, String>,
+    },
+    Analysis {
+        definition: String,
+    },
+    Result {
+        tab: String,
+    },
+    Graph {
+        definition: String,
+    },
+    Layout {
+        width: f64,
+        height: f64,
+        pages: usize,
+        panels: Vec<Panel>,
+        caption: String,
+        info: Option<String>,
+    },
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Panel {
+    pub graph: String,
+    pub page: usize,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub label: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

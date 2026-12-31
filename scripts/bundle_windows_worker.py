@@ -15,6 +15,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -170,6 +171,24 @@ def main() -> int:
 
     if sys.platform == "win32" and not args.skip_verify:
         verify_windows_handshake(out_dir / "python.exe")
+        # Use the pruned, isolated runtime, including native DLL dependencies.
+        with tempfile.TemporaryDirectory() as work:
+            for fmt in ("emf", "pdf", "tiff", "xlsx"):
+                dest = Path(work) / ("test." + fmt)
+                request = {
+                    "path": str(dest),
+                    "task": "export" if fmt == "xlsx" else "figure",
+                    "format": fmt,
+                    "sheet": {"schema": {"columns": [{"title": "X"}]}, "excluded": [], "values": [[1]]},
+                    "pages": ['<svg xmlns="http://www.w3.org/2000/svg" width="72pt" height="36pt" viewBox="0 0 72 36"><text x="1" y="12">Trial</text></svg>'],
+                }
+                check = subprocess.run(
+                    [str(out_dir / "python.exe"), "-I", "-u", "-m", "graphy_worker.transfer"],
+                    input=json.dumps(request).encode(), capture_output=True, timeout=60, check=True,
+                )
+                if json.loads(check.stdout).get("value") is not True or not dest.stat().st_size:
+                    raise RuntimeError(f"Bundled {fmt} export failed: {check.stdout!r} {check.stderr!r}")
+                print(f"Verified bundled {fmt} export")
 
     print(f"Offline Python 3.12 worker bundle ready at {out_dir}")
     return 0

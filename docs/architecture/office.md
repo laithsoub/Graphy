@@ -2,7 +2,7 @@
 
 [Handover](../../HANDOVER.md) · [Acceptance checklist](review.md#phase-5-acceptance--windows-office-and-prism)
 
-**Status** — Requested interoperability design. No Graphy graph editor, Prism exporter, OLE clipboard provider or Office automation ships in 0.1.0. This document records the desired result, including scenarios that still need feasibility testing.
+**0.5.0 status** — Graphy renders an EMF and supplies it to the Windows clipboard with SVG and PDF alternatives. The PowerPoint action embeds the EMF as a picture on the active slide. Settings includes a local Prism registration diagnostic. The separate PZFX writer exports one source table. Native OLE storage and editable Prism graphs remain open. The following sections describe the target behavior and required tests.
 
 ## Recipient experience
 

@@ -13,3 +13,15 @@ statsmodels==0.15.0
 typing-extensions==4.16.0
 tzdata==2026.6
 wrapt==2.5.2
+pillow==13.0.0
+charset-normalizer==3.5.3
+reportlab==5.2.0
+pypdfium2==5.16.1
+et-xmlfile==2.0.0
+openpyxl==3.1.5
+defusedxml==0.7.1
+cssselect2==0.10.1
+lxml==6.2.1
+svglib==2.6.1
+tinycss2==1.5.1
+webencodings==0.6.1

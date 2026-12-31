@@ -13,7 +13,9 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { download, rpc } from "../bridge";
+import { CopyDialog } from "../Sheets";
+import { Publish } from "../Publish";
+import { native, download, rpc } from "../bridge";
 import type {
   GraphDataPayload,
   GraphDefinition,
@@ -51,6 +53,7 @@ export function GraphView({
   notify,
 }: Props) {
   const [data, setData] = useState<GraphDataPayload | null>(null);
+  const [dialog, setDialog] = useState<"style" | "publish" | "office">();
   const [loadErr, setLoadErr] = useState("");
   const [zoom, setZoom] = useState(115);
   const [showInspector, setShowInspector] = useState(true);
@@ -111,6 +114,42 @@ export function GraphView({
     setZoom(Math.max(50, Math.min(250, best)));
   };
 
+  async function send(task: "copy" | "powerpoint") {
+    if (!scene || loadErr || data?.status !== "clean") {
+      notify("Wait for the graph to finish updating.");
+      return;
+    }
+    try {
+      const msg = await rpc<string>({
+        op: "tableTool",
+        task,
+        pages: [sceneToSvgString(scene)],
+      });
+      notify(msg);
+    } catch (e) {
+      notify(String(e));
+    }
+  }
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDialog(undefined);
+      if (
+        !native ||
+        dialog ||
+        !e.ctrlKey ||
+        e.key.toLowerCase() !== "c" ||
+        document.querySelector('[role="dialog"]') ||
+        window.getSelection()?.toString() ||
+        (e.target instanceof HTMLElement &&
+          e.target.closest("input,textarea,select,[contenteditable]"))
+      )
+        return;
+      e.preventDefault();
+      void send("copy");
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
   const exportSvg = () => {
     if (!scene) return;
     const svg = sceneToSvgString(scene);
@@ -123,6 +162,63 @@ export function GraphView({
 
   return (
     <article className="graphWorkspace">
+      {dialog === "style" && (
+        <CopyDialog
+          session={session}
+          node={node}
+          change={change}
+          close={() => setDialog(undefined)}
+          notify={notify}
+        />
+      )}
+      {dialog === "publish" && scene && (
+        <Publish
+          pages={[sceneToSvgString(scene)]}
+          close={() => setDialog(undefined)}
+          notify={notify}
+        />
+      )}
+      {dialog === "office" && (
+        <div className="shade">
+          <form
+            role="dialog"
+            aria-label="Office transfer"
+            onSubmit={(e) => e.preventDefault()}
+          >
+            <div className="flex items-center">
+              <h2>Office transfer</h2>
+              <button
+                type="button"
+                className="ml-auto"
+                onClick={() => setDialog(undefined)}
+              >
+                Close
+              </button>
+            </div>
+            <p>
+              Send a vector picture to the active slide or copy it to Word and
+              PowerPoint. This format does not open in Prism on double-click.
+            </p>
+            <button
+              onClick={() => {
+                setDialog(undefined);
+                void send("copy");
+              }}
+            >
+              Copy graph · Ctrl+C
+            </button>
+            <button
+              className="primary"
+              onClick={() => {
+                setDialog(undefined);
+                void send("powerpoint");
+              }}
+            >
+              Send to PowerPoint
+            </button>
+          </form>
+        </div>
+      )}
       <div className="titleRow flex items-center">
         <div className="min-w-0">
           <h1
@@ -180,6 +276,29 @@ export function GraphView({
               <Maximize2 />
             </button>
           </div>
+          <button
+            type="button"
+            title="Copy style to other graphs"
+            onClick={() => setDialog("style")}
+          >
+            Magic
+          </button>
+          {native && (
+            <>
+              <button
+                disabled={!scene || status !== "clean" || !!loadErr}
+                onClick={() => setDialog("office")}
+              >
+                Office
+              </button>
+              <button
+                disabled={!scene || status !== "clean" || !!loadErr}
+                onClick={() => setDialog("publish")}
+              >
+                Export
+              </button>
+            </>
+          )}
           <button type="button" onClick={exportSvg} disabled={!scene}>
             <Download />
             SVG
@@ -248,7 +367,9 @@ export function GraphView({
                     </defs>
 
                     {scene.primitives.map((p, idx) => {
-                      const clipPath = p.clip ? `url(#clip-${node.id})` : undefined;
+                      const clipPath = p.clip
+                        ? `url(#clip-${node.id})`
+                        : undefined;
                       const interactive = Boolean(p.objectId);
                       const rowRef = "rowRef" in p ? p.rowRef : undefined;
                       const commonProps = {
@@ -269,14 +390,21 @@ export function GraphView({
                         onDoubleClick: rowRef
                           ? (e: React.MouseEvent) => {
                               e.stopPropagation();
-                              onJumpToCell(rowRef.tableId, rowRef.row, rowRef.col);
+                              onJumpToCell(
+                                rowRef.tableId,
+                                rowRef.row,
+                                rowRef.col,
+                              );
                             }
                           : undefined,
                         onMouseEnter: rowRef
                           ? () => setHoveredRef(rowRef)
                           : undefined,
                         onMouseLeave: rowRef
-                          ? () => setHoveredRef((cur) => (cur === rowRef ? null : cur))
+                          ? () =>
+                              setHoveredRef((cur) =>
+                                cur === rowRef ? null : cur,
+                              )
                           : undefined,
                       };
 
@@ -333,7 +461,9 @@ export function GraphView({
                         return (
                           <polygon
                             key={idx}
-                            points={p.points.map(([x, y]) => `${x},${y}`).join(" ")}
+                            points={p.points
+                              .map(([x, y]) => `${x},${y}`)
+                              .join(" ")}
                             fill={p.fill ?? "none"}
                             fillOpacity={p.fillOpacity}
                             stroke={p.stroke ?? "none"}
@@ -441,10 +571,7 @@ export function GraphView({
 
               <div className="ml-auto flex items-center gap-3">
                 {scene && scene.warnings.length > 0 && (
-                  <span
-                    className="warnNote"
-                    title={scene.warnings.join("\n")}
-                  >
+                  <span className="warnNote" title={scene.warnings.join("\n")}>
                     <AlertTriangle />
                     {scene.warnings[0]}
                   </span>

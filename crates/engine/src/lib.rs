@@ -4,6 +4,7 @@ mod formulas;
 mod graph_data;
 mod pzfx;
 pub mod scheduler;
+mod sheets;
 mod wrangle;
 use chrono::NaiveDate;
 use document::*;
@@ -21,7 +22,7 @@ mod wasm;
 const MAX_CELLS: usize = 1_048_576;
 const HISTORY: usize = 80;
 const HISTORY_MAX_BYTES: usize = 64 * 1024 * 1024;
-const CURRENT_FILE_VERSION: u32 = 3;
+const CURRENT_FILE_VERSION: u32 = 4;
 
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 static JOB_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -93,6 +94,22 @@ impl Rect {
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
     State,
+    TableValues {
+        id: String,
+    },
+    PutSheet {
+        id: Option<String>,
+        title: String,
+        payload: Payload,
+    },
+    CopyStyle {
+        source: String,
+        targets: Vec<String>,
+    },
+    CopyPipeline {
+        source: String,
+        target: String,
+    },
     New {
         title: String,
     },
@@ -100,6 +117,7 @@ enum Command {
         title: String,
         schema: TableSchema,
         rows: usize,
+        text: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     CreateAnalysis {
@@ -497,9 +515,16 @@ impl Snapshot {
                 .doc
                 .nodes
                 .iter()
-                .any(|n| matches!(&n.payload,Payload::Data{table} if table.schema.has_formulas()))
+                .any(|n| matches!(n.payload, Payload::Info { .. } | Payload::Layout { .. }))
             {
                 CURRENT_FILE_VERSION
+            } else if self
+                .doc
+                .nodes
+                .iter()
+                .any(|n| matches!(&n.payload,Payload::Data{table} if table.schema.has_formulas()))
+            {
+                3
             } else {
                 2
             },
@@ -679,9 +704,10 @@ impl Snapshot {
                     }
                 }
                 Payload::Info { .. } | Payload::Layout { .. } => {
-                    if file_version < 2 {
-                        return Err("Legacy project v1 files support raw data tables only.".into());
+                    if file_version < 4 || sheets::links(&doc.nodes, &n.payload)? != n.inputs {
+                        return Err("Invalid Info or Layout sheet dependencies.".into());
                     }
+                    name(n.title.clone())?;
                 }
             }
         }
@@ -942,6 +968,35 @@ impl Session {
 
         match cmd {
             Command::State => return Ok(self.state()),
+            Command::TableValues { id } => {
+                let t = self.active.table(&id)?;
+                let width = t.schema.width();
+                let store = &self.active.stores[&id];
+                let rows = store.populated_rows().last().map_or(0, |r| r + 1);
+                if rows.saturating_mul(width) > MAX_CELLS {
+                    return Err("Table tools support at most 1,048,576 cells per operation.".into());
+                }
+                let mut values = Vec::with_capacity(rows);
+                let mut excluded = Vec::new();
+                for r in 0..rows {
+                    let mut row = Vec::with_capacity(width);
+                    for c in 0..width {
+                        let cell = store.get(r, c);
+                        if cell.excluded {
+                            excluded.push((r, c))
+                        }
+                        row.push(match cell.value {
+                            Some(Value::Number(x)) => json!(x),
+                            None => Json::Null,
+                            _ => Json::String(display(&cell)),
+                        });
+                    }
+                    values.push(row);
+                }
+                return Ok(
+                    json!({"schema":t.schema,"values":values,"excluded":excluded,"title":self.active.doc.nodes.iter().find(|n|n.id==id).unwrap().title}),
+                );
+            }
             Command::Save => {
                 return Ok(Json::String(self.active.file_with_caches(|id| {
                     self.scheduler.status(id) == Some(Status::Clean)
@@ -1023,6 +1078,17 @@ impl Session {
             edit => {
                 next = self.active.clone();
                 match edit {
+                    Command::PutSheet { id, title, payload } => {
+                        let key = next.put_sheet(id, title, payload, &mut self.sequence)?;
+                        changed = Some(vec![key]);
+                    }
+                    Command::CopyStyle { source, targets } => {
+                        next.copy_style(&source, &targets)?;
+                        changed = Some(targets);
+                    }
+                    Command::CopyPipeline { source, target } => {
+                        changed = Some(next.copy_pipeline(&source, &target, &mut self.sequence)?);
+                    }
                     Command::New { title } => {
                         next = empty(name(title)?);
                         reset_session = true;
@@ -1038,6 +1104,7 @@ impl Session {
                     }
                     Command::Project { title } => next.doc.title = name(title)?,
                     Command::Create {
+                        text,
                         title,
                         schema,
                         rows,
@@ -1066,6 +1133,9 @@ impl Session {
                         });
                         next.stores.insert(id.clone(), Store::default());
                         next.row_indices.insert(id.clone(), RowIndex::new(rows));
+                        if let Some(text) = text {
+                            next.paste(&id, 0, 0, &text, false)?;
+                        }
                         changed = Some(vec![id]);
                     }
                     Command::CreateAnalysis {
@@ -2059,11 +2129,21 @@ impl Session {
 }
 
 fn settle_graphs(scheduler: &mut Scheduler, snap: &Snapshot, default_rev: u64) {
-    for n in &snap.doc.nodes {
-        let Payload::Graph { definition } = &n.payload else {
-            continue;
-        };
-        if !snap.graph_definitions.contains_key(definition) {
+    // A layout may precede its graph in a loaded document.
+    for n in snap
+        .doc
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.payload, Payload::Graph { .. }))
+        .chain(
+            snap.doc
+                .nodes
+                .iter()
+                .filter(|n| matches!(n.payload, Payload::Layout { .. })),
+        )
+    {
+        if matches!(&n.payload, Payload::Graph{definition} if !snap.graph_definitions.contains_key(definition))
+        {
             continue;
         }
         let mut any_failed = false;

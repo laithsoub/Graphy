@@ -47,8 +47,14 @@
     {
       "id": "page",
       "title": "Figure 1",
-      "inputs": [{ "slot": "panelA", "source": "plot", "output": [] }],
-      "payload": { "kind": "layout", "definition": "figure-1" }
+      "inputs": [{ "slot": "panel0", "source": "plot", "output": [] }],
+      "payload": {
+        "kind": "layout", "width": 595, "height": 842, "pages": 1,
+        "caption": "", "info": null,
+        "panels": [
+          { "graph": "plot", "label": "A", "page": 0, "x": 20, "y": 20, "width": 555, "height": 400 }
+        ]
+      }
     }
   ]
 }

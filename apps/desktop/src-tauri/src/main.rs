@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod archive;
+mod transfer;
 mod updater;
 use compute::{
     prepare_job_request, CancelToken, ComputeError, WorkerConfig, WorkerSupervisor,
@@ -53,6 +55,7 @@ async fn request(
     tauri::async_runtime::spawn_blocking(move || {
         // Local settings and GitHub update network calls run completely outside the session lock.
         match input["op"].as_str() {
+            Some("tableTool") => return transfer::run(&app, &host, input),
             Some("getSettings") => {
                 let cfg_dir = app
                     .path()
@@ -113,9 +116,7 @@ async fn request(
                     path.parent().ok_or("Missing destination folder.")?,
                 )
                 .map_err(|e| e.to_string())?;
-                use std::io::Write;
-                tmp.write_all(data.as_str().ok_or("Missing project data.")?.as_bytes())
-                    .map_err(|e| e.to_string())?;
+                archive::save(&mut tmp, data.as_str().ok_or("Missing project data.")?)?;
                 tmp.as_file().sync_all().map_err(|e| e.to_string())?;
                 tmp.persist(&path).map_err(|e| e.to_string())?;
                 return Ok(Value::Bool(true));
@@ -134,10 +135,7 @@ async fn request(
                     .and_then(|s| s.to_str())
                     .map(str::to_owned);
                 let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                let text = match String::from_utf8(bytes) {
-                    Ok(s) => s,
-                    Err(err) => err.into_bytes().into_iter().map(|b| b as char).collect(),
-                };
+                let text = archive::open(bytes)?;
                 session.dispatch(json!({"op":"open","text":text,"title":stem}))
             }
             _ => session.dispatch(input),

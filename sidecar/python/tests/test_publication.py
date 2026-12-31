@@ -1,0 +1,115 @@
+"""Offline publication and file exchange, including the actual Windows PDFium path."""
+
+import sys
+import json
+import subprocess
+from xml.etree import ElementTree as ET
+import pytest
+import pypdfium2 as pdfium
+from PIL import Image
+from graphy_worker.data_tools import create, pzfx, read_sheet, write_sheet
+from graphy_worker.transfer import run
+
+SVG = """<svg xmlns="http://www.w3.org/2000/svg" width="72pt" height="36pt" viewBox="0 0 72 36" font-family="Arial">
+<defs><clipPath id="clip1"><rect width="72" height="36"/></clipPath></defs>
+<g transform="translate(2 2)"><path d="M 0 0 L 12 0 L 12 10 Z" fill="#087968" clip-path="url(#clip1)"/>
+<text x="0" y="24" font-size="8" font-weight="bold">Batch 42</text></g></svg>"""
+
+
+def figure(tmp_path, fmt, **extras):
+    path = tmp_path / ("trial." + fmt)
+    assert run(dict(task="figure", format=fmt, path=str(path), pages=[SVG]) | extras)
+    return path
+
+
+def test_pdf_and_eps(tmp_path):
+    path = figure(tmp_path, "pdf", pages=[SVG, SVG])
+    with pdfium.PdfDocument(path) as doc:
+        assert len(doc) == 2
+        page = doc[1]
+        assert page.get_size() == (72, 36)
+        assert "Batch 42" in page.get_textpage().get_text_range()
+    assert b"EPSF" in figure(tmp_path, "eps").read_bytes()[:32]
+
+
+@pytest.mark.parametrize(
+    "fmt,dpi,mode", [("png", 300, "RGB"), ("tiff", 600, "RGB"), ("tiff", 1200, "CMYK")]
+)
+def test_raster(tmp_path, fmt, dpi, mode):
+    with Image.open(figure(tmp_path, fmt, dpi=str(dpi), mode=mode)) as im:
+        assert im.size == (dpi, dpi // 2)
+        assert im.mode == mode
+        assert abs(im.info["dpi"][0] - dpi) < 0.1
+        if fmt == "tiff":
+            assert im.info["compression"] == "tiff_lzw"
+        assert im.convert("RGB").getextrema()[0][0] < 150
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows GDI")
+def test_emf(tmp_path):
+    data = figure(tmp_path, "emf").read_bytes()
+    assert int.from_bytes(data[:4], "little") == 1 and data[40:44] == b" EMF"
+    assert int.from_bytes(data[52:56], "little") > 3
+    assert (
+        int.from_bytes(data[32:36], "little"),
+        int.from_bytes(data[36:40], "little"),
+    ) == (2540, 1270)
+
+
+def test_reject_external_image_and_preserve_file(tmp_path):
+    path = figure(tmp_path, "pdf")
+    before = path.read_bytes()
+    with pytest.raises(ValueError):
+        figure(
+            tmp_path,
+            "pdf",
+            pages=[SVG.replace("</svg>", '<image href="file:///ignored"/></svg>')],
+        )
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "kind,table_type", [("column", "OneWay"), ("grouped", "TwoWay"), ("xy", "XY")]
+)
+def test_prism_data(kind, table_type):
+    schema = create("Title", kind, ["First", "Second"], [[1, 2]])["schema"]
+    root = ET.fromstring(
+        pzfx(
+            dict(
+                schema=schema,
+                title="A & B",
+                values=[[1, 2], [None, 4]],
+                excluded=[[0, 1]],
+            )
+        )
+    )
+    tab = root.find("{*}Table")
+    assert tab.attrib["TableType"] == table_type
+    assert tab.find("{*}Title").text == "A & B"
+    assert [d.text for d in tab.findall(".//{*}d")] == ["1", None, "2*", "4"]
+
+
+@pytest.mark.parametrize("fmt", ["xlsx", "csv", "tsv"])
+def test_table_exchange(tmp_path, fmt):
+    schema = create("Title", "column", ["=A1", "Dose"], [[1, 2]])["schema"]
+    sheet = dict(schema=schema, title="t", values=[[1, 2], [3, 4]], excluded=[[1, 0]])
+    path = tmp_path / ("trial." + fmt)
+    write_sheet(sheet, path, fmt)
+    result = read_sheet(dict(title="Imported", kind="column"), path)
+    assert result["text"] == "1\t2\n\t4\n"
+    assert result["schema"]["columns"][0]["title"] == (
+        "=A1" if fmt == "xlsx" else "'=A1"
+    )
+
+
+def test_transfer_protocol(tmp_path):
+    q = dict(
+        task="figure", format="pdf", pages=[SVG], path=str(tmp_path / "figure.pdf")
+    )
+    out = subprocess.run(
+        [sys.executable, "-m", "graphy_worker.transfer"],
+        input=json.dumps(q).encode(),
+        capture_output=True,
+        check=True,
+    )
+    assert json.loads(out.stdout) == dict(value=True)

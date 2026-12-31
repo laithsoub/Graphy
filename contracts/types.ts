@@ -45,13 +45,16 @@ export type Input = {
   output: string[];
 };
 
+export type Panel = {graph:Id; page:number; x:number; y:number; width:number; height:number; label:string};
+export type Layout = {kind:"layout";width:number;height:number;pages:number;panels:Panel[];caption:string;info?:Id|null};
+export type Info = {kind:"info";notes:string;constants:Record<string,string>};
 export type Payload =
   | { kind: "data"; table: DataTable }
-  | { kind: "info"; definition: Id }
+  | Info
   | { kind: "analysis"; definition: Id }
   | { kind: "result"; tab: Id }
   | { kind: "graph"; definition: Id }
-  | { kind: "layout"; definition: Id };
+  | Layout;
 
 export type DAGNode = {
   id: Id;

@@ -1,0 +1,91 @@
+.tourVeil {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  overflow: hidden;
+}
+.tourVeil:has([hidden]) {
+  background: #07192d80;
+}
+#tourFocus {
+  position: fixed;
+  box-shadow:
+    0 0 0 3px #43dbc1,
+    0 0 0 5000px #07192d80;
+  border-radius: 8px;
+  pointer-events: none;
+}
+.tourCard {
+  position: fixed;
+  z-index: 501;
+  width: min(376px, 96vw);
+  max-height: calc(100vh - 26px);
+  overflow: auto;
+  padding: 16px 21px 20px;
+  box-shadow:
+    0 14px 50px #12294233,
+    0 2px 6px #12294218;
+  background: white;
+  border-radius: 14px;
+  border: 1px solid #d5e0e5;
+  outline: none;
+}
+.tourCard.first {
+  right: 25px;
+  bottom: 40px;
+  border-top: 4px solid var(--green);
+}
+.tourCard h2 {
+  font-size: 19px;
+  font-weight: 680;
+  letter-spacing: -0.4px;
+  margin: 9px 0 5px;
+}
+.tourCard p {
+  font-size: 14px;
+  line-height: 1.55;
+  color: #495c70;
+  margin: 0 0 17px;
+}
+.tourTop,
+.tourActions,
+.tourSteps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tourTop {
+  color: var(--green);
+  font-weight: 620;
+  font-size: 12px;
+}
+.tourTop button {
+  margin-left: auto;
+  margin-right: -10px;
+}
+.tourActions {
+  justify-content: end;
+}
+.tourActions span {
+  margin-right: auto;
+  color: #687589;
+  font-size: 11px;
+}
+.tourSteps {
+  margin-block: 8px 17px;
+}
+.tourSteps span {
+  flex: 1;
+  background: #dae5eb;
+  height: 4px;
+  border-radius: 2px;
+}
+.tourSteps .visited {
+  background: var(--green);
+}
+.tourOption {
+  height: 42px;
+  width: 100%;
+  justify-content: space-between;
+  border-top: 1px solid #edf1f3;
+}

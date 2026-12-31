@@ -1,6 +1,6 @@
 # Graphy handover
 
-Updated 30 December 2026 · Windows x64 only · 0.4.3 · Phase 4 complete
+Updated 31 December 2026 · Windows x64 only · 0.5.0 · Phase 5 in progress
 
 ## Start here
 
@@ -8,7 +8,20 @@ Work in [laithsoub/Graphy](https://github.com/laithsoub/Graphy) on `main`. Read 
 
 Graphy is an offline scientific workspace for schema-constrained experiments. The long-term goal is functional parity with Prism 10. Every project connects Data Tables, Info Sheets, Results, Graphs and Layouts through a directed acyclic graph. Keep selection, focus, scroll, zoom and dialogs out of the serialized project. Preserve the staged delivery order. Finish and verify one working workflow before starting the next.
 
-**Next engineering task (Phase 5)** — Implement multi-graph Layouts, Info sheets, style/pipeline copying, versioned `.graphy` ZIP/archive support, native Windows vector clipboard + 1200 DPI publication export (PDF/SVG/EMF/PNG), and editable [Windows Office interoperability](docs/architecture/office.md) (after acquiring synthetic, user-authorized Prism 10 OLE reference fixtures outside Git).
+## Phase 5 checkpoint · 0.5.0
+
+This work starts from Neon’s published 0.4.3, `fd57696`. The uncommitted changes in the phone screenshot were unavailable. The 0.4.3 statistical operations and worker calculation identity are unchanged.
+
+- **Guided tours** appear on first launch. Press F1 or use the sidebar to replay. Try the data, graph, result and layout guides on their respective sheets. The final buttons on interactive guides can create a graph or layout in the open project. Dismissing a guide performs no project edits. The welcome preference stays local.
+- **Document v4** adds inline Info and Layout payloads. Graph and Info links are regenerated and validated on load. The Windows host saves these projects as a Graphy ZIP v1 with `manifest.json` and `document.json`. Recovery and browser tests use the same JSON content without the archive. Projects without these sheets keep v2 or v3 serialization. Avoid opening v4 projects in earlier builds.
+- **Layouts** support labelled, draggable, resizable graph panels, page presets, multiple pages and captions linked to Info constants. Magic copies style. Wand copies analyses and graphs between matching tables. The engine stages both as undoable operations.
+- **Table files** uses native dialogs and a separate one-shot bundled worker. Import first-sheet XLSX with cached values or UTF-8 CSV/TSV. Export the active table to Excel or text with exclusions blank, or XY, Column and Grouped data to Prism XML with exclusion flags. Date X and unequal replicate widths are unsupported in the XML writer. XML has no editable graph and has not been certified in Prism 10.
+- **Publication** uses SVG, multipage PDF, EPS, EMF, PNG and LZW TIFF. Raster output accepts 300, 600 or 1200 DPI up to 110 million pixels. TIFF supports RGB and CMYK. Check symbols, font substitution, transparency and color before publication. SVG retains the original font requests. Other formats use Helvetica.
+- **Office** offers vector picture transfer via Ctrl+C or Graph → Office → Send to PowerPoint. The read-only Prism registry check in Settings supports a local target CLSID. No native Prism object or Office editing claim. See [verification matrix](docs/architecture/office.md).
+- **Build #12 updater** used a binary release header for Actions ZIPs, leading to HTTP 415. Install the new Windows installer manually once. Subsequent checks use the appropriate headers and require the exact configured artifact. The default channel compares run numbers and commit IDs.
+- **Verification** includes `tests/desktop/phase5_ui.py`, `sidecar/python/tests/test_publication.py`, Rust engine and host tests, and an isolated bundle check for EMF, PDF, TIFF and Excel in Windows CI.
+
+**Next engineering task** is the [Office acceptance matrix](docs/architecture/review.md#phase-5-acceptance--windows-office-and-prism). Verify the picture paths on a Windows desktop with Office first. Use authorized synthetic Prism fixtures outside Git to test editable transfer independently.
 
 ## Phase 4 complete · 0.4.3
 
@@ -125,8 +138,8 @@ The installer lands under `target/x86_64-pc-windows-msvc/release/bundle/nsis/` a
 1. **Phase 1 (Complete)** — Native shell, schema rules, DAG and virtualized grid. Keep Phase 1 tests passing.
 2. **Phase 2 (Complete; Windows CI run 52784589086 green)** — Private stdio worker protocol v1 (`J`/`B`/`E` + Arrow IPC), offline Python 3.12 packaging, lock-free immutable snapshots, session/generation/input/job rechecks, cancellation/timeout/restart/provenance, and all 9 statistical families with published-reference `pytest` suites.
 3. **Phase 3 (Complete, Windows build 0.3.1 passed)** — Custom selectable SVG vector graph scene (zero chart libraries) with zoom, linear/log10/log2 axes, multi-segment axis breaks, error bars, scatter/bar/bubble/violin/box plots, point-to-row navigation, inspector, live DAG scalar hooks, significance brackets, EMF-preserving physical-point geometry, and Settings menu GitHub updater with Windows DPAPI-encrypted fine-grained PAT support.
-4. **Phase 4 (In progress)** — Contingency, Survival, Parts of Whole and Multiple Variables with calculated columns are available. Complete Nested, additional tests and models, filtering, reshape, transforms and simulation.
-5. **Phase 5** — Implement multi-graph layouts, style and pipeline copying, versioned project archives, XLSX and PZFX interchange, native vector clipboard, 1200 DPI publication outputs and [Windows Office interoperability](docs/architecture/office.md). Double-click editing in the supervisor's Prism is the success condition. A picture or an attached file alone does not pass.
+4. **Phase 4 (Complete)** includes the eight table types, additional models, formulas, filtering, reshape, transforms and simulation.
+5. **Phase 5 (In progress)** has the 0.5.0 features above. Editable [Windows Office interoperability](docs/architecture/office.md) remains open.
 
 ## Office dependencies still needed
 

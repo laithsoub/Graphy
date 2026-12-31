@@ -18,5 +18,8 @@ fn main() {
     println!("cargo:rustc-env=GRAPHY_BUILD_SHA={sha}");
     println!("cargo:rustc-env=GRAPHY_BUILD_SHORT_SHA={short_sha}");
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    let run = std::env::var("GITHUB_RUN_NUMBER").unwrap_or_default();
+    println!("cargo:rustc-env=GRAPHY_RUN_NUMBER={run}");
+    println!("cargo:rerun-if-env-changed=GITHUB_RUN_NUMBER");
     tauri_build::build()
 }
