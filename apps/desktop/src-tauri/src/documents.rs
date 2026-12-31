@@ -150,8 +150,9 @@ mod platform {
             return Ok(());
         }
         office::serve(Rc::new(Bridge { app: app.clone(), host: host.clone() }))?;
-        if std::env::var("GRAPHY_VERIFY_EMBED").as_deref() == Ok("1") {
-            verify(app.clone());
+        let log = std::env::args().find_map(|a| a.strip_prefix("--verify-embed=").map(PathBuf::from));
+        if let Some(log) = log {
+            verify(app.clone(), log);
         }
         // Started for a document that then never asked for anything.
         let (app, host) = (app.clone(), host.clone());
@@ -166,22 +167,32 @@ mod platform {
     }
 
     /// Packaging CI plays the person: change the graph, wait for the document, return to it.
-    fn verify(app: AppHandle) {
+    /// What the window shows goes to `log`, so a failure there can be explained.
+    fn verify(app: AppHandle, log: PathBuf) {
         std::thread::spawn(move || {
             for _ in 0..400 {
                 std::thread::sleep(Duration::from_millis(300));
                 let Some(window) = app.get_webview_window("main") else {
                     return;
                 };
-                let _ = window.eval(
+                let log = log.clone();
+                let _ = window.eval_with_callback(
                     r#"(() => {
+                        const text = (selector) => document.querySelector(selector)?.textContent ?? null;
                         const bar = document.querySelector('.embedBar');
                         const option = document.querySelector('.graphInspector input[type=checkbox]');
-                        if (!bar || !document.querySelector('svg.graphSvg') || !option) return;
-                        if (!window.graphyEdited) { window.graphyEdited = true; option.click(); return; }
-                        if (bar.textContent.includes('Document updated'))
-                            bar.querySelector('button').click();
+                        const drawn = !!document.querySelector('svg.graphSvg');
+                        const seen = {bar: text('.embedBar'), title: text('h1'), toast: text('.toast'),
+                            error: text('.callout'), badge: text('.badge'), drawn, option: !!option, edited: !!window.graphyEdited};
+                        if (bar && drawn && option) {
+                            if (!window.graphyEdited) { window.graphyEdited = true; option.click(); }
+                            else if (bar.textContent.includes('Document updated')) bar.querySelector('button').click();
+                        }
+                        return seen;
                     })()"#,
+                    move |seen| {
+                        let _ = std::fs::write(&log, seen);
+                    },
                 );
             }
         });

@@ -275,6 +275,7 @@ function App() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let live = true;
+    let inDocument = false;
     async function first(): Promise<Session> {
       if (native) {
         const launch = await rpc<{ mode: string; document?: string | null }>({
@@ -284,6 +285,7 @@ function App() {
           return { mode: "normal", document: undefined };
         });
         if (launch.mode === "embedded") {
+          inDocument = true;
           setTour(undefined);
           setEmbedded({ document: launch.document ?? null });
           return rpc<Session>({ op: "state" });
@@ -305,7 +307,9 @@ function App() {
       const result = await first();
       if (!live) return;
       setSession({ ...result, canUndo: false });
-      const node = result.document.nodes.find(isDataNode);
+      // A document usually hands over its graph before this window has loaded.
+      const node =
+        (inDocument && embeddedSheet(result)) || result.document.nodes.find(isDataNode);
       setActive(node?.id ?? "");
       unlisten = await subscribeSession((nextState) => {
         if (live) setSession(nextState);

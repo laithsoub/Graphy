@@ -1,7 +1,7 @@
 //! Plays both parts of an Office edit: this process is the document, and the copy of itself
 //! that Windows starts with `-Embedding` is Graphy. With `GRAPHY_EXE` set, the real program
-//! takes that part instead, with `GRAPHY_VERIFY_EMBED=1` in the user's environment so that it
-//! changes the graph and returns by itself.
+//! takes that part instead, started with `--verify-embed=<log>` so that it changes the graph
+//! and returns by itself.
 #[cfg(not(windows))]
 fn main() {}
 
@@ -170,6 +170,9 @@ mod container {
     fn program() -> Option<std::path::PathBuf> {
         std::env::var_os("GRAPHY_EXE").map(Into::into)
     }
+    fn log() -> std::path::PathBuf {
+        std::env::temp_dir().join("graphy-embed.json")
+    }
     fn project() -> Vec<u8> {
         if program().is_none() {
             return b"project".to_vec();
@@ -192,6 +195,14 @@ mod container {
         office::initialize().unwrap();
         let exe = program().unwrap_or_else(|| std::env::current_exe().unwrap());
         office::register(&exe).unwrap();
+        if program().is_some() {
+            let command = format!("\"{}\" \"--verify-embed={}\"", exe.display(), log().display());
+            for prefix in ["", "Wow6432Node\\"] {
+                let key = format!("HKCU\\Software\\Classes\\{prefix}CLSID\\{{{CLSID_GRAPH:?}}}\\LocalServer32");
+                let done = std::process::Command::new("reg").args(["add", &key, "/ve", "/f", "/d", &command]).status();
+                assert!(done.unwrap().success());
+            }
+        }
         let path = std::env::temp_dir().join(format!("graphy-ole-{}.doc", std::process::id()));
         let file = HSTRING::from(path.as_path());
         paste_and_save(&file);
@@ -269,7 +280,11 @@ mod container {
                 .expect("double-click must start Graphy");
             let began = Instant::now();
             while !seen.closed.get() {
-                assert!(began.elapsed() < Duration::from_secs(150), "Graphy never closed the graph");
+                assert!(
+                    began.elapsed() < Duration::from_secs(150),
+                    "Graphy never closed the graph. Its window showed: {}",
+                    std::fs::read_to_string(log()).unwrap_or_else(|e| e.to_string())
+                );
                 let mut message = MSG::default();
                 while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
                     DispatchMessageW(&message);

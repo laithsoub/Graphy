@@ -1,7 +1,7 @@
 //! Tells Windows, for the current user only, which program edits a Graphy graph.
 use crate::{CLSID_GRAPH, PROG_ID};
 use std::path::Path;
-use windows::core::{w, HSTRING, PCWSTR};
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
@@ -103,5 +103,4 @@ pub fn unregister() {
         let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(format!("{ROOT}{key}"))) };
     }
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
-    let _ = w!("");
 }
