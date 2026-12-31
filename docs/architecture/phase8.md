@@ -1,4 +1,4 @@
-# Phase 8 · Curve fitting in Graphy 0.7.1
+# Phase 8 · Curve fitting in Graphy 0.7.2
 
 ## Fit a curve
 
@@ -35,7 +35,26 @@ Open [Misra1a.graphy](../../examples/Misra1a.graphy). This project contains the 
 3. Select **Association · Residuals**. Positive residuals mean the observation exceeded the prediction. Inspect the pattern relative to zero, then change the horizontal axis from X to **Fitted Y**. **SVG** saves the displayed plot. The numerical table still includes all residuals when a sample exceeds the 10,000-point interactive plot limit.
 4. Choose **Configure** to change the fit. On Windows, fix Plateau to 239 and choose **Save & recompute**. The parameter status changes to Fixed. Clear the fixed value and recompute to restore the unconstrained fit.
 
-For two or more Y series, **Compare models → Shared parameter vs. individual curves** offers the parameter names for the selected equation. The dialog tests one shared parameter at a time. This is a model comparison. Standalone multi-parameter global results and per-series global curves are still planned.
+## Fit multiple curves together
+
+Paste these three numeric columns into an XY table with two single-value Y series.
+
+| Time | A | B |
+| --- | --- | --- |
+| 0 | 10 | 18 |
+| 1 | 6 | 10 |
+| 2 | 4 | 6 |
+| 3 | 3 | 4 |
+| 4 | 2.5 | 3 |
+| 5 | 2.25 | 2.5 |
+
+Choose **Nonlinear regression → One-phase decay to a plateau**. Under **Global fit**, select **K** and **Plateau**. Leave **Y0** unchecked so each series can start at its own value. Choose **Run analysis**. The parameter sheet shows the shared rate of approximately 0.693147 and plateau of 2. The two starting values are 10 and 18. The graph displays two curves, each over its own observed X range.
+
+The 12 observations determine four free parameters, leaving eight residual degrees of freedom. The **Global fit** diagnostics row reports the pooled sum of squares, residual degrees of freedom, Sy.x and AICc. Individual rows report each series' contribution to the objective. Parameter errors use the joint Jacobian with global residual variance. Graphy omits approximate intervals when the fit is ill-conditioned or hits a bound. Confidence limits remain local approximations.
+
+Sharing is available for built-in equations. Give each Y series a distinct title. Fixing a parameter removes it from the sharing controls. Leave all boxes unchecked to fit independent curves. Changes to the equation or X scale reset sharing. An observation excluded in one series still contributes to the other series if it is included there.
+
+For two or more Y series, **Compare models → Shared parameter vs. individual curves** offers the parameter names for the selected equation. The dialog tests one shared parameter at a time. This is a model comparison.
 
 ## Implementation and limits
 

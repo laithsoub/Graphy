@@ -1,12 +1,12 @@
 # Graphy
 
-Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.7.1 includes 41 offline analysis operations, 11 built-in nonlinear regression presets, a contextual toolbar, searchable methods, exportable result plots and local screenshot feedback.
+Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.7.2 includes 41 offline analysis operations, 11 built-in nonlinear regression presets, a contextual toolbar, searchable methods, exportable result plots and local screenshot feedback.
 
 ## Fit your first curve
 
 Open [Misra1a.graphy](examples/Misra1a.graphy) and select **Association curve**. Under **Results**, open **Association · Residuals** to compare observed and fitted responses. Switch the horizontal axis between X and fitted Y, then choose **SVG** to export the plot.
 
-On your own XY sheet, choose **Nonlinear regression** from the toolbar. Pick an equation and expand **Starting values and constraints** to specify fixed values or bounds. The [curve-fitting guide](docs/architecture/phase8.md) covers the 11 equations, weighting, shared-parameter comparisons and limits.
+On your own XY sheet, choose **Nonlinear regression** from the toolbar. Pick an equation and expand **Starting values and constraints** to specify fixed values or bounds. For two or more Y series, use **Global fit** to share one or more fitted parameters across curves. Try the [two-curve example](docs/architecture/phase8.md#fit-multiple-curves-together). The [curve-fitting guide](docs/architecture/phase8.md) covers the 11 equations, weighting, shared-parameter comparisons and limits.
 
 ## Explore the new tools
 

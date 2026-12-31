@@ -532,3 +532,16 @@ main:has(.shade) .feedbackTrigger {
 }
 .fitGrid input { height: 30px; padding: 0 4px; }
 .fitGrid input:disabled { background: #e6ecf2; }
+
+.globalFit {
+  border: 1px solid #c8d6e3;
+  border-radius: 6px;
+  min-width: 0;
+  padding: 6px 12px 10px;
+}
+.globalFit legend { font-weight: 600; color: #23486a; padding: 0 4px; }
+.globalFit p { margin: 0 0 8px; color: #425975; font-size: 12px; }
+.globalFit div { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.globalFit label { display: flex; flex: none; align-items: center; cursor: pointer; }
+.globalFit input { width: 15px; height: 15px; accent-color: #007662; }
+.globalFit label:has(input:disabled) { color: #64748b; cursor: default; }

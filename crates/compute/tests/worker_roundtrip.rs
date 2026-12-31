@@ -1278,3 +1278,65 @@ fn phase8_misra_fit_reopens_with_linked_curve() {
         .unwrap();
     }
 }
+
+#[test]
+fn phase8_global_decay_reopens_both_curves() {
+    use compute::{prepare_job_request, DEFAULT_MEMORY_BUDGET};
+    use engine::Session;
+    let mut s = Session::default();
+    s.dispatch(json!({"op":"create","title":"Decay","rows":6,"schema":{
+        "kind":"xy","x":{"id":"x","title":"Time","scale":"number"},
+        "y":[{"id":"a","title":"A","values":{"mode":"single"}},
+             {"id":"b","title":"B","values":{"mode":"single"}}]
+    }})).unwrap();
+    s.dispatch(json!({"op":"paste","id":"t1","r":0,"c":0,
+        "text":"0\t10\t18\n1\t6\t10\n2\t4\t6\n3\t3\t4\n4\t2.5\t3\n5\t2.25\t2.5"
+    })).unwrap();
+    s.dispatch(json!({"op":"createAnalysis","title":"Global decay","source":"t1",
+        "operation":"xy.nonlinear_regression","options":{"model":"onePhaseDecay",
+        "sharedParameters":["K","Plateau"]}
+    })).unwrap();
+    let job = s.claim_analysis_jobs(1).remove(0);
+    let request = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
+    let mut worker = WorkerSupervisor::new(discover_worker());
+    let out = worker
+        .execute_job(&request, &CancelToken::new(), |_| {})
+        .unwrap();
+    worker.shutdown();
+    assert!(s.publish_job_success(&job.receipt, out.tabs, out.warnings, out.provenance));
+    let state = s.state();
+    let nodes = state["document"]["nodes"].as_array().unwrap();
+    let rid = &nodes.iter().find(|n| n["payload"]["tab"] == "curve").unwrap()["id"];
+    let state = s.dispatch(json!({
+        "op":"createGraph","title":"Decay curves","source":"t1","resultId":rid
+    })).unwrap();
+    let gid = &state["document"]["nodes"]
+        .as_array().unwrap().iter().find(|n| n["title"] == "Decay curves").unwrap()["id"];
+    let saved = s.dispatch(json!({"op":"save"})).unwrap();
+    s.dispatch(json!({"op":"open","text":saved})).unwrap();
+    let result = s.dispatch(json!({"op":"getResult","id":rid})).unwrap();
+    let diag = &result["cache"]["tabs"][1]["scalars"];
+    assert_eq!(diag["df"], 8);
+    assert!((diag["sharedEstimates"]["K"].as_f64().unwrap() - std::f64::consts::LN_2).abs() < 1e-7);
+    let graph = s.dispatch(json!({"op":"getGraphData","id":gid})).unwrap();
+    let curves = graph["curves"].as_array().unwrap();
+    assert_eq!(curves.len(), 2);
+    for (name, amplitude) in [("A", 8.0), ("B", 16.0)] {
+        let c = curves.iter().find(|c| c["seriesTitle"] == name).unwrap();
+        assert_eq!(c["resultNodeId"], *rid);
+        assert_eq!(c["stale"], false);
+        let points = c["points"].as_array().unwrap();
+        assert_eq!(points.len(), 150);
+        for point in points {
+            let time = point["x"].as_f64().unwrap();
+            let expected = 2.0 + amplitude * 0.5_f64.powf(time);
+            assert!((point["y"].as_f64().unwrap() - expected).abs() < 1e-6);
+        }
+    }
+    if let Some(dir) = std::env::var_os("GRAPHY_TEST_EXPORT_DIR") {
+        std::fs::write(
+            PathBuf::from(dir).join("global-decay.graphy"),
+            saved.as_str().unwrap(),
+        ).unwrap();
+    }
+}

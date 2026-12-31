@@ -1,12 +1,22 @@
 # Graphy handover
 
-Updated 31 December 2026 · Windows x64 only · 0.7.1 · Phase 8 started · Build #18 verified
+Updated 31 December 2026 · Windows x64 only · 0.7.2 · Phase 8 global fitting · Windows verification in progress
 
 ## Start here
 
 Work in [laithsoub/Graphy](https://github.com/laithsoub/Graphy) on `main`. Read this file, [README.md](README.md), [the worker protocol](docs/architecture/worker.md) and [the acceptance checks](docs/architecture/review.md) before changing code. The Windows-only instruction supersedes the original two-platform plan. Do not start another platform build. The WebAssembly target is a browser test harness for the same Rust engine.
 
 Graphy is an offline scientific workspace for schema-constrained experiments. The long-term goal is functional parity with Prism 10. Every project connects Data Tables, Info Sheets, Results, Graphs and Layouts through a directed acyclic graph. Keep selection, focus, scroll, zoom and dialogs out of the serialized project. Preserve the staged delivery order. Finish and verify one working workflow before starting the next.
+
+## Phase 8 checkpoint · Global fits · 0.7.2
+
+**Reproduce.** In an XY sheet with at least two populated Y series, select **Nonlinear regression** and a built-in equation. Under **Global fit**, select the parameters to estimate jointly. For a test with known answers, see [the common decay example](docs/architecture/phase8.md#fit-multiple-curves-together). Save and reopen. Check both fitted lines, the Global fit diagnostics row and each series' residuals. The separate **Compare models** action retains its shared-vs-individual F test.
+
+**Implementation.** The current version 1 nonlinear regression operation accepts an optional list named `sharedParameters`. An empty list fits independently. The [solver](sidecar/python/src/graphy_worker/stats/nonlinear_regression.py) uses one Jacobian across the observations and maps the covariance back to shared and local parameters. Fixed parameters are excluded from the free parameter count. [Global tests](sidecar/python/tests/test_global_curves.py) cover weights, analytic standard errors, exclusions, bounds and invalid inputs. [The live IPC test](crates/compute/tests/worker_roundtrip.rs) checks two curves after reopen. The solver uses dense arrays and rejects global jobs above 16 million Jacobian entries.
+
+**Verification.** Locally 119 Python tests passed with one Windows-only skip. The production frontend, nine frontend tests and Phase 8 Playwright workflow passed. This restored workspace had an older WebAssembly engine, so native Rust tests and final startup verification run on Windows CI. Build #18 is the previous verified release.
+
+**Next reproducible task.** Add robust Lorentzian loss as a distinct objective in the nonlinear solver. Start with one contaminated decay curve and one clean control. Verify that changing the objective affects residual influence without changing the model formula. Preserve least squares as the default. Review which uncertainty estimates and fit comparisons are valid for the robust objective. Profile intervals, additional equations and publication graph work remain in the Phase 8 roadmap. Editable Prism OLE acceptance remains open separately.
 
 ## Phase 8 checkpoint · Curve fitting · 0.7.1
 
@@ -22,8 +32,6 @@ Windows CI passed 111 Python tests, 45 Rust workspace tests including live IPC, 
 **Implementation.** Eight additional fits bring the catalog to 11 built-in presets. Existing 4PL, 5PL, Michaelis–Menten and restricted custom projects remain supported. The operation count stays at 41. The [shared catalog](sidecar/python/src/graphy_worker/stats/equations.json) supplies both [the desktop picker](apps/desktop/src/EquationPicker.tsx) and [the numerical models](sidecar/python/src/graphy_worker/stats/equations.py). A log-space calculation keeps 5PL finite at extreme supported asymmetry values. The shared-parameter comparison dialog now offers valid names for the selected equation and X scale. The solver still uses least squares and covariance-based intervals.
 
 **Local verification.** 110 Python tests passed with one Windows-only skip. The 45 Rust workspace tests, separate dense store test, nine frontend tests, production and web builds and all 13 Playwright suites passed. The [live transport test](crates/compute/tests/worker_roundtrip.rs) checks NIST Misra1a parameters, sum of squared residuals and 150 linked predictions after save and reopen. [Phase 8 UI](tests/desktop/phase8_ui.py) runs on the checked-in sample or one generated via `GRAPHY_TEST_EXPORT_DIR`. All 11 presets were also checked at 910 × 590.
-
-**Next reproducible task.** Extend `fit_global_shared` in [nonlinear_regression.py](sidecar/python/src/graphy_worker/stats/nonlinear_regression.py) to return the fitted parameters for each series, shared estimates, per-series predictions and residuals. Use two decay series with a common K and distinct Y0 values, then check recovery, degrees of freedom, constraints, exclusions and independent curve links after reopening. Keep the existing shared-vs-individual comparison results compatible. The current Lorentzian peak is a curve shape. Robust loss, profile-likelihood intervals, the rest of the 105+ equation library and publication graph work remain in the roadmap. The separate Prism OLE acceptance checks remain open.
 
 ## Phase 7 checkpoint · 0.7.0
 

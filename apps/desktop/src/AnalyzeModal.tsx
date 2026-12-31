@@ -262,15 +262,31 @@ export function AnalyzeModal({
   );
   const equation = equationFor(nlModel, xScale);
   const fit = readConstraints(equation, draft);
+  const [shared, setShared] = useState<string[]>(
+    initialOp === "xy.nonlinear_regression" &&
+      Array.isArray(initOpts.sharedParameters)
+      ? initOpts.sharedParameters
+      : [],
+  );
+  function updateDraft(next: ConstraintDraft) {
+    setDraft(next);
+    setShared((prev) =>
+      prev.filter(
+        (name) => next[name]?.fixed == null || next[name]?.fixed === "",
+      ),
+    );
+  }
   function changeEquation(id: string) {
     setNlModel(id);
     setDraft({});
     if (!equationFor(id, xScale)?.logFormula) setXScale("linear");
+    setShared([]);
     setSharedParam("");
   }
   function changeScale(scale: string) {
     setXScale(scale);
     setDraft({});
+    setShared([]);
     setSharedParam("");
   }
   const [weighting, setWeighting] = useState(
@@ -461,6 +477,7 @@ export function AnalyzeModal({
           ...(editing && initOpts.model === nlModel ? initOpts : {}),
           model: nlModel,
           constraints: fit.constraints,
+          sharedParameters: shared,
           xScale: equation?.logFormula ? xScale : "linear",
           replicatesMode,
           weighting,
@@ -1250,9 +1267,43 @@ export function AnalyzeModal({
               <FitSettings
                 item={equation}
                 draft={draft}
-                setDraft={setDraft}
+                setDraft={updateDraft}
                 error={fit.error}
               />
+            )}
+            {equation && schema.kind === "xy" && schema.y.length > 1 && (
+              <fieldset className="globalFit">
+                <legend>Global fit</legend>
+                <p>
+                  Share selected parameters across Y series. Leave all unchecked
+                  to fit each curve independently.
+                </p>
+                <div>
+                  {equation.names.map((name) => {
+                    const fixed = draft[name]?.fixed;
+                    const locked = fixed != null && fixed !== "";
+                    return (
+                      <label key={name}>
+                        <input
+                          type="checkbox"
+                          aria-label={"Share " + name}
+                          disabled={locked}
+                          checked={shared.includes(name)}
+                          onChange={(e) =>
+                            setShared(
+                              e.target.checked
+                                ? [...shared, name]
+                                : shared.filter((p) => p !== name),
+                            )
+                          }
+                        />
+                        {name}
+                        {locked ? " (fixed)" : ""}
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
             )}
             <div className="flex gap-3">
               {equation?.logFormula && (

@@ -228,6 +228,16 @@ def compute_aicc(n: int, sse: float, k_free: int) -> float | None:
     return float(n * math.log(sse / n) + 2.0 * k + (2.0 * k * (k + 1.0)) / (n - k - 1.0))
 
 
+def _validate_bounds(model: ModelDefinition, constraints: dict[str, Any]) -> None:
+    for pname, (minimum, maximum) in model.default_bounds.items():
+        constraint = constraints.get(pname)
+        if not isinstance(constraint, dict) or model.name.startswith("Custom:"):
+            continue
+        for field in ("fixed", "lower", "upper"):
+            if constraint.get(field) is not None and not minimum <= float(constraint[field]) <= maximum:
+                raise InvalidInputError(f"{field} for {pname} is outside the equation's valid range.")
+
+
 def fit_single_series(
     series: XySeriesData,
     model: ModelDefinition,
@@ -245,13 +255,7 @@ def fit_single_series(
     max_nfev = max(100, min(50_000, max_nfev))
     w_sqrt = _weights_for(y, weighting)
 
-    for pname, (minimum, maximum) in model.default_bounds.items():
-        constraint = constraints.get(pname)
-        if not isinstance(constraint, dict) or model.name.startswith("Custom:"):
-            continue
-        for field in ("fixed", "lower", "upper"):
-            if constraint.get(field) is not None and not minimum <= float(constraint[field]) <= maximum:
-                raise InvalidInputError(f"{field} for {pname} is outside the equation's valid range.")
+    _validate_bounds(model, constraints)
 
     fixed: dict[str, float] = {}
     free_names: list[str] = []
@@ -459,8 +463,12 @@ def fit_global_shared(
     options: dict[str, Any],
     alpha: float,
     ctx: AnalysisContext,
+    *,
+    include_series: bool = False,
 ) -> dict[str, Any]:
     """Simultaneously fit multiple XY series with a declared subset of shared global parameters."""
+    if not isinstance(shared_params, list) or not shared_params or not all(isinstance(p, str) for p in shared_params):
+        raise InvalidInputError("Select one or more parameter names to share.")
     shared_set = set(shared_params)
     for sp in shared_set:
         if sp not in model.param_names:
@@ -470,11 +478,18 @@ def fit_global_shared(
     weighting = str(options.get("weighting", "none"))
     max_nfev = max(100, min(50_000, int(options.get("maxIterations", 6000))))
 
+    if not isinstance(constraints, dict):
+        raise InvalidInputError("Constraints must be keyed by parameter name.")
+    _validate_bounds(model, constraints)
     fixed: dict[str, float] = {}
     for pname in model.param_names:
         c = constraints.get(pname, {})
-        if isinstance(c, dict) and c.get("fixed") is not None:
+        if not isinstance(c, dict):
+            raise InvalidInputError(f"Invalid constraint for {pname}.")
+        if c.get("fixed") is not None:
             fixed[pname] = float(c["fixed"])
+            if not math.isfinite(fixed[pname]):
+                raise InvalidInputError(f"Fixed value for {pname} must be finite.")
 
     free_shared = [p for p in model.param_names if p in shared_set and p not in fixed]
     free_local = [p for p in model.param_names if p not in shared_set and p not in fixed]
@@ -486,35 +501,46 @@ def fit_global_shared(
     x0: list[float] = []
     lb: list[float] = []
     ub: list[float] = []
-    slot_names: list[str] = []
 
-    def _append_param(pname: str, label: str, guess_map: dict[str, float]) -> None:
+
+    def _append_param(pname: str, guess_map: dict[str, float]) -> None:
         c = constraints.get(pname, {})
         def_lo, def_hi = model.default_bounds.get(pname, (-float("inf"), float("inf")))
         lo = float(c["lower"]) if isinstance(c, dict) and c.get("lower") is not None else def_lo
         hi = float(c["upper"]) if isinstance(c, dict) and c.get("upper") is not None else def_hi
         g = float(c["initial"]) if isinstance(c, dict) and c.get("initial") is not None else float(guess_map.get(pname, 1.0))
-        if math.isfinite(lo) and g <= lo:
-            g = lo + 1e-4
-        if math.isfinite(hi) and g >= hi:
-            g = hi - 1e-4
-        slot_names.append(label)
+        if not lo < hi or not math.isfinite(g):
+            raise InvalidInputError(f"Check the start and bounds for {pname}.")
+        if not lo <= g <= hi:
+            if math.isfinite(lo) and math.isfinite(hi):
+                g = lo / 2 + hi / 2
+            else:
+                g = max(lo, min(g, hi))
         x0.append(g)
         lb.append(lo)
         ub.append(hi)
 
     for p in free_shared:
-        _append_param(p, f"shared:{p}", global_guess)
+        _append_param(p, global_guess)
     for s in series_list:
         local_guess = model.initial_guess(s.x, s.y)
         for p in free_local:
-            _append_param(p, f"{s.id}:{p}", local_guess)
+            _append_param(p, local_guess)
 
     k_free = len(x0)
     total_n = int(all_x.size)
     if k_free == 0 or total_n <= k_free:
         raise InvalidInputError("Insufficient data points for global shared-parameter fit.")
 
+    if include_series and shared_set.intersection(fixed):
+        raise InvalidInputError("A fixed parameter cannot also be shared.")
+    if not free_shared:
+        raise InvalidInputError("Select a free parameter to share.")
+    if any(s.x.size < len(free_local) for s in series_list):
+        raise InvalidInputError("Each series needs at least as many observations as local parameters.")
+    # Dense least_squares allocates a Jacobian and several factorizations.
+    if total_n * k_free > 16_000_000:
+        raise InvalidInputError("Global fit is too large. Reduce the number of series or fit replicate means.")
     w_list = [_weights_for(s.y, weighting) for s in series_list]
 
     def _unpack_all(theta: np.ndarray) -> list[dict[str, float]]:
@@ -531,6 +557,7 @@ def fit_global_shared(
         return out
 
     def _residuals(theta: np.ndarray) -> np.ndarray:
+        ctx.check_cancelled()
         pms = _unpack_all(theta)
         chunks = []
         for s, w, pm in zip(series_list, w_list, pms):
@@ -552,14 +579,16 @@ def fit_global_shared(
         xtol=1e-12,
         gtol=1e-12,
     )
-    if not np.all(np.isfinite(res.x)):
+    if not res.success or not np.all(np.isfinite(res.x)):
         raise NumericalFailureError("Global shared-parameter fit failed to converge.")
 
     sse = float(np.sum(res.fun ** 2))
     df = total_n - k_free
     aicc = compute_aicc(total_n, sse, k_free)
     param_maps = _unpack_all(res.x)
-    return {
+    if any(not np.all(np.isfinite(model.evaluate(s.x, pm))) for s, pm in zip(series_list, param_maps)):
+        raise NumericalFailureError("Non-finite predictions in the global fit.")
+    result = {
         "n": total_n,
         "k": k_free,
         "df": df,
@@ -570,6 +599,58 @@ def fit_global_shared(
         "perSeriesParams": {s.id: pm for s, pm in zip(series_list, param_maps)},
         "sharedParameters": free_shared,
     }
+    # The comparison operation consumes only the pooled fit and parameter maps.
+    if include_series:
+        result["seriesFits"] = _global_series_fits(
+            series_list, model, result, free_local, fixed, res, w_list, alpha, ctx
+        )
+    return result
+
+
+def _global_series_fits(series_list, model, result, local, fixed, res, weights, alpha, ctx):
+    """Project one joint covariance matrix into the parameter rows for each series."""
+    shared = result["sharedParameters"]
+    df = result["df"]
+    _, sv, vt = np.linalg.svd(res.jac, full_matrices=False)
+    ambiguous = bool(sv[0] == 0 or sv[-1] < sv[0] * 1e-8)
+    result["ambiguous"] = ambiguous
+    boundary = bool(np.any(res.active_mask))
+    if ambiguous or boundary:
+        ctx.warn("ambiguousFit" if ambiguous else "activeBound",
+                 "The global fit is ill-conditioned or reached a parameter limit. Intervals are omitted.")
+    else:
+        errors = result["syx"] * np.linalg.norm(vt / sv[:, None], axis=0)
+        critical = float(sp_stats.t.ppf(1 - alpha / 2, df))
+    fits = {}
+    for i, (s, weight) in enumerate(zip(series_list, weights)):
+        ctx.check_cancelled()
+        params = result["perSeriesParams"][s.id]
+        pred = model.evaluate(s.x, params)
+        resid = s.y - pred
+        raw_ss = float(resid @ resid)
+        total_ss = float(np.sum((s.y - s.y.mean()) ** 2))
+        rows = {}
+        for name in model.param_names:
+            value = params[name]
+            se = lo = hi = None
+            if name not in fixed and not ambiguous and not boundary:
+                slot = (shared.index(name) if name in shared
+                        else len(shared) + i * len(local) + local.index(name))
+                se = float(errors[slot])
+                lo, hi = value - critical * se, value + critical * se
+            rows[name] = dict(value=value, se=se, ciLower=lo, ciUpper=hi,
+                              fixed=name in fixed, shared=name in shared)
+        fits[s.id] = dict(
+            params=params, paramResults=rows, yPred=pred, residuals=resid,
+            n=int(s.x.size), sse=float(np.sum((weight * resid) ** 2)),
+            rmse=math.sqrt(raw_ss / s.x.size),
+            rSquared=1 - raw_ss / total_ss if total_ss else None,
+            runsTestP=runs_test_residuals(s.x, resid)[1],
+            converged=True, ambiguous=ambiguous,
+            # Degrees of freedom and model-selection statistics belong to the joint fit.
+            k=None, df=None, syx=None, adjustedRSquared=None, aicc=None, lackOfFitP=None,
+        )
+    return fits
 
 
 def run_xy_nonlinear_regression(
@@ -608,9 +689,24 @@ def run_xy_nonlinear_regression(
     curve_rows: list[list[Any]] = []
     residual_rows: list[list[Any]] = []
 
+    shared = options.get("sharedParameters", [])
+    if not isinstance(shared, list):
+        raise InvalidInputError("sharedParameters must be a list.")
+    joint = None
+    if shared:
+        if len(active) < 2:
+            raise InvalidInputError("Global fitting needs at least two populated Y series.")
+        if len({s.title for s in active}) != len(active):
+            raise InvalidInputError("Give each Y series a distinct title before fitting globally.")
+        joint = fit_global_shared(active, model, shared, options, alpha, ctx, include_series=True)
+        diag_rows.append([
+            "Global fit", joint["n"], joint["df"], None, None, joint["sse"],
+            joint["syx"], joint["aicc"], None, None, joint["converged"], joint["ambiguous"],
+        ])
+
     for idx, s in enumerate(active):
         ctx.check_cancelled()
-        fit = fit_single_series(s, model, options, alpha, ctx)
+        fit = joint["seriesFits"][s.id] if joint else fit_single_series(s, model, options, alpha, ctx)
         scalars[s.id] = clean_scalars(
             {
                 "model": model.name,
@@ -640,7 +736,8 @@ def run_xy_nonlinear_regression(
                     pinfo["se"],
                     pinfo["ciLower"],
                     pinfo["ciUpper"],
-                    "Fixed" if pinfo["fixed"] else ("Ambiguous" if fit["ambiguous"] else "Fitted"),
+                    "Fixed" if pinfo["fixed"] else "Shared" if pinfo.get("shared")
+                    else "Ambiguous" if fit["ambiguous"] else "Fitted",
                 ]
             )
         diag_rows.append(
@@ -675,10 +772,18 @@ def run_xy_nonlinear_regression(
 
         ctx.report_progress((idx + 1) / len(active))
 
+    diagnostics = {}
+    if joint:
+        diagnostics = clean_scalars({
+            key: joint[key] for key in ("n", "k", "df", "sse", "syx", "aicc", "converged", "ambiguous")
+        })
+        diagnostics["sharedEstimates"] = {
+            name: joint["perSeriesParams"][active[0].id][name] for name in joint["sharedParameters"]
+        }
     ci_pct = int(round(confidence * 100))
     summary_tbl = make_table(
         "nonlinear_params",
-        f"Nonlinear regression · {model.name}",
+        f"Global fit · {model.name}" if joint else f"Nonlinear regression · {model.name}",
         [
             ("series", "Series", "string"),
             ("parameter", "Parameter", "string"),
@@ -735,7 +840,7 @@ def run_xy_nonlinear_regression(
 
     return [
         {"id": "summary", "title": "Best-fit parameters", "scalars": scalars, "tables": [summary_tbl]},
-        {"id": "diagnostics", "title": "Goodness of fit & covariance", "scalars": {}, "tables": [diag_tbl]},
+        {"id": "diagnostics", "title": "Goodness of fit & covariance", "scalars": diagnostics, "tables": [diag_tbl]},
         {"id": "curve", "title": "Fitted curve", "scalars": {}, "tables": [], "attachment": "curve_att"},
         {"id": "residuals", "title": "Residuals", "scalars": {}, "tables": [resid_tbl]},
     ]
