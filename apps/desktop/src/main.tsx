@@ -52,6 +52,8 @@ import {
 import { native, rpc, base64, download, recovery, subscribeSession } from "./bridge";
 import { SheetList, SheetEditor, CopyDialog } from "./Sheets";
 import { ExportTable, ImportData } from "./Publish";
+import { EmbeddedBar, embeddedSheet, type Embedded } from "./Office";
+import { listen } from "@tauri-apps/api/event";
 import { Grid } from "./Grid";
 import { VariableEditor, initialVariables } from "./VariableEditor";
 import { FormulaEditor } from "./FormulaEditor";
@@ -165,6 +167,7 @@ const help = [
 
 function App() {
   const [session, setSession] = useState<Session>();
+  const [embedded, setEmbedded] = useState<Embedded>();
   const [active, setActive] = useState("");
   const [modal, setModal] = useState<Modal>();
   const [tools, setTools] = useState<"pipeline" | "import" | "export">();
@@ -272,35 +275,65 @@ function App() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let live = true;
-    async function start() {
+    async function first(): Promise<Session> {
+      if (native) {
+        const launch = await rpc<{ mode: string; document?: string | null }>({
+          op: "startup",
+        }).catch((e) => {
+          notify(String(e));
+          return { mode: "normal", document: undefined };
+        });
+        if (launch.mode === "embedded") {
+          setTour(undefined);
+          setEmbedded({ document: launch.document ?? null });
+          return rpc<Session>({ op: "state" });
+        }
+        if (launch.mode === "file") return rpc<Session>({ op: "state" });
+      }
       const saved = await recovery().catch(() => undefined);
-      let result: Session;
       try {
-        result = await rpc<Session>({ op: "open", text: saved || sample() });
+        return await rpc<Session>({ op: "open", text: saved || sample() });
       } catch (e) {
         if (!saved) throw e;
         notify(
           "Could not restore the last project. Open a saved file to recover it.",
         );
-        result = await rpc<Session>({ op: "state" });
+        return rpc<Session>({ op: "state" });
       }
+    }
+    async function start() {
+      const result = await first();
       if (!live) return;
       setSession({ ...result, canUndo: false });
-      const first = result.document.nodes.find(isDataNode);
-      setActive(first?.id ?? "");
+      const node = result.document.nodes.find(isDataNode);
+      setActive(node?.id ?? "");
       unlisten = await subscribeSession((nextState) => {
         if (live) setSession(nextState);
       });
     }
+    // A document hands over its graph after this window has started.
+    const opened = native
+      ? listen<Embedded & { error?: string | null }>("embedded-open", (event) => {
+          setEmbedded({ document: event.payload.document });
+          if (event.payload.error) notify(event.payload.error);
+          void rpc<Session>({ op: "state" }).then((state) => {
+            if (!live) return;
+            setSession(state);
+            setActive(embeddedSheet(state)?.id ?? "");
+          });
+        }).catch(() => () => {})
+      : undefined;
     void start().catch((e) => setNotice(String(e)));
     return () => {
       live = false;
       unlisten?.();
+      void opened?.then((stop) => stop());
     };
   }, []);
 
   useEffect(() => {
-    if (!doc || doc.revision === "1") return;
+    // A graph inside a document is stored there, not in the local workspace.
+    if (!doc || doc.revision === "1" || embedded) return;
     let live = true;
     setStatus("Saving locally…");
     const t = setTimeout(() => {
@@ -581,6 +614,14 @@ function App() {
 
   return (
     <main className={hidden ? "hideNav" : ""} onClick={() => setMenu(false)}>
+      {embedded && (
+        <EmbeddedBar
+          key={session.session}
+          session={session}
+          document={embedded.document}
+          notify={notify}
+        />
+      )}
       <Workbench
         nodes={doc.nodes}
         active={selectedNode}
@@ -591,7 +632,7 @@ function App() {
           setResultsCollapsed(false);
         }}
         title={doc.title}
-        status={status}
+        status={embedded ? "" : status}
         rename={() => dialog("project", doc.title)}
         toggle={() => setHidden((v) => !v)}
         create={() => dialog("new", "Untitled project")}

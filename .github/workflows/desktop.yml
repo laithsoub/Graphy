@@ -59,6 +59,15 @@ jobs:
           exe = pathlib.Path("target/x86_64-pc-windows-msvc/release/graphy.exe")
           subprocess.run([str(exe.resolve())], check=True, timeout=90)
           PYTHON
+      - name: Edit a graph inside a document with the native app
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/x86_64-pc-windows-msvc/release/graphy.exe).Path
+          # Windows starts the app for the document, with the user's environment.
+          [Environment]::SetEnvironmentVariable("GRAPHY_VERIFY_EMBED", "1", "User")
+          $env:GRAPHY_EXE = $exe
+          cargo test -p office --locked --test document
+          if ($LASTEXITCODE) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: Graphy-Windows-x64

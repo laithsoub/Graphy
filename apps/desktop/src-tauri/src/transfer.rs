@@ -45,6 +45,45 @@ fn write_safely(path: &std::path::Path, text: &str) -> Result<(), String> {
     save().map_err(|e| format!("Could not save the file: {e}"))
 }
 
+/// Runs one file job in a separate worker process.
+pub fn worker(app: &tauri::AppHandle, request: &Value) -> Result<Value, String> {
+    let resource = app.path().resource_dir().ok();
+    let mut cfg = WorkerConfig::discover(resource.as_deref(), None)?;
+    if cfg.args.last().map(String::as_str) != Some("graphy_worker") {
+        return Err("Use the bundled Python runtime for file tools.".into());
+    }
+    cfg.args.pop();
+    let mut cmd = Command::new(cfg.program);
+    cmd.args(cfg.args)
+        .arg("graphy_worker.transfer")
+        .envs(cfg.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(dir) = cfg.cwd {
+        cmd.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let write_result = child
+        .stdin
+        .take()
+        .ok_or("Missing input pipe.")?
+        .write_all(request.to_string().as_bytes());
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    write_result.map_err(|e| e.to_string())?;
+    let mut reply: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|_| format!("The offline file worker stopped unexpectedly ({}).", out.status))?;
+    if let Some(err) = reply["error"].as_str() {
+        return Err(err.to_owned());
+    }
+    Ok(reply["value"].take())
+}
+
 pub fn run(app: &tauri::AppHandle, host: &AppHost, mut request: Value) -> Result<Value, String> {
     let task = request["task"]
         .as_str()
@@ -125,54 +164,21 @@ pub fn run(app: &tauri::AppHandle, host: &AppHost, mut request: Value) -> Result
             };
             request["path"] = json!(path);
         }
-        "copy" | "powerpoint" | "word" | "detect" => {}
+        "copy" | "detect" => {}
         _ => return Err("Unsupported operation.".into()),
     }
-    let resource = app.path().resource_dir().ok();
-    let mut cfg = WorkerConfig::discover(resource.as_deref(), None)?;
-    if cfg.args.last().map(String::as_str) != Some("graphy_worker") {
-        return Err("Use the bundled Python runtime for file tools.".into());
-    }
-    cfg.args.pop();
-    let mut cmd = Command::new(cfg.program);
-    cmd.args(cfg.args)
-        .arg("graphy_worker.transfer")
-        .envs(cfg.env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    if let Some(dir) = cfg.cwd {
-        cmd.current_dir(dir);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    let write_result = child
-        .stdin
-        .take()
-        .ok_or("Missing input pipe.")?
-        .write_all(request.to_string().as_bytes());
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    write_result.map_err(|e| e.to_string())?;
-    let mut reply: Value = serde_json::from_slice(&out.stdout)
-        .map_err(|_| "The offline file worker could not finish this request.")?;
-    if let Some(err) = reply["error"].as_str() {
-        return Err(err.to_owned());
-    }
+    let mut value = worker(app, &request)?;
     if !create {
-        return Ok(reply["value"].take());
+        return Ok(value);
     }
     let mut session = host.session.lock().map_err(|_| "Session unavailable.")?;
     if session.revision() != revision {
         return Err("The project changed. Please run the tool again.".into());
     }
-    if reply["value"]["op"] != "create" {
+    if value["op"] != "create" {
         return Err("Expected table data.".into());
     }
-    let result = session.dispatch(reply["value"].take())?;
+    let result = session.dispatch(value.take())?;
     host.notify_after_mutation(&mut session);
     Ok(result)
 }

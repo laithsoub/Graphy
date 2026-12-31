@@ -17,6 +17,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { CopyDialog } from "../Sheets";
+import { OfficeDialog, sendToOffice, type Destination } from "../Office";
 import { Publish } from "../Publish";
 import { native, download, rpc } from "../bridge";
 import type {
@@ -135,18 +136,13 @@ export function GraphView({
 
   const ready =
     scene && !loadErr && loadedKey === refreshKey && data?.status === "clean";
-  async function send(task: "copy" | "powerpoint" | "word") {
-    if (!ready || !scene) {
+  async function send(to: Destination) {
+    if (!ready) {
       notify("Wait for the graph to finish updating.");
       return;
     }
     try {
-      const msg = await rpc<string>({
-        op: "tableTool",
-        task,
-        pages: [sceneToSvgString(scene)],
-      });
-      notify(msg);
+      notify(await sendToOffice(session, node, to));
     } catch (e) {
       notify(String(e));
     }
@@ -167,7 +163,7 @@ export function GraphView({
       )
         return;
       e.preventDefault();
-      void send("copy");
+      void send("clipboard");
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -181,7 +177,8 @@ export function GraphView({
     );
   }
   useSheetCommands({
-    copy: () => send("copy"),
+    copy: () => send("clipboard"),
+    office: () => (ready ? setDialog("office") : notify("Wait for the graph to finish updating.")),
     powerpoint: () => send("powerpoint"),
     word: () => send("word"),
     style: () => setDialog("style"),
@@ -241,56 +238,13 @@ export function GraphView({
           notify={notify}
         />
       )}
-      {dialog === "office" && (
-        <div className="shade">
-          <form
-            role="dialog"
-            aria-label="Office transfer"
-            onSubmit={(e) => e.preventDefault()}
-          >
-            <div className="flex items-center">
-              <h2>Office transfer</h2>
-              <button
-                type="button"
-                className="ml-auto"
-                onClick={() => setDialog(undefined)}
-              >
-                Close
-              </button>
-            </div>
-            <p>
-              Insert a vector picture into the active PowerPoint slide or Word
-              document, or copy it to the clipboard. This format does not open
-              in Prism on double-click.
-            </p>
-            <button
-              onClick={() => {
-                setDialog(undefined);
-                void send("copy");
-              }}
-            >
-              Copy graph · Ctrl+C
-            </button>
-            <button
-              className="primary"
-              onClick={() => {
-                setDialog(undefined);
-                void send("powerpoint");
-              }}
-            >
-              Send to PowerPoint
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setDialog(undefined);
-                void send("word");
-              }}
-            >
-              Send to Word
-            </button>
-          </form>
-        </div>
+      {dialog === "office" && ready && (
+        <OfficeDialog
+          session={session}
+          node={node}
+          close={() => setDialog(undefined)}
+          notify={notify}
+        />
       )}
       <div className="titleRow flex items-center">
         <div className="min-w-0">

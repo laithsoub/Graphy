@@ -15,6 +15,7 @@ type Command =
   | "out"
   | "actual"
   | "publish"
+  | "office"
   | "powerpoint"
   | "word"
   | "style"

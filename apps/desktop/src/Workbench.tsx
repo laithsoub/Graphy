@@ -319,7 +319,7 @@ export function Workbench(p: Props) {
       print,
       ...(native ? [importData] : []),
       ...(exportable ? [exportFile] : []),
-      ...(graph && native ? office : []),
+      ...((graph || layout) && native ? office : []),
       settings,
     ],
     Edit: [
@@ -637,7 +637,7 @@ export function Workbench(p: Props) {
               <small>{graph ? "Send" : "Files"}</small>
               {native && icon(importData)}
               {exportable && icon(exportFile)}
-              {native && graph && office.map((t) => icon(t))}
+              {native && (graph || layout) && office.map((t) => icon(t))}
             </div>
           )}
           <div role="group" aria-label="View">

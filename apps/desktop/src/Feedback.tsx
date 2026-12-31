@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { domToCanvas } from "modern-screenshot";
 import { zipSync, strToU8 } from "fflate";
-import { native, rpc } from "./bridge";
+import { native, rpc, copyPng, copyText } from "./bridge";
 import "./feedback.css";
 
 type Report = {
@@ -214,7 +214,7 @@ export function Feedback({
     area: areas[0].area,
     category: "Bug",
     message: "",
-    build: "Graphy 0.8.1",
+    build: "Graphy 0.8.2",
   }));
   const [busy, work] = useState(false),
     [status, say] = useState(""),
@@ -231,7 +231,7 @@ export function Feedback({
     try {
       await fn();
     } catch (err) {
-      say(String(err));
+      say(String(err).replace(/^Error: /, ""));
     } finally {
       work(false);
     }
@@ -418,8 +418,8 @@ export function Feedback({
               />
             </label>
             <p>
-              Reports stay on this computer. Export a ZIP to share the text and
-              image with the developer.
+              Saved reports stay on this computer. Send on GitHub opens a filled-in
+              issue for you to submit.
             </p>
           </div>
           <div>
@@ -522,7 +522,7 @@ export function Feedback({
             disabled={!canSave}
             onClick={() =>
               void run(async () => {
-                await navigator.clipboard.writeText(description(report));
+                await copyText(description(report));
                 say("Copied report text.");
               })
             }
@@ -534,13 +534,7 @@ export function Feedback({
             <button
               onClick={() =>
                 void run(async () => {
-                  await navigator.clipboard.write([
-                    new ClipboardItem({
-                      "image/png": new Blob([pngBytes(report.image!)], {
-                        type: "image/png",
-                      }),
-                    }),
-                  ]);
+                  await copyPng(report.image!);
                   say("Copied image.");
                 })
               }
@@ -550,6 +544,29 @@ export function Feedback({
           )}
           <button
             className="ml-auto"
+            disabled={!canSave}
+            title="Opens a filled-in GitHub issue. You submit it there."
+            onClick={() =>
+              void run(async () => {
+                const first = report.message.trim().split("\n")[0].slice(0, 80);
+                await rpc({
+                  op: "reportOnline",
+                  title: `${report.category}: ${first}`,
+                  body: description(report),
+                });
+                if (report.image) await copyPng(report.image);
+                list(await storage("put", report));
+                say(
+                  report.image
+                    ? "Opened in your browser. Press Ctrl+V there to add the image, then submit."
+                    : "Opened in your browser. Submit it there.",
+                );
+              })
+            }
+          >
+            Send on GitHub
+          </button>
+          <button
             disabled={!canSave}
             onClick={() =>
               void run(async () => {

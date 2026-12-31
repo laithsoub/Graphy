@@ -40,9 +40,59 @@ pub fn save(input: &Value) -> Result<Value, String> {
     Ok(Value::Bool(true))
 }
 
+fn issue_url(repo: &str, title: &str, body: &str) -> Result<String, String> {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
+    if repo.split('/').count() != 2 || !repo.chars().all(safe) {
+        return Err("Set the GitHub repository under Settings & updates first.".into());
+    }
+    let encode = |text: &str, limit: usize| -> String {
+        let mut out = String::new();
+        for c in text.chars() {
+            let mut bytes = [0; 4];
+            let part: String = if c.is_ascii_alphanumeric() || "-_.~".contains(c) {
+                c.into()
+            } else {
+                c.encode_utf8(&mut bytes).bytes().map(|b| format!("%{b:02X}")).collect()
+            };
+            // Browsers and GitHub refuse very long addresses.
+            if out.len() + part.len() > limit {
+                break;
+            }
+            out.push_str(&part);
+        }
+        out
+    };
+    Ok(format!(
+        "https://github.com/{repo}/issues/new?title={}&body={}",
+        encode(title, 300),
+        encode(body, 5500)
+    ))
+}
+
+/// Opens a filled-in GitHub issue in the browser. Nothing is sent until the person submits it.
+pub fn open_issue(repo: &str, input: &Value) -> Result<Value, String> {
+    let text = |key: &str| input[key].as_str().unwrap_or("");
+    let url = issue_url(repo, text("title"), text("body"))?;
+    #[cfg(windows)]
+    office::open_link(&url)?;
+    #[cfg(not(windows))]
+    std::process::Command::new("xdg-open").arg(&url).spawn().map_err(|e| e.to_string())?;
+    Ok(Value::Bool(true))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_links_stay_on_github_and_within_limits() {
+        let url = issue_url("a/b", "Fit & plot", &"é\n".repeat(5000)).unwrap();
+        assert!(url.starts_with("https://github.com/a/b/issues/new?title=Fit%20%26%20plot&body=%C3%A9%0A"));
+        assert!(url.len() < 6000 && !url.ends_with("%C3"));
+        for bad in ["", "a", "a/b/c", "a/b?x=1", "https://evil/x"] {
+            assert!(issue_url(bad, "", "").is_err());
+        }
+    }
 
     #[test]
     fn only_feedback_files_can_be_saved() {

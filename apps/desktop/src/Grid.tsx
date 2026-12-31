@@ -29,7 +29,7 @@ import {
   type TableDerivation,
 } from "./model";
 import { expression } from "./FormulaEditor";
-import { rpc } from "./bridge";
+import { rpc, copyText, pasteText } from "./bridge";
 import { useSheetCommands } from "./commands";
 
 function derivationLabel(d: TableDerivation): string {
@@ -524,7 +524,7 @@ export function Grid({
   async function copy(cut = false) {
     try {
       const t = await rpc<string>({ op: "copy", id, rect });
-      await navigator.clipboard.writeText(t);
+      await copyText(t);
       if (cut && !isDerived) {
         if (!host.current || revision.current !== session.document.revision) {
           notify(
@@ -633,7 +633,7 @@ export function Grid({
   }
   async function readClipboard(mode: "plain" | "special" | "transpose") {
     try {
-      const text = await navigator.clipboard.readText();
+      const text = await pasteText();
       if (!host.current) return;
       if (mode === "special") {
         flip(false);

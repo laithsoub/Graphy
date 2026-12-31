@@ -288,6 +288,10 @@ enum Command {
     Undo,
     Redo,
     Save,
+    /// A project holding one sheet and only what it depends on, for sharing a single graph.
+    SaveFamily {
+        id: String,
+    },
     /// Prism XML for the listed sheets, or for every data and Info sheet.
     ExportPrism {
         #[serde(default)]
@@ -667,6 +671,43 @@ impl Snapshot {
                 .collect(),
         })
         .map_err(|e| e.to_string())
+    }
+    /// The sheet `id`, everything it depends on, and all result tabs of the analyses involved.
+    /// Nothing else from the project is included.
+    fn family(&self, id: &str) -> Fallible<Snapshot> {
+        let nodes = &self.doc.nodes;
+        let title = &nodes.iter().find(|n| n.id == id).ok_or("Unknown sheet")?.title;
+        let mut keep = BTreeSet::from([id.to_owned()]);
+        loop {
+            let before = keep.len();
+            for n in nodes {
+                if keep.contains(&n.id) {
+                    keep.extend(n.inputs.iter().map(|i| i.source.clone()));
+                } else if matches!(n.payload, Payload::Result { .. })
+                    && n.inputs.iter().any(|i| i.slot == "analysis" && keep.contains(&i.source))
+                {
+                    keep.insert(n.id.clone());
+                }
+            }
+            if keep.len() == before {
+                break;
+            }
+        }
+        let mut out = self.clone();
+        out.doc.title = title.clone();
+        out.doc.nodes.retain(|n| keep.contains(&n.id));
+        out.stores.retain(|k, _| keep.contains(k));
+        out.row_indices.retain(|k, _| keep.contains(k));
+        out.caches.retain(|k, _| keep.contains(k));
+        let mut used = BTreeSet::new();
+        for n in &out.doc.nodes {
+            if let Payload::Analysis { definition } | Payload::Graph { definition } = &n.payload {
+                used.insert(definition.clone());
+            }
+        }
+        out.definitions.retain(|k, _| used.contains(k));
+        out.graph_definitions.retain(|k, _| used.contains(k));
+        Ok(out)
     }
     /// Adds an analysis of `source` and one node for each of its result tabs.
     fn add_analysis(
@@ -1196,6 +1237,11 @@ impl Session {
             }
             Command::Save => {
                 return Ok(Json::String(self.active.file_with_caches(|id| {
+                    self.scheduler.status(id) == Some(Status::Clean)
+                })?));
+            }
+            Command::SaveFamily { id } => {
+                return Ok(Json::String(self.active.family(&id)?.file_with_caches(|id| {
                     self.scheduler.status(id) == Some(Status::Clean)
                 })?));
             }

@@ -217,3 +217,31 @@ fn wide_tables_and_utf16_xml_are_read() {
         assert_eq!(tile(&mut s, "t1", 2, 1), json!([[["1", false]], [["2", true]]]));
     }
 }
+
+#[test]
+fn a_shared_graph_carries_only_what_it_needs() {
+    let mut s = Session::default();
+    let schema = json!({"kind":"column","columns":[{"id":"a","title":"A"},{"id":"b","title":"B"}]});
+    for title in ["Needed", "Private"] {
+        s.dispatch(json!({"op":"create","title":title,"rows":2,"schema":schema})).unwrap();
+    }
+    s.dispatch(json!({"op":"paste","id":"t1","r":0,"c":0,"text":"1\t2\n3\t4"})).unwrap();
+    s.dispatch(json!({"op":"paste","id":"t2","r":0,"c":0,"text":"777\t2\n3\t4"})).unwrap();
+    let mut state = Json::Null;
+    for id in ["t1", "t2"] {
+        state = s.dispatch(json!({"op":"createGraph","source":id})).unwrap();
+    }
+    let nodes = state["document"]["nodes"].as_array().unwrap();
+    let graph = nodes
+        .iter()
+        .find(|n| n["payload"]["kind"] == "graph" && n["inputs"].to_string().contains("\"t1\""))
+        .unwrap()["id"]
+        .clone();
+    let text = s.dispatch(json!({"op":"saveFamily","id":graph})).unwrap();
+    assert!(!text.as_str().unwrap().contains("777") && !text.as_str().unwrap().contains("Private"));
+    let mut other = Session::default();
+    let opened = other.dispatch(json!({"op":"open","text":text})).unwrap();
+    assert_eq!(opened["document"]["nodes"].as_array().unwrap().len(), 2);
+    let drawn = other.dispatch(json!({"op":"getGraphData","id":graph})).unwrap();
+    assert_eq!(drawn["definition"], s.dispatch(json!({"op":"getGraphData","id":graph})).unwrap()["definition"]);
+}

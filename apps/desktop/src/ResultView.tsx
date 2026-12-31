@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { PcaPlot } from "./PcaPlot";
 import { RocPlot } from "./RocPlot";
-import { native, rpc } from "./bridge";
+import { native, rpc, copyText } from "./bridge";
 import {
   isResultNode,
   type ResultNode,
@@ -63,6 +63,14 @@ function tableToTsv(tbl: ResultTable): string {
     )
     .join("\r\n");
   return head + "\r\n" + body;
+}
+
+/** Plain words for what stopped an analysis. The message below says why. */
+function failureTitle(code: number) {
+  if (code === -32011) return "This analysis does not fit the data yet";
+  if (code === -32012) return "No reliable answer could be found";
+  if (code === -32014) return "This is too large to calculate";
+  return "The analysis could not finish";
 }
 
 export function ResultView({
@@ -117,7 +125,7 @@ export function ResultView({
 
   async function copyTable(tbl: ResultTable) {
     try {
-      await navigator.clipboard.writeText(tableToTsv(tbl));
+      await copyText(tableToTsv(tbl));
       notify(`Copied “${tbl.title}” as TSV`);
     } catch {
       notify("Clipboard access unavailable.");
@@ -144,7 +152,7 @@ export function ResultView({
           notify("No result tables available.");
           return;
         }
-        await navigator.clipboard.writeText(
+        await copyText(
           activeTab.tables.map(tableToTsv).join("\n\n"),
         );
         notify("Copied result tables");
@@ -276,8 +284,18 @@ export function ResultView({
             <div className="callout error">
               <XCircle />
               <div>
-                <strong>Analysis failed (code {query.error.code})</strong>
+                <strong>{failureTitle(query.error.code)}</strong>
                 <p>{query.error.message}</p>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => onConfigure(query)}>
+                    Change settings
+                  </button>
+                  {query.sourceId && (
+                    <button type="button" onClick={() => onSelectNode(query.sourceId!)}>
+                      Go to the data
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}

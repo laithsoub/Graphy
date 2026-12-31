@@ -576,3 +576,9 @@ main:has(.shade) .feedbackTrigger {
 .filePreview table { border-collapse: collapse; font-size: 12px; min-width: 100%; }
 .filePreview :is(th, td) { padding: 4px 9px; border-bottom: 1px solid #edf0f3; text-align: left; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .filePreview th { position: sticky; top: 0; background: #f4f7f9; font-weight: 600; }
+
+.sendRow { display: flex; gap: 8px; }
+.sendRow button { flex: 1; justify-content: center; }
+.embedBar { display: flex; align-items: center; gap: 12px; padding: 7px 14px; background: #e6f4f0; border-bottom: 1px solid #b9ddd2; font-size: 12.5px; }
+.embedBar span { color: #4a5d6e; }
+.embedBar button { margin-left: auto; }

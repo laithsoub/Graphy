@@ -1,6 +1,6 @@
 [package]
 name = "graphy"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2021"
 build = "build.rs"
 
@@ -20,8 +20,11 @@ native-tls = "0.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 base64 = "0.22"
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+png = "0.18"
 
 [target.'cfg(windows)'.dependencies]
+office = { path = "../../../crates/office" }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",

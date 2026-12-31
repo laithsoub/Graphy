@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/document", "crates/store", "crates/engine", "crates/compute", "apps/desktop/src-tauri"]
-default-members = ["crates/document", "crates/store", "crates/engine", "crates/compute"]
+members = ["crates/document", "crates/store", "crates/engine", "crates/compute", "crates/office", "apps/desktop/src-tauri"]
+default-members = ["crates/document", "crates/store", "crates/engine", "crates/compute", "crates/office"]
 resolver = "2"
 
 [workspace.dependencies]

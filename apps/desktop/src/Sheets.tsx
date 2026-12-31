@@ -14,10 +14,10 @@ import {
   isGraphNode,
   isDataNode,
   type Session,
-  type GraphDataPayload,
 } from "./model";
-import { rpc, download, native } from "./bridge";
-import { buildVectorScene, sceneToSvgString } from "./graphs/scene";
+import { download, native } from "./bridge";
+import { captionOf, drawGraph, pageSvg, type Figure } from "./figures";
+import { OfficeDialog, sendToOffice, type Destination } from "./Office";
 import { Publish } from "./Publish";
 
 export type Change = (q: Record<string, unknown>) => Promise<boolean>;
@@ -163,36 +163,6 @@ function Notes({ data, save }: { data: Info; save: (v: Info) => void }) {
     </div>
   );
 }
-const esc = (v: string) =>
-  v.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-type Figure = { width: number; height: number; svg: string };
-function pageSvg(
-  layout: Layout,
-  page: number,
-  figures: Record<string, Figure>,
-  caption: string,
-) {
-  const content = layout.panels
-    .map((p, i) => {
-      if (p.page !== page) return "";
-      const fig = figures[p.graph];
-      if (!fig) return "";
-      const s = Math.min(p.width / fig.width, (p.height - 15) / fig.height);
-      const svg = fig.svg
-        .slice(
-          fig.svg.indexOf(">", fig.svg.indexOf("<svg")) + 1,
-          fig.svg.lastIndexOf("</svg>"),
-        )
-        .replaceAll('id="plot-clip"', 'id="clip' + i + '"')
-        .replaceAll(
-          'clip-path="url(#plot-clip)"',
-          'clip-path="url(#clip' + i + ')"',
-        );
-      return `<g transform="translate(${p.x} ${p.y})"><text x="0" y="12" font-weight="bold" font-size="12">${esc(p.label)}</text><g transform="translate(${(p.width - s * fig.width) / 2} ${15 + (p.height - 15 - s * fig.height) / 2}) scale(${s})">${svg}</g></g>`;
-    })
-    .join("");
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${layout.width}pt" height="${layout.height}pt" viewBox="0 0 ${layout.width} ${layout.height}" font-family="Arial"><rect width="${layout.width}" height="${layout.height}" fill="#ffffff"/>${content}<text x="20" y="${layout.height - 20}" font-size="11">${esc(caption)}</text></svg>`;
-}
 const clamp = (v: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, v));
 function Composer({
@@ -200,10 +170,10 @@ function Composer({
   data,
   save,
   notify,
-  title,
+  node,
 }: Pick<Base, "session"> & {
   data: Layout;
-  title: string;
+  node: DAGNode;
   save: (d: Layout) => void;
   notify: (s: string) => void;
 }) {
@@ -213,7 +183,8 @@ function Composer({
   const [figures, setFigures] = useState<Record<string, Figure>>({});
   const [selected, pick] = useState(0),
     [current, turn] = useState(0),
-    [pub, show] = useState(false);
+    [pub, show] = useState(false),
+    [office, setOffice] = useState(false);
   const page = Math.min(current, data.pages - 1);
   const [moving, move] = useState<Panel>();
   const drag = useRef<{
@@ -239,18 +210,7 @@ function Composer({
   useEffect(() => {
     let live = true;
     Promise.all(
-      ids.map(async (id) => {
-        const source = await rpc<GraphDataPayload>({ op: "getGraphData", id });
-        const scene = buildVectorScene(source);
-        return [
-          id,
-          {
-            width: scene.widthPt,
-            height: scene.heightPt,
-            svg: sceneToSvgString(scene),
-          },
-        ] as const;
-      }),
+      ids.map(async (id) => [id, await drawGraph(id)] as const),
     )
       .then((v) => {
         if (live) {
@@ -274,12 +234,7 @@ function Composer({
         i === selected ? { ...v, ...patch } : v,
       ),
     });
-  const info = nodes.find((n) => n.id === data.info)?.payload;
-  const caption = data.caption.replace(/\{\{([^{}]+)\}\}/g, (all, k) =>
-    info?.kind === "info" && Object.hasOwn(info.constants, k)
-      ? info.constants[k]
-      : all,
-  );
+  const caption = captionOf(data, nodes);
   const preview = moving
     ? {
         ...data,
@@ -341,7 +296,15 @@ function Composer({
     arrange(next);
     pick(next.length - 1);
   }
+  const send = (to: Destination) =>
+    ready
+      ? sendToOffice(session, node, to).then(notify, (e) => notify(String(e)))
+      : notify("Add a graph and wait for it to update first.");
   useSheetCommands({
+    copy: () => send("clipboard"),
+    powerpoint: () => send("powerpoint"),
+    word: () => send("word"),
+    office: () => (ready ? setOffice(true) : send("clipboard")),
     arrange: () => arrange(data.panels),
     duplicate: () =>
       panel ? add(panel.graph) : notify("Select a graph panel to duplicate."),
@@ -403,7 +366,7 @@ function Composer({
           <button
             className="ml-auto"
             disabled={!ready}
-            onClick={() => download(svg, title + "-" + (page + 1) + ".svg")}
+            onClick={() => download(svg, node.title + "-" + (page + 1) + ".svg")}
           >
             SVG
           </button>
@@ -570,14 +533,22 @@ function Composer({
               update({ caption: e.target.value });
           }}
         />
-        {info?.kind === "info" && <p>{caption}</p>}
+        {data.info && <p>{caption}</p>}
       </div>
+      {office && ready && (
+        <OfficeDialog
+          session={session}
+          node={node}
+          close={() => setOffice(false)}
+          notify={notify}
+        />
+      )}
       {pub && ready && (
         <Publish
           pages={Array.from({ length: data.pages }, (_, i) =>
             pageSvg(data, i, figures, caption),
           )}
-          title={title}
+          title={node.title}
           close={() => show(false)}
           notify={notify}
         />
@@ -619,7 +590,7 @@ export function SheetEditor({
         <Composer
           session={session}
           data={node.payload}
-          title={node.title}
+          node={node}
           notify={notify}
           save={save}
         />

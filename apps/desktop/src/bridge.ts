@@ -31,7 +31,7 @@ export function rpc<T>(input: Record<string, unknown>): Promise<T> {
       artifactName: "Graphy-Windows-x64",
       hasToken: false,
       tokenHint: null,
-      currentVersion: "0.8.1",
+      currentVersion: "0.8.2",
       currentCommit: "web",
       currentShortCommit: "web",
     } as unknown as T);
@@ -66,15 +66,43 @@ export function rpc<T>(input: Record<string, unknown>): Promise<T> {
   });
 }
 
+/** Finished results arrive as events. If events are unavailable, ask for the state instead. */
 export async function subscribeSession(
   onUpdate: (state: Session) => void,
 ): Promise<() => void> {
   if (!native) return () => {};
-  const unlisten = await listen<Session>("session-updated", (event) => {
-    if (event.payload) onUpdate(event.payload);
-  });
-  return unlisten;
+  const refresh = () => rpc<Session>({ op: "state" }).then(onUpdate);
+  try {
+    const unlisten = await listen<Session>("session-updated", (event) => {
+      if (event.payload) onUpdate(event.payload);
+    });
+    // A result may have finished before the listener was ready.
+    void refresh().catch(() => {});
+    return unlisten;
+  } catch {
+    const timer = window.setInterval(() => void refresh().catch(() => {}), 1000);
+    return () => clearInterval(timer);
+  }
 }
+
+/** The desktop app uses the system clipboard. Its embedded browser may refuse. */
+export async function copyText(text: string) {
+  if (native) await rpc({ op: "clipboardWrite", text });
+  else await navigator.clipboard.writeText(text);
+}
+export async function copyPng(dataUrl: string) {
+  const data = dataUrl.split(",")[1];
+  if (native) {
+    await rpc({ op: "clipboardWrite", png: data });
+    return;
+  }
+  const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  await navigator.clipboard.write([
+    new ClipboardItem({ "image/png": new Blob([bytes], { type: "image/png" }) }),
+  ]);
+}
+export const pasteText = () =>
+  native ? rpc<string>({ op: "clipboardRead" }) : navigator.clipboard.readText();
 
 /** File bytes as base64, so any format can travel to the engine unchanged. */
 export function base64(file: Blob) {

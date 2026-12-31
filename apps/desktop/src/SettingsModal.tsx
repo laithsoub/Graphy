@@ -216,7 +216,7 @@ export function SettingsModal({ onClose, notify }: Props) {
 
         <div className="versionBanner">
           <div>
-            <strong>Graphy {settings?.currentVersion ?? "0.8.1"}</strong>
+            <strong>Graphy {settings?.currentVersion ?? "0.8.2"}</strong>
             <span>
               {" "}
               {settings?.runNumber && (
@@ -458,9 +458,8 @@ function PrismSettings() {
     <details className="tokenBox">
       <summary className="cursor-pointer">GraphPad Prism registration</summary>
       <p>
-        Check which document server Windows can find. This diagnostic does not
-        enable editable Office objects. Office transfer currently sends a vector
-        picture.
+        Shows whether Windows can find Prism. When it can, a graph can also be
+        sent to Office as a Prism object.
       </p>
       <label className="checkRow">
         <input

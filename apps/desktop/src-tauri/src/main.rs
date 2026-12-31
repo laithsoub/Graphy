@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod archive;
+mod clipboard;
 mod feedback;
+mod documents;
 mod transfer;
 mod updater;
 use compute::{
@@ -21,6 +23,8 @@ struct AppHost {
     coordinator: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// The data file last chosen for import. The interface never supplies paths.
     picked: Mutex<Option<PathBuf>>,
+    /// Why this window was started: normally, for a file, or for a graph inside a document.
+    launch: documents::Launch,
 }
 
 enum WorkerSignal {
@@ -60,6 +64,20 @@ async fn request(
         match input["op"].as_str() {
             Some("saveFeedback") => return feedback::save(&input),
             Some("tableTool") => return transfer::run(&app, &host, input),
+            Some("clipboardWrite") => return clipboard::write(&input),
+            Some("clipboardRead") => return clipboard::read(),
+            Some("reportOnline") => {
+                let cfg_dir = app
+                    .path()
+                    .app_config_dir()
+                    .map_err(|e| format!("Config folder unavailable: {e}"))?;
+                let repo = updater::get_settings(&cfg_dir)["repo"].as_str().unwrap_or("").to_owned();
+                return feedback::open_issue(&repo, &input);
+            }
+            Some("office") => return documents::send(&app, &host, &input),
+            Some("startup") => return documents::startup(&host),
+            Some("embedUpdate") => return documents::update(&app, &host, &input),
+            Some("embedClose") => return documents::finish(&app),
             Some("getSettings") => {
                 let cfg_dir = app
                     .path()
@@ -138,21 +156,8 @@ async fn request(
                 else {
                     return Ok(Value::Null);
                 };
-                let stem = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .map(str::to_owned);
-                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
                 let as_template = input["asTemplate"].as_bool().unwrap_or(false);
-                if archive::is_graphy(&bytes) {
-                    let text = archive::open(bytes)?;
-                    session.dispatch(json!({"op":"open","text":text,"title":stem,"asTemplate":as_template}))
-                } else {
-                    // The engine recognises every other file by its content, not its name.
-                    use base64::Engine as _;
-                    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-                    session.dispatch(json!({"op":"open","data":data,"title":stem,"asTemplate":as_template}))
-                }
+                open_path(&mut session, &path, as_template)
             }
             _ => session.dispatch(input),
         };
@@ -163,6 +168,21 @@ async fn request(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Opens a Graphy or Prism project.
+fn open_path(session: &mut Session, path: &std::path::Path, as_template: bool) -> Result<Value, String> {
+    let stem = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read this file: {e}"))?;
+    if archive::is_graphy(&bytes) {
+        let text = archive::open(bytes)?;
+        session.dispatch(json!({"op":"open","text":text,"title":stem,"asTemplate":as_template}))
+    } else {
+        // The engine recognises every other file by its content, not its name.
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        session.dispatch(json!({"op":"open","data":data,"title":stem,"asTemplate":as_template}))
+    }
 }
 
 fn spawn_compute_loop(
@@ -322,6 +342,7 @@ fn main() {
         wake_tx: Mutex::new(wake_tx),
         coordinator: Mutex::new(None),
         picked: Mutex::new(None),
+        launch: documents::Launch::from_arguments(std::env::args_os().skip(1)),
     });
     let host_setup = host.clone();
     let host_exit = host.clone();
@@ -329,7 +350,9 @@ fn main() {
 
     let app = tauri::Builder::default()
         .manage(host)
+        .on_window_event(documents::window_event)
         .setup(move |app| {
+            documents::start(app.handle(), &host_setup)?;
             let resource_dir = app.path().resource_dir().ok();
             if let Some(rx) = wake_rx_slot.lock().unwrap().take() {
                 let handle = spawn_compute_loop(
@@ -355,6 +378,21 @@ fn main() {
                         let _ = window.eval_with_callback(
                             r#"(() => {
                                 const find = (selector) => document.querySelector(selector);
+                                const press = (text) => [...document.querySelectorAll('button')]
+                                    .find((b) => !b.disabled && b.textContent.trim() === text)?.click();
+                                // A result must reach the window by itself.
+                                if (!window.computed) {
+                                    if (find('.toast')) return false;
+                                    if (find('article')?.textContent.includes('Up to date')) {
+                                        window.computed = true;
+                                        press('Dose response');
+                                    } else if (find('.analyzeForm')) press('Run analysis');
+                                    else if (!window.asked && find('.ribbon .analyzeBtn')) {
+                                        window.asked = true;
+                                        find('.ribbon .analyzeBtn').click();
+                                    }
+                                    return false;
+                                }
                                 if (!find('[role="grid"]') || !find("canvas")?.width ||
                                     find('[aria-label="Cell value"]')?.value !== "0" ||
                                     !find('.ribbon .analyzeBtn')) return false;
