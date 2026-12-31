@@ -1,12 +1,23 @@
 # Graphy
 
-Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.6.0 delivers **Phase 6**: pre-aggregated summary subcolumn tables (`Mean, SD, N`, `Mean, SEM, N`, `Mean, +Error, −Error`) with asymmetrical error bars, live chainable **Green-Grid** derived tables for Group A data processing (including Info `{{Constant}}` bindings), collapsible **Families** Navigator view with one-click **Duplicate family**, **Open as template…**, **Sort ↑ / ↓**, and live **Selection Quick-Stats**.
+Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.7.0 includes 41 offline analysis operations, a contextual toolbar, searchable methods, exportable result plots and local screenshot feedback.
+
+## Explore the new tools
+
+Open the [synthetic sensor study](examples/Graphy-Sensor-Study.graphy) in Graphy. It contains four source tables with eight analyses and nine result sheets. It uses generated measurements only.
+
+- Choose **Version B vs A** under Results to inspect 32 row-wise Welch tests. The volcano plot shows the log₂ ratio of group means and the negative log₁₀ of the adjusted P value. Red points meet the selected threshold. Choose **Configure** to change the adjustment, then run the analysis again.
+- Choose **Sensor agreement** to see paired differences, or **Response over time** to switch between the moving mean, derivative and cumulative integral. Use **SVG** to save the current plot and **Copy TSV** for the full numerical table.
+- Choose **Paired readings → Analyze**. Search for **Sample size and power** or pick it from **All methods** on the toolbar. For a paired study with a standardized difference of 0.5, two-sided α of 0.05 and target power of 0.8, the required sample is 34 pairs.
+- Under **Unit characteristics**, try **PCA parallel analysis**, **Hierarchical clustering** or **K-means clustering**. To run **Three-way and multifactor ANOVA** on a new Multiple Variables sheet, define a continuous response and categorical factors. Include observations in every combination of factor levels.
+
+See the [method guide](docs/architecture/phase7.md) for assumptions, grouping, missing data and simulation limits.
 
 ## Try it
 
 **First time here?** Select **Start tour** on the welcome card. Press **F1** or choose **Guided tours** at any time. The available walkthroughs follow the active sheet. On a table, try **Make your first graph**, then reopen the guides on the graph to explore the inspector.
 
-The first launch opens a synthetic inhibition study. Switch between **Dose response**, **Cell viability** and **Time course** to see XY, Column and Grouped tables. Click **New table** to enter your own data (including `Mean, SD, N`, `Mean, SEM, N`, and `Mean, +Error, −Error` summary subcolumns on XY and Grouped tables), **Simulate data** to generate seeded synthetic datasets, **Data tools** to transform, live-process (**Green-Grid**), filter or reshape tables, **Analyze** to run offline statistical analyses across all 21 operations, **New graph** to create a selectable vector figure, toggle **Sections | Families** in the Navigator to browse or **Duplicate family**, or open **Settings & updates** to fetch the latest Windows build from GitHub using a fine-grained Personal Access Token.
+The first launch opens a synthetic inhibition study. Switch between **Dose response**, **Cell viability** and **Time course** to see XY, Column and Grouped tables. Click **New table** to enter your own data (including `Mean, SD, N`, `Mean, SEM, N`, and `Mean, +Error, −Error` summary subcolumns on XY and Grouped tables), **Simulate data** to generate seeded synthetic datasets, **Data tools** to transform, live-process (**Green-Grid**), filter or reshape tables, **Analyze** to run offline statistical analyses across all 41 operations, **New graph** to create a selectable vector figure, toggle **Sections | Families** in the Navigator to browse or **Duplicate family**, or open **Settings & updates** to fetch the latest Windows build from GitHub using a fine-grained Personal Access Token.
 
 - Paste a rectangle of tab-separated measurements from Excel, including empty cells. Invalid numeric fields reject the entire paste. Paste into existing columns, with up to 1,048,576 cells per operation. Rows expand as needed.
 - Drag or Shift+arrow to select and view live **Selection Quick-Stats** (`N`, `Mean`, `SD`, `SEM`, `Median`) in the grid footer, or click **Sort ↑ / ↓** to sort rows by the active column (with full Undo/Redo). Press **Ctrl+E** to exclude or reinclude values without erasing them. Plain-text copy includes the raw values, without exclusion flags.
@@ -76,16 +87,20 @@ python tests/desktop/formulas_ui.py
 python tests/desktop/phase4_complete_ui.py
 python tests/desktop/phase5_ui.py
 python tests/desktop/feedback_ui.py
+python tests/desktop/phase6_ui.py
+python tests/desktop/phase7_ui.py
 python tests/desktop/capacity.py
 ```
 
-The Python suite verifies all statistical algorithms against published references (NIST StRD, Student 1908, Dobson/PlantGrowth, Shapiro & Wilk 1965, Motulsky & Brown 2006, Crampton/ToothGrowth, Anscombe 1973, Bates & Watts/Puromycin). `cargo test --locked` runs Rust unit tests plus live Rust-to-Python Arrow IPC round-trip, cancellation, timeout, crash-retry and Phase 3 graph lifecycle integration tests. The browser tests exercise the UI against the WebAssembly build, including the last address of a maximum-size sparse table, a 100,000-cell paste, Phase 2 ResultView rendering, Phase 3 vector graphs / point-to-row navigation / DAG scalar hooks and the Settings modal. Packaging CI also bundles the offline Python 3.12 worker, builds the Windows x64 NSIS installer and checks native startup.
+The Python suite checks worked examples, edge cases and published references (NIST StRD, Student 1908, Dobson/PlantGrowth, Shapiro & Wilk 1965, Motulsky & Brown 2006, Crampton/ToothGrowth, Anscombe 1973, Bates & Watts/Puromycin). `cargo test --locked` runs Rust unit tests plus live Rust-to-Python Arrow IPC round-trip, cancellation, timeout, crash-retry and Phase 3 graph lifecycle integration tests. The browser tests exercise the UI against the WebAssembly build, including the last address of a maximum-size sparse table, a 100,000-cell paste, Phase 2 ResultView rendering, Phase 3 vector graphs / point-to-row navigation / DAG scalar hooks and the Settings modal. Packaging CI also bundles the offline Python 3.12 worker, builds the Windows x64 NSIS installer and checks native startup.
+
+To exercise all six Phase 7 SVG views using real saved worker outputs, set `GRAPHY_TEST_EXPORT_DIR` to an empty temporary directory before running both `cargo test --locked -p compute phase7_live_worker_roundtrip` and `python tests/desktop/phase7_ui.py`. The Rust test writes 20 synthetic projects there. The UI test uses the same folder to load the cached results. The browser build alone cannot compute Python results.
 
 ## Architecture notes
 
 - [Workspace and runtime](docs/architecture/workspace.md)
 - [Data model](docs/architecture/model.md)
-- [Planned Python worker](docs/architecture/worker.md)
+- [Python worker](docs/architecture/worker.md)
 - [Design examples and acceptance checks](docs/architecture/review.md)
 
 ## Continue development

@@ -1,0 +1,38 @@
+# Phase 7 statistical methods in Graphy 0.7.0
+
+Open **Analyze** from a data table. Graphy shows the methods for that table type. On tables with more than six methods, the **All methods** list beside the quick buttons opens any compatible method directly. Choose **Configure** on a result sheet to edit the parameters of an existing analysis.
+
+## Inputs and outputs
+
+Each entry is a version 1 operation. All use the existing sample attachment for their table type. Rust owns graph dependencies and result invalidation. The worker emits numerical tables, scalars and warnings. Long result tables travel by Arrow. The Results panel initially displays up to 500 rows per table. Copy TSV includes all rows. Result plots support up to 10,000 points per sample. They can be exported as standalone SVGs from current results.
+
+| Table and operation | Inputs, conventions and outputs |
+| --- | --- |
+| Column · `column.frequency` | Select 1–500 equal-width bins spanning the pooled sample range. Count each column separately. Include the lower bound of every bin and the maximum in the final bin. Returns counts, percentages and cumulative percentages. |
+| Column · `column.qq` | Each populated sample needs at least three included observations. Plot the ordered observations against standard normal quantiles at (rank − 0.5) / N. Reference line uses the sample mean and sample SD. |
+| Column · `column.goodness` | Select observed integer counts and positive expected counts. Complete pairs must have equal totals. Pearson χ² uses categories minus one degree of freedom. This assumes a prespecified expected distribution. The worker warns on expected counts below five. |
+| Column · `column.stack` | All included values across columns form one family. Choose Benjamini–Hochberg or Benjamini–Yekutieli for FDR control, or Holm or Bonferroni for family-wise error control. Each result retains the source row ID and column title. |
+| XY · `xy.calculus` | One value per included row, using replicate means or the Mean subcolumn. Sort by increasing X. Repeated X rows are rejected. Moving mean uses an odd window of 1–101 observations truncated at the ends. Derivative uses finite differences with uneven spacing. Integral starts at zero and uses trapezoids. Both use the original row means, bridging omitted measurements. Dates use days. |
+| Multiple Variables · `variables.parallel` | Center each selected column and optionally divide by sample SD. Independently permute each column for 20–1,000 seeded replicates. Retain leading components up to the first eigenvalue that does not exceed its null 95th percentile. |
+| Multiple Variables · `variables.hierarchical` | Euclidean distances with Ward, average, complete or single linkage. At most 3,000 complete cases. The membership table follows leaf order. The linkage table uses one-based case numbers and numbers each subsequent merge from N + 1. |
+| Multiple Variables · `variables.kmeans` | Seeded K-means++ starts and Euclidean assignment. Keep the lowest within-cluster sum of squares among converged starts with nonempty clusters. Maximum 100 iterations per start. Centers are reported in original units. |
+| Column · `column.ratio` | Positive matched observations. Two-sided one-sample t test of log A − log B against zero. Back-transform the estimate and 95% confidence limits. |
+| Column · `column.agreement` | Bland–Altman plot with pair means on X and A − B on Y. Horizontal lines represent bias and bias ± 1.96 sample SD. These are limits of agreement. |
+| Column · `column.ks` | Two-sided two-sample Kolmogorov–Smirnov test on independent observations. Returns D, location and P. Warns on ties. |
+| Column · `column.friedman` | Complete matched blocks across at least three populated columns. Includes tie correction, an asymptotic χ² test and Kendall’s W. Small samples trigger a warning. |
+| Column · `column.pairwise` | All pairs from 2–16 independent samples. Games–Howell, Tamhane T2 and Dunnett T3 compare means with unequal variances. T3 integrates the studentized maximum modulus tail with Welch degrees of freedom. Dunn compares average ranks with a tie correction and Holm adjustment. |
+| Grouped · `grouped.screen` | Two raw replicate groups. Choose two-sided Welch, paired t, asymptotic Mann–Whitney or asymptotic Wilcoxon signed rank. Paired methods match subcolumns. Omit unestimable rows with a warning and adjust across remaining rows. Effects use B − A. Independent samples use pooled SD for Cohen d, matched samples use SD of the differences for dz. Hedges corrections use the corresponding degrees of freedom. Nonpositive means remain in the table but have no log ratio. The volcano plot caps −log₁₀ at 300. |
+| Multiple Variables · `variables.factorial` | Full factorial ordinary least squares with two to six categorical factors and one continuous response. Includes all interactions. Sum contrasts, Type III sums of squares and partial η². Use independent rows, all factor combinations and positive residual degrees of freedom. Maximum 128 combinations. |
+| Contingency · `contingency.trend` | Cochran–Armitage trend across equally spaced row scores. Use two outcome columns, with the event first. Counts must be complete, included, whole and nonnegative. Every row and both outcomes need a positive total. |
+| Survival · `survival.comparison` | Ordered group scores with tied-event variance correction. Uses the risk set just before each pooled time. For two groups, reports A/B hazard ratios using the Mantel–Haenszel score estimate and observed/expected log-rank estimate, with approximate 95% intervals. The latter requires events in both groups. A single ratio assumes proportional hazards. |
+| Column · `column.power` | Two-sided t planning for equal-size independent groups with equal variance or paired differences. Uses noncentral F with one numerator degree of freedom for squared t. Search for the smallest N meeting target power, up to 1,000,000 per group or pairs. |
+| Contingency · `contingency.simulate` | One seeded binomial draw for each group. Enter sizes and event probabilities. Returns a two-by-two count table plus observed proportions. |
+| Column · `column.monte_carlo` | Seeded independent equal-size normal samples with unit SD. Draw the mean difference and pooled variance from their sampling distributions. Run 100–100,000 pooled two-sided t tests. Returns the rejection fraction, Monte Carlo standard error and run-level results. |
+
+## Assumptions and checks
+
+The three planning and simulation operations use dialog parameters only. Other operations skip excluded and missing measurements independently unless pairing or complete cases are required. Clustering and PCA share the same complete-case filter for selected continuous variables. Both clustering methods default to standardization and two clusters. Seeding reproduces a simulation for the same worker and inputs. Cluster numbers have no ordinal interpretation.
+
+The methods are covered by [numerical fixtures](../../sidecar/python/tests/test_phase7.py), [live worker integration](../../crates/compute/tests/worker_roundtrip.rs) and [browser exercises](../../tests/desktop/phase7_ui.py). The tests establish specific numerical and workflow checks. A comparison against licensed Prism output remains a separate validation task.
+
+For additional background, see the SciPy references for [FDR adjustment](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.false_discovery_control.html), [linkage](https://docs.scipy.org/doc/scipy/reference/generated/scipy.cluster.hierarchy.linkage.html) and [Games–Howell](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.tukey_hsd.html).

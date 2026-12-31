@@ -134,6 +134,10 @@ The three version 1 operations share a complete-case mask across selected variab
 
 [Reference tests](../../sidecar/python/tests/test_variables.py) cover NIST Longley, SciPy correlation examples, Smith PCA, missingness and categorical encoding. The [live case workflow](../../crates/compute/tests/worker_roundtrip.rs) exercises Arrow, cache restore, graph bindings and selective exclusion.
 
+## Phase 7 analysis extensions
+
+The [Phase 7 methods](phase7.md) register 20 additional version 1 operations on existing Column, XY, Grouped, Multiple Variables, Contingency and Survival attachments. No new frame, project version or input role is needed. The Python worker reports build ID `graphy-worker-0.7.0`. Keep operation keys and result tab IDs synchronized in `crates/document/src/operations.rs`, `apps/desktop/src/model.ts` and `sidecar/python/src/graphy_worker/stats/__init__.py`. The native bundle handshake checks the new operations. The live integration test checks the tab IDs and reopens every new analysis from a saved project.
+
 ## Scientific acceptance
 
 Each operation must declare compatible schemas, parameter types, missing-data policy, output paths and a deterministic version. Resolve constants in Rust before dispatch. Custom equations require a restricted expression grammar with bounded complexity and an allowlist of functions. Never execute arbitrary project text as Python.
