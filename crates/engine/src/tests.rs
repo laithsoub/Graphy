@@ -1019,3 +1019,319 @@ fn import_exports_only_committed_cells_and_rejects_bad_rows() {
     s.dispatch(json!({"op":"undo"})).unwrap();
     assert!(s.active.doc.nodes.is_empty());
 }
+
+#[test]
+fn phase6_summary_subcolumns_validation_asymmetrical_errors_and_roundtrip() {
+    let mut s = Session::default();
+    // Summary subcolumns rejected on survival schema
+    let bad_schema = json!({
+        "kind": "survival",
+        "x": {"id":"x","title":"Time","scale":"number"},
+        "y": [{"id":"y1","title":"A","values":{"mode":"meanSdN"}}]
+    });
+    assert!(s.dispatch(json!({"op":"create","title":"Bad","schema":bad_schema,"rows":2})).is_err());
+
+    // Valid Grouped MeanUpperLower table with asymmetrical errors
+    let ul_schema = json!({
+        "kind": "grouped",
+        "rowFactor": {"id":"r","title":"Condition"},
+        "groups": [
+            {"id":"g1","title":"Drug","values":{"mode":"meanUpperLower"}}
+        ]
+    });
+    let st = s.dispatch(json!({
+        "op":"create",
+        "title":"Summary UL",
+        "schema":ul_schema,
+        "rows":2,
+        "text":"Ctrl\t10\t2.5\t1.0\nDose\t20\t4.0\t1.5"
+    })).unwrap();
+    let tid = st["document"]["nodes"][0]["id"].as_str().unwrap().to_string();
+
+    // Negative +Error rejected by Nonnegative field constraint
+    assert!(s.dispatch(json!({"op":"paste","id":tid,"r":0,"c":2,"text":"-1"})).is_err());
+
+    // Graph data includes asymmetrical errorLow / errorHigh
+    let gst = s.dispatch(json!({
+        "op":"createGraph",
+        "title":"UL Graph",
+        "source":tid,
+        "definition":{
+            "kind":"bar",
+            "title":"UL",
+            "showPoints":false,
+            "errorBars":"sd",
+            "xAxis":{"title":"","scale":"linear","tickCount":5,"showGrid":false},
+            "yAxis":{"title":"Y","scale":"linear","tickCount":5,"showGrid":true},
+            "legend":{"visible":true,"position":"right"},
+            "palette":"okabeIto",
+            "fontSizePt":11,
+            "annotations":[]
+        }
+    })).unwrap();
+    let gid = gst["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let gd = s.dispatch(json!({"op":"getGraphData","id":gid})).unwrap();
+    assert_eq!(gd["series"][0]["groups"][0]["summary"]["mean"], json!(10.0));
+    assert_eq!(gd["series"][0]["groups"][0]["summary"]["errorHigh"], json!(2.5));
+    assert_eq!(gd["series"][0]["groups"][0]["summary"]["errorLow"], json!(1.0));
+
+    // MeanSdN rejects fractional N and serializes with fileVersion 4
+    let sd_schema = json!({
+        "kind":"xy",
+        "x":{"id":"x","title":"Conc","scale":"number"},
+        "y":[{"id":"y1","title":"Resp","values":{"mode":"meanSdN"}}]
+    });
+    let st2 = s.dispatch(json!({
+        "op":"create",
+        "title":"XY Summary",
+        "schema":sd_schema,
+        "rows":2,
+        "text":"1\t10\t2\t4\n2\t20\t3\t9"
+    })).unwrap();
+    let tid2 = st2["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    assert!(s.dispatch(json!({"op":"paste","id":tid2,"r":0,"c":3,"text":"3.5"})).is_err());
+
+    let file = s.active.file().unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(parsed["fileVersion"], json!(4));
+    assert_eq!(Snapshot::open(&file).unwrap().file().unwrap(), file);
+}
+
+#[test]
+fn phase6_green_grid_group_a_live_cascading_and_guards() {
+    let mut s = Session::default();
+    let xy_schema = json!({
+        "kind":"xy",
+        "x":{"id":"x","title":"Conc (uM)","scale":"number"},
+        "y":[
+            {"id":"y1","title":"Drug A","values":{"mode":"replicates","count":2}}
+        ]
+    });
+    let st = s.dispatch(json!({
+        "op":"create",
+        "title":"Raw Assay",
+        "schema":xy_schema,
+        "rows":4,
+        "text":"1\t10\t14\n10\t20\t24\n100\t40\t44\n1000\t100\t104"
+    })).unwrap();
+    let raw_id = st["document"]["nodes"][0]["id"].as_str().unwrap().to_string();
+
+    // Info sheet with constant {{Scale}} and {{Top}}
+    let info_st = s.dispatch(json!({
+        "op":"putSheet",
+        "title":"Constants",
+        "payload":{"kind":"info","notes":"Assay info","constants":{"Scale":"2","Top":"100"}}
+    })).unwrap();
+    let info_id = info_st["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+
+    // 1. TransformConcentrations (uM -> log10M: 1 uM = -6, 10 uM = -5, 100 uM = -4, 1000 uM = -3)
+    let tc_st = s.dispatch(json!({
+        "op":"processTable",
+        "source":raw_id,
+        "title":"Log10 Conc",
+        "derivation":{"kind":"transformConcentrations","fromUnit":"uM","toUnit":"log10M"}
+    })).unwrap();
+    let tc_id = tc_st["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let tc_vals = s.dispatch(json!({"op":"tableValues","id":tc_id})).unwrap();
+    assert!((tc_vals["values"][0][0].as_f64().unwrap() - (-6.0)).abs() < 1e-9);
+    assert!((tc_vals["values"][3][0].as_f64().unwrap() - (-3.0)).abs() < 1e-9);
+
+    // Derived Green-Grid tables are strictly read-only
+    assert!(s.dispatch(json!({"op":"paste","id":tc_id,"r":0,"c":0,"text":"99"})).is_err());
+    assert!(s.dispatch(json!({"op":"sortTable","id":tc_id,"column":0,"descending":false})).is_err());
+
+    // 2. Chained Green-Grid: RowStatistics (meanSdN) on Log10 Conc
+    let rs_st = s.dispatch(json!({
+        "op":"processTable",
+        "source":tc_id,
+        "title":"Row Means",
+        "derivation":{"kind":"rowStatistics","metric":"meanSdN"}
+    })).unwrap();
+    let rs_id = rs_st["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let rs_vals = s.dispatch(json!({"op":"tableValues","id":rs_id})).unwrap();
+    // Row 0: x=-6, mean(10,14)=12, sd(10,14)=sqrt(8)=2.828427, n=2
+    assert!((rs_vals["values"][0][1].as_f64().unwrap() - 12.0).abs() < 1e-9);
+    assert!((rs_vals["values"][0][2].as_f64().unwrap() - 8.0_f64.sqrt()).abs() < 1e-9);
+    assert_eq!(rs_vals["values"][0][3], json!(2.0));
+
+    // Edit raw table cell (10 -> 20) and verify LIVE cascading update across tc_id -> rs_id!
+    s.dispatch(json!({"op":"paste","id":raw_id,"r":0,"c":1,"text":"20"})).unwrap();
+    let rs_after = s.dispatch(json!({"op":"tableValues","id":rs_id})).unwrap();
+    // Now row 0 mean(20, 14) = 17!
+    assert!((rs_after["values"][0][1].as_f64().unwrap() - 17.0).abs() < 1e-9);
+
+    // 3. Transform with Info {{Scale}} constant -> updates live when Info sheet changes!
+    let tr_st = s.dispatch(json!({
+        "op":"processTable",
+        "source":raw_id,
+        "title":"Scaled",
+        "derivation":{"kind":"transform","transformKind":"custom","target":"y","customFormula":"y * {{Scale}}","infoId":info_id}
+    })).unwrap();
+    let tr_id = tr_st["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let tr_vals = s.dispatch(json!({"op":"tableValues","id":tr_id})).unwrap();
+    assert_eq!(tr_vals["values"][0][1], json!(40.0)); // 20 * 2
+    // Update Info constant Scale: 2 -> 5
+    s.dispatch(json!({
+        "op":"putSheet",
+        "id":info_id,
+        "title":"Constants",
+        "payload":{"kind":"info","notes":"Assay info","constants":{"Scale":"5","Top":"100"}}
+    })).unwrap();
+    let tr_after = s.dispatch(json!({"op":"tableValues","id":tr_id})).unwrap();
+    assert_eq!(tr_after["values"][0][1], json!(100.0)); // 20 * 5!
+
+    // 4. Normalize (0..100% with Info constant {{Top}})
+    let norm_st = s.dispatch(json!({
+        "op":"processTable",
+        "source":raw_id,
+        "title":"Normalized",
+        "derivation":{"kind":"normalize","scale":"percent","zeroMode":"value","zeroValue":0.0,"hundredMode":"value","hundredConstant":"Top","infoId":info_id}
+    })).unwrap();
+    let norm_id = norm_st["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let norm_vals = s.dispatch(json!({"op":"tableValues","id":norm_id})).unwrap();
+    assert_eq!(norm_vals["values"][0][1], json!(20.0));
+    assert_eq!(norm_vals["values"][3][1], json!(100.0));
+
+    // 5. PruneRows (averageBlocks of 2)
+    let pr_st = s.dispatch(json!({
+        "op":"processTable",
+        "source":raw_id,
+        "title":"Pruned",
+        "derivation":{"kind":"pruneRows","mode":"averageBlocks","step":2}
+    })).unwrap();
+    let pr_id = pr_st["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let pr_vals = s.dispatch(json!({"op":"tableValues","id":pr_id})).unwrap();
+    assert_eq!(pr_vals["values"].as_array().unwrap().len(), 2);
+    assert_eq!(pr_vals["values"][0][0], json!(5.5)); // avg(1, 10)
+
+    // 6. Transpose
+    let tp_st = s.dispatch(json!({
+        "op":"processTable",
+        "source":raw_id,
+        "title":"Transposed",
+        "derivation":{"kind":"transpose"}
+    })).unwrap();
+    let tp_id = tp_st["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let tp_vals = s.dispatch(json!({"op":"tableValues","id":tp_id})).unwrap();
+    // 2 Y replicate subcolumns become 2 rows with X values as column headers
+    assert_eq!(tp_vals["values"].as_array().unwrap().len(), 2);
+    assert_eq!(tp_vals["values"][0][1], json!(20.0));
+    assert_eq!(tp_vals["values"][0][4], json!(100.0));
+
+    // 7. FractionOfTotal (column %)
+    let ft_st = s.dispatch(json!({
+        "op":"processTable",
+        "source":raw_id,
+        "title":"Fractions",
+        "derivation":{"kind":"fractionOfTotal","basis":"column","percent":true}
+    })).unwrap();
+    let ft_id = ft_st["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let ft_vals = s.dispatch(json!({"op":"tableValues","id":ft_id})).unwrap();
+    // Column 1 values are 20, 20, 40, 100 -> sum = 180; row 3 = 100/180*100
+    assert!((ft_vals["values"][3][1].as_f64().unwrap() - (10000.0 / 180.0)).abs() < 1e-6);
+
+    // 8. Live Filter
+    let fl_st = s.dispatch(json!({
+        "op":"filterTable",
+        "source":raw_id,
+        "title":"High Conc",
+        "matchAll":true,
+        "rules":[{"column":0,"op":"gte","value":"100"}],
+        "live":true
+    })).unwrap();
+    let fl_id = fl_st["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    let fl_vals = s.dispatch(json!({"op":"tableValues","id":fl_id})).unwrap();
+    assert_eq!(fl_vals["values"].as_array().unwrap().len(), 2);
+
+    // SortTable on raw table (descending on X)
+    s.dispatch(json!({"op":"sortTable","id":raw_id,"column":0,"descending":true})).unwrap();
+    let sorted = s.dispatch(json!({"op":"tableValues","id":raw_id})).unwrap();
+    assert_eq!(sorted["values"][0][0], json!(1000.0));
+    assert_eq!(sorted["values"][3][0], json!(1.0));
+
+    // Undo restores sort order
+    s.dispatch(json!({"op":"undo"})).unwrap();
+    let restored = s.dispatch(json!({"op":"tableValues","id":raw_id})).unwrap();
+    assert_eq!(restored["values"][0][0], json!(1.0));
+}
+
+#[test]
+fn phase6_duplicate_family_and_open_as_template() {
+    let mut s = Session::default();
+    let st = s.dispatch(json!({
+        "op":"create",
+        "title":"Experiment 1",
+        "schema":columns(),
+        "rows":3,
+        "text":"10\t20\n30\t40\n50\t60"
+    })).unwrap();
+    let raw_id = st["document"]["nodes"][0]["id"].as_str().unwrap().to_string();
+
+    // Add Green-Grid derived table + Analysis + Graph
+    let tr = s.dispatch(json!({
+        "op":"processTable",
+        "source":raw_id,
+        "title":"Doubled",
+        "derivation":{"kind":"transform","transformKind":"custom","target":"all","customFormula":"y * 2"}
+    })).unwrap();
+    let derived_id = tr["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+
+    s.dispatch(json!({
+        "op":"createAnalysis",
+        "title":"Stats",
+        "operation":"column.describe",
+        "source":derived_id,
+        "options":{}
+    })).unwrap();
+    s.dispatch(json!({
+        "op":"createGraph",
+        "title":"Plot",
+        "source":derived_id,
+        "definition":{
+            "kind":"bar","title":"Doubled","showPoints":true,"errorBars":"sd",
+            "xAxis":{"title":"","scale":"linear","tickCount":5,"showGrid":false},
+            "yAxis":{"title":"Y","scale":"linear","tickCount":5,"showGrid":true},
+            "legend":{"visible":true,"position":"right"},"palette":"okabeIto","fontSizePt":11,"annotations":[]
+        }
+    })).unwrap();
+
+    // Duplicate family with clearData: true
+    let dup = s.dispatch(json!({
+        "op":"duplicateFamily",
+        "source":raw_id,
+        "clearData":true
+    })).unwrap();
+    let nodes = dup["document"]["nodes"].as_array().unwrap();
+    // Original: 1 raw + 1 derived + 1 analysis + 1 result + 1 graph = 5 nodes -> Duplicated: 10 nodes!
+    assert_eq!(nodes.len(), 10);
+
+    // Find cloned raw table & cloned derived table
+    let cloned_raw = nodes.iter().find(|n| n["payload"]["kind"] == "data" && n["id"] != raw_id && n["payload"]["table"]["derivation"].is_null()).unwrap()["id"].as_str().unwrap().to_string();
+    let cloned_derived = nodes.iter().find(|n| n["payload"]["kind"] == "data" && n["id"] != derived_id && !n["payload"]["table"]["derivation"].is_null()).unwrap()["id"].as_str().unwrap().to_string();
+
+    // Cloned raw table is cleared while original is intact
+    let cloned_raw_vals = s.dispatch(json!({"op":"tableValues","id":cloned_raw})).unwrap();
+    assert_eq!(cloned_raw_vals["values"][0][0], json!(null));
+    let orig_vals = s.dispatch(json!({"op":"tableValues","id":raw_id})).unwrap();
+    assert_eq!(orig_vals["values"][0][0], json!(10.0));
+
+    // Typing into cloned raw table updates cloned derived table without affecting original!
+    s.dispatch(json!({"op":"paste","id":cloned_raw,"r":0,"c":0,"text":"7"})).unwrap();
+    let cloned_der_vals = s.dispatch(json!({"op":"tableValues","id":cloned_derived})).unwrap();
+    assert_eq!(cloned_der_vals["values"][0][0], json!(14.0));
+    let orig_der_vals = s.dispatch(json!({"op":"tableValues","id":derived_id})).unwrap();
+    assert_eq!(orig_der_vals["values"][0][0], json!(20.0));
+
+    // Open saved file as template -> clears all raw tables, preserves all 10 nodes, fresh projectId
+    let saved = s.active.file().unwrap();
+    let orig_proj = s.active.doc.project_id.clone();
+    let mut s2 = Session::default();
+    s2.dispatch(json!({"op":"open","text":saved,"asTemplate":true})).unwrap();
+    assert_ne!(s2.active.doc.project_id, orig_proj);
+    assert_eq!(s2.active.doc.nodes.len(), 10);
+    let tmpl_raw = s2.dispatch(json!({"op":"tableValues","id":raw_id})).unwrap();
+    assert_eq!(tmpl_raw["values"][0][0], json!(null));
+    let tmpl_der = s2.dispatch(json!({"op":"tableValues","id":derived_id})).unwrap();
+    assert_eq!(tmpl_der["values"][0][0], json!(null));
+}
+

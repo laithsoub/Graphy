@@ -9,6 +9,7 @@ import type {
   DAGNode,
   DataTable,
   ErrorBarMode,
+  FilterRuleSpec,
   GraphDefinition,
   Input,
   MarkerShape,
@@ -27,7 +28,9 @@ import type {
   Series,
   SeriesStyle,
   SignificanceBracketSpec,
+  TableDerivation,
   TableSchema,
+  ValueLayout,
   XScale,
 } from "../../../contracts/types";
 
@@ -42,6 +45,7 @@ export type {
   DAGNode,
   DataTable,
   ErrorBarMode,
+  FilterRuleSpec,
   GraphDefinition,
   Input,
   MarkerShape,
@@ -60,7 +64,9 @@ export type {
   Series,
   SeriesStyle,
   SignificanceBracketSpec,
+  TableDerivation,
   TableSchema as Schema,
+  ValueLayout,
   XScale as Scale,
 };
 
@@ -79,6 +85,9 @@ export type GraphNode = DAGNode & {
 
 export function isDataNode(n: DAGNode): n is DataNode {
   return n.payload.kind === "data";
+}
+export function isDerivedDataNode(n: DAGNode): boolean {
+  return n.payload.kind === "data" && Boolean(n.payload.table.derivation);
 }
 export function isAnalysisNode(n: DAGNode): n is AnalysisNode {
   return n.payload.kind === "analysis";
@@ -119,6 +128,8 @@ export type GroupSummary = {
   sd: number;
   sem: number;
   ci95: number;
+  errorLow?: number | null;
+  errorHigh?: number | null;
   min: number;
   q25: number;
   median: number;
@@ -245,6 +256,7 @@ export type Band = NamedColumn & {
   start: number;
   count: number;
   index: number;
+  layout?: ValueLayout;
 };
 export type Kind = TableSchema["kind"];
 export const kinds = {
@@ -496,6 +508,25 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
   },
 ];
 
+export type ValueModeOption =
+  | "replicates"
+  | "meanSdN"
+  | "meanSemN"
+  | "meanUpperLower";
+
+export function subcolumnLabel(
+  band: Band,
+  subIndex: number,
+  schemaKind?: Kind,
+): string {
+  const mode = band.layout?.mode;
+  if (mode === "meanSdN") return ["Mean", "SD", "N"][subIndex] ?? `${subIndex + 1}`;
+  if (mode === "meanSemN") return ["Mean", "SEM", "N"][subIndex] ?? `${subIndex + 1}`;
+  if (mode === "meanUpperLower")
+    return ["Mean", "+Err", "-Err"][subIndex] ?? `${subIndex + 1}`;
+  return `${schemaKind === "nested" ? "Sub" : "R"}${subIndex + 1}`;
+}
+
 export function bands(s: TableSchema): Band[] {
   const noLeadingCol = "columns" in s || s.kind === "nested";
   const series =
@@ -509,13 +540,21 @@ export function bands(s: TableSchema): Band[] {
   let offset = 0;
   return series.map((item, i) => {
     const values = (item as Series).values;
-    const count = values?.mode === "replicates" ? values.count : 1;
-    const b = {
+    const count =
+      values?.mode === "replicates"
+        ? values.count
+        : values?.mode === "meanSdN" ||
+            values?.mode === "meanSemN" ||
+            values?.mode === "meanUpperLower"
+          ? 3
+          : 1;
+    const b: Band = {
       id: item.id,
       title: item.title,
       start: offset,
       count,
       index: i - (noLeadingCol ? 0 : 1),
+      ...(values ? { layout: values } : {}),
     };
     offset += count;
     return b;
@@ -535,6 +574,7 @@ export function schema(
   reps: number,
   scale: XScale,
   names?: string[],
+  valueMode: ValueModeOption = "replicates",
 ): TableSchema {
   if (kind === "partsOfWhole") count = 1;
   if (kind === "contingency" || kind === "survival" || kind === "partsOfWhole")
@@ -560,10 +600,16 @@ export function schema(
       })),
     };
   if (kind === "column") return { kind, columns: cols };
+  const useSummary =
+    (kind === "xy" || kind === "grouped") && valueMode !== "replicates";
+  const valuesLayout: ValueLayout = useSummary
+    ? { mode: valueMode }
+    : reps === 1
+      ? { mode: "single" }
+      : { mode: "replicates", count: reps };
   const groups: Series[] = cols.map((s) => ({
     ...s,
-    values:
-      reps === 1 ? { mode: "single" } : { mode: "replicates", count: reps },
+    values: valuesLayout,
   }));
   if (kind === "nested") return { kind, groups };
   if (kind === "survival")

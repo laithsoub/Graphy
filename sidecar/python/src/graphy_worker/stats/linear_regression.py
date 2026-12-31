@@ -50,6 +50,8 @@ def extract_xy_table(
     out: list[XySeriesData] = []
     for s_idx, s in enumerate(descriptor["series"]):
         reps = int(s.get("replicates", 1))
+        layout = s.get("layout")
+        is_summary = layout in ("meanSdN", "meanSemN", "meanUpperLower")
         y_cols = [table.column(f"y{s_idx}_r{j}").to_pylist() for j in range(reps)]
         y_excls = [table.column(f"y{s_idx}_r{j}_excluded").to_pylist() for j in range(reps)]
 
@@ -62,10 +64,24 @@ def extract_xy_table(
             xv = x_raw[r]
             if xv is None or x_excl[r]:
                 if x_excl[r]:
-                    n_excl += sum(1 for j in range(reps) if y_cols[j][r] is not None)
+                    n_excl += 1 if is_summary else sum(1 for j in range(reps) if y_cols[j][r] is not None)
                 continue
             fx = float(xv)
             if not math.isfinite(fx):
+                continue
+
+            if is_summary:
+                yv = y_cols[0][r] if reps >= 1 else None
+                if yv is None:
+                    continue
+                if y_excls[0][r]:
+                    n_excl += 1
+                    continue
+                fy = float(yv)
+                if math.isfinite(fy):
+                    xs.append(fx)
+                    ys.append(fy)
+                    rids.append(row_ids[r])
                 continue
 
             row_vals: list[float] = []

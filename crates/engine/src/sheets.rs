@@ -268,6 +268,141 @@ impl Snapshot {
         }
         Ok(created)
     }
+
+    pub(super) fn duplicate_family(
+        &mut self,
+        source: &str,
+        clear_data: bool,
+        title: Option<String>,
+        seq: &mut u64,
+    ) -> Fallible<(String, Vec<String>)> {
+        let src_node = self
+            .doc
+            .nodes
+            .iter()
+            .find(|n| n.id == source)
+            .ok_or("Unknown source data table.")?
+            .clone();
+        let src_table = src_node.table()?.clone();
+        if src_table.derivation.is_some() {
+            return Err("Choose a raw data table to duplicate its family.".into());
+        }
+
+        let new_root_id = self.fresh_id(seq, "t");
+        let new_root_title = match title {
+            Some(t) if !t.trim().is_empty() => name(t)?,
+            _ => format!("{} (copy)", src_node.title),
+        };
+        let new_store = if clear_data {
+            Store::default()
+        } else {
+            self.stores.get(source).cloned().unwrap_or_default()
+        };
+        let new_row_idx = if clear_data {
+            RowIndex::new(src_table.row_count)
+        } else {
+            self.row_indices
+                .get(source)
+                .cloned()
+                .unwrap_or_else(|| RowIndex::new(src_table.row_count))
+        };
+
+        self.doc.nodes.push(DagNode {
+            id: new_root_id.clone(),
+            title: new_root_title.clone(),
+            inputs: vec![],
+            payload: Payload::Data {
+                table: DataTable {
+                    storage_id: new_root_id.clone(),
+                    row_count: src_table.row_count,
+                    schema: src_table.schema.clone(),
+                    derivation: None,
+                },
+            },
+        });
+        self.stores.insert(new_root_id.clone(), new_store);
+        self.row_indices.insert(new_root_id.clone(), new_row_idx);
+
+        let order = Dag::compile(&self.doc.nodes)?.affected(source);
+        let mut mapping = BTreeMap::from([(source.to_string(), new_root_id.clone())]);
+        let mut created = vec![new_root_id.clone()];
+
+        for old in order.into_iter().skip(1) {
+            let Some(mut n) = self.doc.nodes.iter().find(|n| n.id == old).cloned() else {
+                continue;
+            };
+            // Check if all non-info inputs belong to this duplicated family
+            let all_mapped = n.inputs.iter().all(|inp| {
+                mapping.contains_key(&inp.source)
+                    || (inp.slot == "info"
+                        && self.doc.nodes.iter().any(|x| {
+                            x.id == inp.source && matches!(x.payload, Payload::Info { .. })
+                        }))
+            });
+            if !all_mapped {
+                continue;
+            }
+            for inp in &mut n.inputs {
+                if let Some(mapped) = mapping.get(&inp.source) {
+                    inp.source = mapped.clone();
+                }
+            }
+            let prefix = match &n.payload {
+                Payload::Data { .. } => "t",
+                Payload::Analysis { .. } => "a",
+                Payload::Result { .. } => "r",
+                Payload::Graph { .. } => "g",
+                Payload::Layout { .. } => "l",
+                Payload::Info { .. } => continue,
+            };
+            let id = self.fresh_id(seq, prefix);
+            match &mut n.payload {
+                Payload::Data { table } => {
+                    table.storage_id = id.clone();
+                    let st = if clear_data {
+                        Store::default()
+                    } else {
+                        self.stores.get(&old).cloned().unwrap_or_default()
+                    };
+                    self.stores.insert(id.clone(), st);
+                    self.row_indices
+                        .insert(id.clone(), RowIndex::new(table.row_count));
+                }
+                Payload::Analysis { definition } => {
+                    let mut def = self.definitions[definition].clone();
+                    *definition = format!("adef-{id}");
+                    def.id = definition.clone();
+                    def.config_version = 1;
+                    self.definitions.insert(def.id.clone(), def);
+                }
+                Payload::Graph { definition } => {
+                    let mut def = self.graph_definitions[definition].clone();
+                    *definition = format!("gdef-{id}");
+                    def.id = definition.clone();
+                    def.config_version = 1;
+                    def.title = format!("{} · {new_root_title}", def.title);
+                    self.graph_definitions.insert(def.id.clone(), def);
+                }
+                Payload::Layout { panels, .. } => {
+                    for p in panels.iter_mut() {
+                        if let Some(mapped_g) = mapping.get(&p.graph) {
+                            p.graph = mapped_g.clone();
+                        }
+                    }
+                }
+                Payload::Result { .. } | Payload::Info { .. } => {}
+            }
+            n.id = id.clone();
+            n.title = format!("{} · {new_root_title}", n.title);
+            self.doc.nodes.push(n);
+            mapping.insert(old, id.clone());
+            created.push(id);
+        }
+
+        let dag = Dag::compile(&self.doc.nodes)?;
+        crate::derived::recompute_derived_nodes(self, &dag, Some(&created));
+        Ok((new_root_id, created))
+    }
 }
 
 fn signature(schema: &TableSchema) -> Json {

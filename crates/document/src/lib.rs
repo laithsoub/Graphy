@@ -83,10 +83,81 @@ pub struct Panel {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct FilterRuleSpec {
+    pub column: usize,
+    pub op: String,
+    pub value: String,
+}
+
+fn default_hundred() -> f64 {
+    100.0
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TableDerivation {
+    #[serde(rename_all = "camelCase")]
+    Transform {
+        transform_kind: String,
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        custom_formula: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        baseline_value: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        info_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    TransformConcentrations {
+        from_unit: String,
+        to_unit: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Normalize {
+        scale: String,
+        zero_mode: String,
+        hundred_mode: String,
+        #[serde(default)]
+        zero_value: f64,
+        #[serde(default = "default_hundred")]
+        hundred_value: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zero_constant: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hundred_constant: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        info_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    PruneRows {
+        step: usize,
+        mode: String,
+    },
+    Transpose,
+    #[serde(rename_all = "camelCase")]
+    FractionOfTotal {
+        basis: String,
+        percent: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    RowStatistics {
+        metric: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Filter {
+        match_all: bool,
+        rules: Vec<FilterRuleSpec>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct DataTable {
     pub storage_id: String,
     pub row_count: usize,
     pub schema: TableSchema,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derivation: Option<TableDerivation>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -170,12 +241,33 @@ pub struct Series {
 pub enum ValueLayout {
     Single,
     Replicates { count: usize },
+    MeanSdN,
+    MeanSemN,
+    MeanUpperLower,
+}
+impl ValueLayout {
+    pub fn is_summary(&self) -> bool {
+        matches!(
+            self,
+            Self::MeanSdN | Self::MeanSemN | Self::MeanUpperLower
+        )
+    }
+
+    pub fn layout_code(&self) -> Option<&'static str> {
+        match self {
+            Self::MeanSdN => Some("meanSdN"),
+            Self::MeanSemN => Some("meanSemN"),
+            Self::MeanUpperLower => Some("meanUpperLower"),
+            Self::Single | Self::Replicates { .. } => None,
+        }
+    }
 }
 impl Series {
     pub fn width(&self) -> usize {
         match self.values {
             ValueLayout::Single => 1,
             ValueLayout::Replicates { count } => count,
+            ValueLayout::MeanSdN | ValueLayout::MeanSemN | ValueLayout::MeanUpperLower => 3,
         }
     }
 }
@@ -202,7 +294,30 @@ impl TableSchema {
             | Self::Grouped { groups: y, .. } => 1 + y.iter().map(Series::width).sum::<usize>(),
         }
     }
+    pub fn has_summary_subcolumns(&self) -> bool {
+        match self {
+            Self::Xy { y, .. } | Self::Grouped { groups: y, .. } => {
+                y.iter().any(|s| s.values.is_summary())
+            }
+            _ => false,
+        }
+    }
     pub fn field(&self, c: usize) -> Field {
+        let series_field = |series: &[Series], mut offset: usize| -> Field {
+            for s in series {
+                let w = s.width();
+                if offset < w {
+                    return match (&s.values, offset) {
+                        (ValueLayout::MeanSdN | ValueLayout::MeanSemN, 1) => Field::Nonnegative,
+                        (ValueLayout::MeanSdN | ValueLayout::MeanSemN, 2) => Field::Count,
+                        (ValueLayout::MeanUpperLower, 1 | 2) => Field::Nonnegative,
+                        _ => Field::Number,
+                    };
+                }
+                offset -= w;
+            }
+            Field::Number
+        };
         match (self, c) {
             (Self::MultipleVariables { columns }, _) => match columns[c].role {
                 VariableRole::Continuous => Field::Number,
@@ -212,6 +327,7 @@ impl TableSchema {
             (Self::Grouped { .. } | Self::Contingency { .. } | Self::PartsOfWhole { .. }, 0) => {
                 Field::Label
             }
+            (Self::Grouped { groups, .. }, c) if c >= 1 => series_field(groups, c - 1),
             (Self::Contingency { .. }, _) => Field::Count,
             (Self::PartsOfWhole { .. }, _) | (Self::Survival { .. }, 0) => Field::Nonnegative,
             (Self::Survival { .. }, _) => Field::Status,
@@ -226,6 +342,7 @@ impl TableSchema {
                 },
                 0,
             ) => Field::Date,
+            (Self::Xy { y, .. }, c) if c >= 1 => series_field(y, c - 1),
             _ => Field::Number,
         }
     }
@@ -258,6 +375,9 @@ impl TableSchema {
                 if groups.iter().any(|g| g.values != ValueLayout::Single) =>
             {
                 return Err("This table does not accept replicate subcolumns.".into())
+            }
+            Self::Nested { groups } if groups.iter().any(|g| g.values.is_summary()) => {
+                return Err("Nested tables require raw replicate subcolumns, not summary subcolumns.".into())
             }
             _ => {}
         }
@@ -377,8 +497,10 @@ impl Dag {
                 return Err("Duplicate or missing node ID".into());
             }
             by_id.insert(n.id.as_str(), n);
-            if matches!(n.payload, Payload::Data { .. }) && !n.inputs.is_empty() {
-                return Err("Raw data tables cannot declare inputs.".into());
+            if let Payload::Data { table } = &n.payload {
+                if table.derivation.is_none() && !n.inputs.is_empty() {
+                    return Err("Raw data tables cannot declare inputs.".into());
+                }
             }
             if n.inputs.is_empty() {
                 queue.push_back(n.id.clone())
@@ -404,6 +526,39 @@ impl Dag {
             }
         }
         for n in nodes {
+            if let Payload::Data { table } = &n.payload {
+                if table.derivation.is_some() {
+                    let Some(src_input) = n.inputs.iter().find(|i| i.slot == "source") else {
+                        return Err(
+                            "Derived Green-Grid tables must declare a 'source' data table input."
+                                .into(),
+                        );
+                    };
+                    let parent = by_id
+                        .get(src_input.source.as_str())
+                        .ok_or_else(|| format!("Missing dependency {}", src_input.source))?;
+                    if !matches!(parent.payload, Payload::Data { .. }) {
+                        return Err(
+                            "Derived Green-Grid table 'source' must reference a data table.".into(),
+                        );
+                    }
+                    for inp in &n.inputs {
+                        if inp.slot == "info" {
+                            let info_parent = by_id
+                                .get(inp.source.as_str())
+                                .ok_or_else(|| format!("Missing dependency {}", inp.source))?;
+                            if !matches!(info_parent.payload, Payload::Info { .. }) {
+                                return Err(
+                                    "Derived table 'info' input must reference an Info sheet."
+                                        .into(),
+                                );
+                            }
+                        } else if inp.slot != "source" {
+                            return Err("Derived tables only accept 'source' and 'info' inputs.".into());
+                        }
+                    }
+                }
+            }
             if let Payload::Result { tab } = &n.payload {
                 if tab.trim().is_empty() {
                     return Err("Result tab ID cannot be empty.".into());
@@ -507,6 +662,7 @@ mod tests {
                                 title: "A".into(),
                             }],
                         },
+                        derivation: None,
                     },
                 },
             },

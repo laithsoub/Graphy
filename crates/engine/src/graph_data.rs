@@ -165,6 +165,81 @@ fn summarize_values(vals: &[f64]) -> Json {
     })
 }
 
+fn summarize_preaggregated(
+    layout: &ValueLayout,
+    mean: f64,
+    err1: Option<f64>,
+    err2: Option<f64>,
+) -> Json {
+    match layout {
+        ValueLayout::MeanSdN => {
+            let sd = err1.unwrap_or(0.0).max(0.0);
+            let n = err2.unwrap_or(1.0).round().max(1.0) as usize;
+            let sem = sd / (n as f64).sqrt();
+            let ci95 = if n >= 2 { t_crit_95(n - 1) * sem } else { 0.0 };
+            json!({
+                "n": n,
+                "mean": mean,
+                "sd": sd,
+                "sem": sem,
+                "ci95": ci95,
+                "min": mean - sd,
+                "q25": mean - 0.6745 * sd,
+                "median": mean,
+                "q75": mean + 0.6745 * sd,
+                "max": mean + sd,
+                "whiskerLow": mean - sd,
+                "whiskerHigh": mean + sd,
+                "kde": [],
+            })
+        }
+        ValueLayout::MeanSemN => {
+            let sem = err1.unwrap_or(0.0).max(0.0);
+            let n = err2.unwrap_or(1.0).round().max(1.0) as usize;
+            let sd = sem * (n as f64).sqrt();
+            let ci95 = if n >= 2 { t_crit_95(n - 1) * sem } else { 0.0 };
+            json!({
+                "n": n,
+                "mean": mean,
+                "sd": sd,
+                "sem": sem,
+                "ci95": ci95,
+                "min": mean - sd,
+                "q25": mean - 0.6745 * sd,
+                "median": mean,
+                "q75": mean + 0.6745 * sd,
+                "max": mean + sd,
+                "whiskerLow": mean - sd,
+                "whiskerHigh": mean + sd,
+                "kde": [],
+            })
+        }
+        ValueLayout::MeanUpperLower => {
+            let hi = err1.unwrap_or(0.0).max(0.0);
+            let lo = err2.unwrap_or(0.0).max(0.0);
+            let sym = hi.max(lo);
+            json!({
+                "n": 1,
+                "mean": mean,
+                "sd": sym,
+                "sem": sym,
+                "ci95": sym,
+                "errorLow": lo,
+                "errorHigh": hi,
+                "min": mean - lo,
+                "q25": mean - lo * 0.5,
+                "median": mean,
+                "q75": mean + hi * 0.5,
+                "max": mean + hi,
+                "whiskerLow": mean - lo,
+                "whiskerHigh": mean + hi,
+                "kde": [],
+            })
+        }
+        _ => Json::Null,
+    }
+}
+
 fn collect_scalar_paths(prefix: &mut Vec<String>, val: &Json, out: &mut Vec<(Vec<String>, String)>) {
     match val {
         Json::Object(map) => {
@@ -345,35 +420,76 @@ pub fn resolve_graph_payload(
                 let mut cat_groups = Vec::new();
                 for (cat_idx, &r) in active_rows.iter().enumerate() {
                     let rid = row_index.row_id(r).unwrap_or_else(|| format!("r{}", r + 1));
-                    let mut included_vals = Vec::new();
-                    for rep in 0..reps {
-                        let c = phys_col + rep;
-                        let cell = store.get(r, c);
-                        if let Some(Value::Number(y)) = cell.value {
-                            if y.is_finite() {
-                                if !cell.excluded {
-                                    included_vals.push(y);
-                                }
+                    if g.values.is_summary() {
+                        let m_cell = store.get(r, phys_col);
+                        let e1_cell = store.get(r, phys_col + 1);
+                        let e2_cell = store.get(r, phys_col + 2);
+                        let summary = if let Some(Value::Number(mean)) = m_cell.value {
+                            if mean.is_finite() {
                                 points.push(json!({
                                     "row": r,
-                                    "col": c,
+                                    "col": phys_col,
                                     "rowId": rid,
                                     "x": cat_idx as f64,
-                                    "y": y,
-                                    "excluded": cell.excluded,
+                                    "y": mean,
+                                    "excluded": m_cell.excluded,
                                     "categoryIndex": cat_idx,
-                                    "replicateIndex": rep,
+                                    "replicateIndex": 0,
                                     "label": categories[cat_idx],
                                 }));
+                                if !m_cell.excluded {
+                                    summarize_preaggregated(
+                                        &g.values,
+                                        mean,
+                                        if e1_cell.excluded { None } else { e1_cell.value.as_ref().and_then(|v| match v { Value::Number(x) if x.is_finite() => Some(*x), _ => None }) },
+                                        if e2_cell.excluded { None } else { e2_cell.value.as_ref().and_then(|v| match v { Value::Number(x) if x.is_finite() => Some(*x), _ => None }) },
+                                    )
+                                } else {
+                                    Json::Null
+                                }
+                            } else {
+                                Json::Null
+                            }
+                        } else {
+                            Json::Null
+                        };
+                        cat_groups.push(json!({
+                            "categoryIndex": cat_idx,
+                            "x": cat_idx as f64,
+                            "label": categories[cat_idx],
+                            "summary": summary,
+                        }));
+                    } else {
+                        let mut included_vals = Vec::new();
+                        for rep in 0..reps {
+                            let c = phys_col + rep;
+                            let cell = store.get(r, c);
+                            if let Some(Value::Number(y)) = cell.value {
+                                if y.is_finite() {
+                                    if !cell.excluded {
+                                        included_vals.push(y);
+                                    }
+                                    points.push(json!({
+                                        "row": r,
+                                        "col": c,
+                                        "rowId": rid,
+                                        "x": cat_idx as f64,
+                                        "y": y,
+                                        "excluded": cell.excluded,
+                                        "categoryIndex": cat_idx,
+                                        "replicateIndex": rep,
+                                        "label": categories[cat_idx],
+                                    }));
+                                }
                             }
                         }
+                        cat_groups.push(json!({
+                            "categoryIndex": cat_idx,
+                            "x": cat_idx as f64,
+                            "label": categories[cat_idx],
+                            "summary": summarize_values(&included_vals),
+                        }));
                     }
-                    cat_groups.push(json!({
-                        "categoryIndex": cat_idx,
-                        "x": cat_idx as f64,
-                        "label": categories[cat_idx],
-                        "summary": summarize_values(&included_vals),
-                    }));
                 }
                 phys_col += reps;
                 series_json.push(json!({
@@ -408,39 +524,75 @@ pub fn resolve_graph_payload(
                         _ => continue,
                     };
                     let rid = row_index.row_id(r).unwrap_or_else(|| format!("r{}", r + 1));
-                    let mut included_vals = Vec::new();
-                    for rep in 0..reps {
-                        let c = phys_col + rep;
-                        let cell = store.get(r, c);
-                        if let Some(Value::Number(yv)) = cell.value {
-                            if yv.is_finite() {
-                                let excl = cell.excluded || x_cell.excluded;
-                                if !excl {
-                                    included_vals.push(yv);
-                                }
+                    if s.values.is_summary() {
+                        let m_cell = store.get(r, phys_col);
+                        let e1_cell = store.get(r, phys_col + 1);
+                        let e2_cell = store.get(r, phys_col + 2);
+                        if let Some(Value::Number(mean)) = m_cell.value {
+                            if mean.is_finite() {
+                                let excl = m_cell.excluded || x_cell.excluded;
                                 points.push(json!({
                                     "row": r,
-                                    "col": c,
+                                    "col": phys_col,
                                     "rowId": rid,
                                     "x": x_val,
-                                    "y": yv,
+                                    "y": mean,
                                     "excluded": excl,
                                     "categoryIndex": 0,
-                                    "replicateIndex": rep,
+                                    "replicateIndex": 0,
                                     "label": s.title,
                                 }));
+                                if !excl {
+                                    let summary = summarize_preaggregated(
+                                        &s.values,
+                                        mean,
+                                        if e1_cell.excluded { None } else { e1_cell.value.as_ref().and_then(|v| match v { Value::Number(x) if x.is_finite() => Some(*x), _ => None }) },
+                                        if e2_cell.excluded { None } else { e2_cell.value.as_ref().and_then(|v| match v { Value::Number(x) if x.is_finite() => Some(*x), _ => None }) },
+                                    );
+                                    x_groups.push(json!({
+                                        "categoryIndex": 0,
+                                        "x": x_val,
+                                        "label": s.title,
+                                        "summary": summary,
+                                    }));
+                                }
                             }
                         }
-                    }
-                    if !included_vals.is_empty()
-                        && !matches!(table.schema, TableSchema::Survival { .. })
-                    {
-                        x_groups.push(json!({
-                            "categoryIndex": 0,
-                            "x": x_val,
-                            "label": s.title,
-                            "summary": summarize_values(&included_vals),
-                        }));
+                    } else {
+                        let mut included_vals = Vec::new();
+                        for rep in 0..reps {
+                            let c = phys_col + rep;
+                            let cell = store.get(r, c);
+                            if let Some(Value::Number(yv)) = cell.value {
+                                if yv.is_finite() {
+                                    let excl = cell.excluded || x_cell.excluded;
+                                    if !excl {
+                                        included_vals.push(yv);
+                                    }
+                                    points.push(json!({
+                                        "row": r,
+                                        "col": c,
+                                        "rowId": rid,
+                                        "x": x_val,
+                                        "y": yv,
+                                        "excluded": excl,
+                                        "categoryIndex": 0,
+                                        "replicateIndex": rep,
+                                        "label": s.title,
+                                    }));
+                                }
+                            }
+                        }
+                        if !included_vals.is_empty()
+                            && !matches!(table.schema, TableSchema::Survival { .. })
+                        {
+                            x_groups.push(json!({
+                                "categoryIndex": 0,
+                                "x": x_val,
+                                "label": s.title,
+                                "summary": summarize_values(&included_vals),
+                            }));
+                        }
                     }
                 }
                 phys_col += reps;

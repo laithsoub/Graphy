@@ -11,6 +11,7 @@ import {
   letters,
   sample,
   schema,
+  subcolumnLabel,
 } from "../src/model.ts";
 import { buildVectorScene, sceneToSvgString, survivalSteps } from "../src/graphs/scene.ts";
 
@@ -334,4 +335,119 @@ test("Nested schema, Pie, StackedBar, ROC, and AUC are wired cleanly", () => {
   assert.ok(pieScene.primitives.some((p) => p.kind === "path" && p.objectKind === "point"));
   assert.ok(sceneToSvgString(pieScene).includes("60.0%"));
 });
+
+test("Phase 6 summary subcolumns (Mean/SD/N, Mean/SEM/N, Mean/+Err/-Err) and asymmetrical error bars", () => {
+  const xySd = schema("xy", 2, 1, "number", ["Drug A", "Drug B"], "meanSdN");
+  const xyBands = bands(xySd);
+  assert.deepEqual(
+    xyBands.map((b) => [b.start, b.count]),
+    [
+      [0, 1],
+      [1, 3],
+      [4, 3],
+    ],
+  );
+  assert.deepEqual(
+    [0, 1, 2].map((i) => subcolumnLabel(xyBands[1], i, "xy")),
+    ["Mean", "SD", "N"],
+  );
+
+  const grpSem = schema("grouped", 1, 1, "number", ["Arm"], "meanSemN");
+  const semBands = bands(grpSem);
+  assert.deepEqual(
+    [0, 1, 2].map((i) => subcolumnLabel(semBands[1], i, "grouped")),
+    ["Mean", "SEM", "N"],
+  );
+
+  const grpUl = schema("grouped", 1, 1, "number", ["Arm"], "meanUpperLower");
+  const ulBands = bands(grpUl);
+  assert.deepEqual(
+    [0, 1, 2].map((i) => subcolumnLabel(ulBands[1], i, "grouped")),
+    ["Mean", "+Err", "-Err"],
+  );
+
+  const asymPayload = {
+    graphId: "ga1",
+    title: "Asymmetrical",
+    status: "clean",
+    sourceId: "t1",
+    sourceTitle: "Summary UL",
+    schemaKind: "grouped",
+    xScaleKind: null,
+    inputs: [{ slot: "points", source: "t1", output: [] }],
+    categories: ["Ctrl"],
+    series: [
+      {
+        id: "c0",
+        title: "Arm",
+        points: [],
+        groups: [
+          {
+            categoryIndex: 0,
+            x: 0,
+            label: "Ctrl",
+            summary: {
+              n: 1,
+              mean: 10,
+              sd: 0,
+              sem: 0,
+              ci95: 0,
+              errorLow: 1.0,
+              errorHigh: 6.0,
+              min: 9,
+              q25: 10,
+              median: 10,
+              q75: 10,
+              max: 16,
+              whiskerLow: 9,
+              whiskerHigh: 16,
+              kde: [],
+            },
+          },
+        ],
+      },
+    ],
+    curves: [],
+    resolvedHooks: [],
+    resolvedBrackets: [],
+    availableResults: [],
+    definition: {
+      id: "gdef-ga1",
+      title: "Asymmetrical",
+      plotType: "bar",
+      errorBars: "sd",
+      showPoints: false,
+      showCurve: false,
+      showLegend: false,
+      widthPt: 540,
+      heightPt: 350,
+      fontFamily: "Arial",
+      fontSizePt: 11,
+      xAxis: { title: "", scale: "linear", min: null, max: null, breaks: [], showGrid: false },
+      yAxis: { title: "Y", scale: "linear", min: 0, max: 20, breaks: [], showGrid: true },
+      seriesStyles: {},
+      scalarHooks: [],
+      brackets: [],
+    },
+  };
+  const scene = buildVectorScene(asymPayload);
+  // Find vertical error bar stem line (x1 == x2 inside plotRect with y1 != y2)
+  const stems = scene.primitives.filter(
+    (p) =>
+      p.kind === "line" &&
+      p.objectId === "series:c0" &&
+      Math.abs(p.x1 - p.x2) < 1e-6 &&
+      Math.abs(p.y1 - p.y2) > 5,
+  );
+  assert.equal(stems.length, 1, "expected 1 vertical error bar stem for n=1 asymmetrical summary");
+  const stem = stems[0];
+  // Bar rect top corresponds to mean=10; stem extends 6 units up and 1 unit down
+  const bar = scene.primitives.find((p) => p.kind === "rect" && p.objectId === "series:c0");
+  assert.ok(bar, "expected bar rect");
+  const meanY = bar.y;
+  const upPx = Math.abs(meanY - Math.min(stem.y1, stem.y2));
+  const downPx = Math.abs(Math.max(stem.y1, stem.y2) - meanY);
+  assert.ok(upPx > downPx * 4, `expected upper whisker (${upPx}) to be ~6x lower whisker (${downPx})`);
+});
+
 

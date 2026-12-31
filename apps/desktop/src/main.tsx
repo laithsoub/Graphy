@@ -22,18 +22,24 @@ import {
   Columns3,
   Ellipsis,
   FlaskConical,
+  GitBranch,
   Layers,
+  LayoutGrid,
+  NotebookPen,
   Settings,
   Sparkles,
+  CopyPlus,
 } from "lucide-react";
 import {
   sample,
   schema,
   kinds,
   isDataNode,
+  isDerivedDataNode,
   isGraphNode,
   isResultNode,
   type AnalysisDefinition,
+  type DAGNode,
   type DataNode,
   type GraphNode,
   type Kind,
@@ -41,6 +47,7 @@ import {
   type ResultQuery,
   type Scale,
   type Session,
+  type ValueModeOption,
 } from "./model";
 import { native, rpc, download, recovery, subscribeSession } from "./bridge";
 import { SheetList, SheetEditor, CopyDialog } from "./Sheets";
@@ -58,6 +65,55 @@ import logo from "../graphy.svg";
 import "./styles.css";
 import "./workbench.css";
 import { Workbench } from "./Workbench";
+
+function buildFamilies(nodes: DAGNode[]) {
+  const roots = nodes.filter((n) => isDataNode(n) && !isDerivedDataNode(n)) as DataNode[];
+  const families = roots.map((root) => {
+    const memberIds = new Set<string>([root.id]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const n of nodes) {
+        if (memberIds.has(n.id)) continue;
+        if (n.payload.kind === "layout") {
+          const graphInputs = n.inputs.filter((i) => i.slot !== "info");
+          if (
+            graphInputs.length > 0 &&
+            graphInputs.every((i) => memberIds.has(i.source))
+          ) {
+            memberIds.add(n.id);
+            changed = true;
+          }
+          continue;
+        }
+        if (
+          n.inputs.some(
+            (i) => i.slot !== "info" && memberIds.has(i.source),
+          )
+        ) {
+          memberIds.add(n.id);
+          changed = true;
+        }
+      }
+    }
+    const members = nodes.filter(
+      (n) =>
+        n.id !== root.id &&
+        memberIds.has(n.id) &&
+        n.payload.kind !== "analysis",
+    );
+    return { root, members };
+  });
+  const covered = new Set<string>();
+  for (const f of families) {
+    covered.add(f.root.id);
+    for (const m of f.members) covered.add(m.id);
+  }
+  const standalone = nodes.filter(
+    (n) => !covered.has(n.id) && n.payload.kind !== "analysis",
+  );
+  return { families, standalone };
+}
 
 type Modal =
   | "create"
@@ -147,8 +203,13 @@ function App() {
   } | null>(null);
   const [variables, setVariables] = useState(initialVariables);
   const [kind, setKind] = useState<Kind>("xy");
+  const [valueMode, setValueMode] = useState<ValueModeOption>("replicates");
   const [label, setLabel] = useState("");
   const [column, setColumn] = useState("");
+  const [navMode, setNavMode] = useState<"sections" | "families">("sections");
+  const [collapsedFamilies, setCollapsedFamilies] = useState<
+    Record<string, boolean>
+  >({});
   const [collapsed, setCollapsed] = useState(false);
   const [resultsCollapsed, setResultsCollapsed] = useState(false);
   const [graphsCollapsed, setGraphsCollapsed] = useState(false);
@@ -165,6 +226,7 @@ function App() {
   const [menu, setMenu] = useState(false);
   const [epoch, setEpoch] = useState(0);
   const file = useRef<HTMLInputElement>(null);
+  const asTemplateRef = useRef(false);
   const timer = useRef<number>(0);
   const chain = useRef<Promise<unknown>>(Promise.resolve());
 
@@ -270,12 +332,24 @@ function App() {
         const createdTable =
           input.op === "tableTool" ||
           input.op === "create" ||
+          input.op === "processTable" ||
           input.op === "filterTable" ||
           input.op === "reshapeTable" ||
           input.op === "simulateData" ||
           (input.op === "transformTable" && !input.inPlace);
         if (input.op === "putSheet" && !input.id) {
           setActive(nodes.at(-1)?.id ?? "");
+        } else if (input.op === "duplicateFamily") {
+          const newestRaw = datas.filter((n) => !isDerivedDataNode(n)).at(-1);
+          if (newestRaw) setActive(newestRaw.id);
+          setCollapsed(false);
+          setResultsCollapsed(false);
+          setGraphsCollapsed(false);
+          notify(
+            input.clearData
+              ? "Duplicated family with empty template table."
+              : "Duplicated family with data.",
+          );
         } else if (input.op === "copyPipeline") {
           setActive(String(input.target));
           setResultsCollapsed(false);
@@ -310,6 +384,7 @@ function App() {
         } else if (["new", "open", "openFile"].includes(String(input.op))) {
           setActive(datas[0]?.id ?? graphs[0]?.id ?? results[0]?.id ?? "");
           setEpoch((v) => v + 1);
+          if (input.asTemplate) notify("Opened project as blank template.");
         } else {
           setActive((old) =>
             nodes.some((n) => n.id === old && n.payload.kind !== "analysis")
@@ -344,13 +419,19 @@ function App() {
     }
   }
 
-  function open() {
-    if (native) void change({ op: "openFile" });
-    else file.current?.click();
+  function open(asTemplate = false) {
+    if (native) void change({ op: "openFile", asTemplate });
+    else {
+      asTemplateRef.current = asTemplate;
+      file.current?.click();
+    }
   }
 
   function dialog(m: Modal, value = "") {
-    if (m === "create") setVariables(initialVariables());
+    if (m === "create") {
+      setVariables(initialVariables());
+      setValueMode("replicates");
+    }
     setMenu(false);
     setLabel(value);
     setModal(m);
@@ -418,7 +499,7 @@ function App() {
       }
       if (k === "o") {
         e.preventDefault();
-        open();
+        open(false);
       }
       if (
         e.target instanceof HTMLInputElement ||
@@ -468,6 +549,8 @@ function App() {
                 Number(fields.get("groups")),
                 Number(fields.get("reps") || 1),
                 String(fields.get("scale") || "number") as Scale,
+                undefined,
+                kind === "xy" || kind === "grouped" ? valueMode : "replicates",
               ),
       };
     if (modal === "header")
@@ -510,7 +593,18 @@ function App() {
         rename={() => dialog("project", doc.title)}
         toggle={() => setHidden((v) => !v)}
         create={() => dialog("new", "Untitled project")}
-        open={open}
+        open={() => open(false)}
+        openTemplate={() => open(true)}
+        duplicateFamily={
+          activeDataNode && !isDerivedDataNode(activeDataNode)
+            ? () =>
+                void change({
+                  op: "duplicateFamily",
+                  source: activeDataNode.id,
+                  clearData: true,
+                })
+            : undefined
+        }
         save={save}
         files={() => setTools("files")}
         undo={session.canUndo ? () => void change({ op: "undo" }) : undefined}
@@ -559,6 +653,24 @@ function App() {
           <div className="brand flex items-center">
             <img src={logo} alt="" />
             Navigator
+            <div className="navToggle ml-auto" role="group" aria-label="Navigator view">
+              <button
+                type="button"
+                className={navMode === "sections" ? "active" : ""}
+                aria-pressed={navMode === "sections"}
+                onClick={() => setNavMode("sections")}
+              >
+                Sections
+              </button>
+              <button
+                type="button"
+                className={navMode === "families" ? "active" : ""}
+                aria-pressed={navMode === "families"}
+                onClick={() => setNavMode("families")}
+              >
+                Families
+              </button>
+            </div>
           </div>
           <button
             className="create"
@@ -576,150 +688,277 @@ function App() {
             <Sparkles />
             Simulate data
           </button>
-          <nav>
-            <button
-              className="family"
-              aria-expanded={!collapsed}
-              onClick={() => setCollapsed(!collapsed)}
-            >
-              {collapsed ? <ChevronRight /> : <ChevronDown />}
-              <Table2 />
-              Data tables <span>{dataNodes.length}</span>
-            </button>
-            {!collapsed && (
-              <div className="sheets">
-                {dataNodes.map((n) => {
-                  const I = icons[n.payload.table.schema.kind];
-                  return (
-                    <button
-                      key={n.id}
-                      className={selectedNode?.id === n.id ? "active" : ""}
-                      onClick={() => setActive(n.id)}
-                      onDoubleClick={() => dialog("rename", n.title)}
-                    >
-                      <I />
-                      <span className="truncate">{n.title}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+          {navMode === "families" ? (
+            <nav data-testid="family-navigator">
+              {(() => {
+                const { families, standalone } = buildFamilies(doc.nodes);
+                return (
+                  <>
+                    {families.map(({ root, members }) => {
+                      const RootIcon = icons[root.payload.table.schema.kind];
+                      const isClosed = Boolean(collapsedFamilies[root.id]);
+                      return (
+                        <div className="familyGroup" key={root.id}>
+                          <div className="familyHeader flex items-center">
+                            <button
+                              type="button"
+                              className="familyToggle"
+                              aria-label={
+                                isClosed
+                                  ? `Expand family ${root.title}`
+                                  : `Collapse family ${root.title}`
+                              }
+                              onClick={() =>
+                                setCollapsedFamilies((prev) => ({
+                                  ...prev,
+                                  [root.id]: !prev[root.id],
+                                }))
+                              }
+                            >
+                              {isClosed ? <ChevronRight /> : <ChevronDown />}
+                            </button>
+                            <button
+                              type="button"
+                              className={
+                                "familyRootBtn" +
+                                (selectedNode?.id === root.id ? " active" : "")
+                              }
+                              onClick={() => setActive(root.id)}
+                            >
+                              <RootIcon />
+                              <span className="truncate">{root.title}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="familyDupBtn"
+                              title="Duplicate family (empty template)"
+                              aria-label={`Duplicate family ${root.title}`}
+                              onClick={() =>
+                                void change({
+                                  op: "duplicateFamily",
+                                  source: root.id,
+                                  clearData: true,
+                                })
+                              }
+                            >
+                              <CopyPlus />
+                            </button>
+                          </div>
+                          {!isClosed && members.length > 0 && (
+                            <div className="familyKids">
+                              {members.map((m) => {
+                                const derived = isDerivedDataNode(m);
+                                const Icon = derived
+                                  ? GitBranch
+                                  : m.payload.kind === "result"
+                                    ? FlaskConical
+                                    : m.payload.kind === "graph"
+                                      ? ChartNoAxesCombined
+                                      : m.payload.kind === "layout"
+                                        ? LayoutGrid
+                                        : Table2;
+                                return (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    className={
+                                      (selectedNode?.id === m.id ? "active" : "") +
+                                      (derived ? " derivedSheet" : "")
+                                    }
+                                    onClick={() => setActive(m.id)}
+                                  >
+                                    <Icon />
+                                    <span className="truncate">{m.title}</span>
+                                    {derived && <b className="fxTag" aria-hidden="true">ƒx</b>}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {standalone.length > 0 && (
+                      <div className="familyGroup">
+                        <div className="family empty">Project sheets</div>
+                        <div className="sheets">
+                          {standalone.map((m) => {
+                            const Icon =
+                              m.payload.kind === "info"
+                                ? NotebookPen
+                                : LayoutGrid;
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                className={
+                                  selectedNode?.id === m.id ? "active" : ""
+                                }
+                                onClick={() => setActive(m.id)}
+                              >
+                                <Icon />
+                                <span className="truncate">{m.title}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </nav>
+          ) : (
+            <nav>
+              <button
+                className="family"
+                aria-expanded={!collapsed}
+                onClick={() => setCollapsed(!collapsed)}
+              >
+                {collapsed ? <ChevronRight /> : <ChevronDown />}
+                <Table2 />
+                Data tables <span>{dataNodes.length}</span>
+              </button>
+              {!collapsed && (
+                <div className="sheets">
+                  {dataNodes.map((n) => {
+                    const derived = isDerivedDataNode(n);
+                    const I = derived ? GitBranch : icons[n.payload.table.schema.kind];
+                    return (
+                      <button
+                        key={n.id}
+                        className={
+                          (selectedNode?.id === n.id ? "active" : "") +
+                          (derived ? " derivedSheet" : "")
+                        }
+                        onClick={() => setActive(n.id)}
+                        onDoubleClick={() => dialog("rename", n.title)}
+                      >
+                        <I />
+                        <span className="truncate">{n.title}</span>
+                        {derived && <b className="fxTag" aria-hidden="true">ƒx</b>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-            {resultNodes.length > 0 ? (
-              <>
-                <button
-                  className="family"
-                  aria-expanded={!resultsCollapsed}
-                  onClick={() => setResultsCollapsed(!resultsCollapsed)}
+              {resultNodes.length > 0 ? (
+                <>
+                  <button
+                    className="family"
+                    aria-expanded={!resultsCollapsed}
+                    onClick={() => setResultsCollapsed(!resultsCollapsed)}
+                  >
+                    {resultsCollapsed ? <ChevronRight /> : <ChevronDown />}
+                    <Calculator />
+                    Results <span>{resultNodes.length}</span>
+                  </button>
+                  {!resultsCollapsed && (
+                    <div className="sheets">
+                      {resultNodes.map((n) => {
+                        const st = session.nodeStates?.[n.id];
+                        const dotClass =
+                          st?.status === "failed" || st?.status === "blocked"
+                            ? "dot failed"
+                            : st?.status === "running" ||
+                                st?.status === "dirty" ||
+                                st?.stale
+                              ? "dot pending"
+                              : "dot clean";
+                        return (
+                          <button
+                            key={n.id}
+                            className={selectedNode?.id === n.id ? "active" : ""}
+                            onClick={() => setActive(n.id)}
+                          >
+                            <FlaskConical />
+                            <span className="truncate">{n.title}</span>
+                            <em
+                              className={dotClass}
+                              aria-label={st?.status ?? "clean"}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div
+                  className="family empty"
+                  title="Run Analyze on a data table to generate statistical results"
                 >
-                  {resultsCollapsed ? <ChevronRight /> : <ChevronDown />}
+                  <ChevronRight />
                   <Calculator />
-                  Results <span>{resultNodes.length}</span>
-                </button>
-                {!resultsCollapsed && (
-                  <div className="sheets">
-                    {resultNodes.map((n) => {
-                      const st = session.nodeStates?.[n.id];
-                      const dotClass =
-                        st?.status === "failed" || st?.status === "blocked"
-                          ? "dot failed"
-                          : st?.status === "running" ||
-                              st?.status === "dirty" ||
-                              st?.stale
-                            ? "dot pending"
-                            : "dot clean";
-                      return (
-                        <button
-                          key={n.id}
-                          className={selectedNode?.id === n.id ? "active" : ""}
-                          onClick={() => setActive(n.id)}
-                        >
-                          <FlaskConical />
-                          <span className="truncate">{n.title}</span>
-                          <em
-                            className={dotClass}
-                            aria-label={st?.status ?? "clean"}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
-            ) : (
-              <div
-                className="family empty"
-                title="Run Analyze on a data table to generate statistical results"
-              >
-                <ChevronRight />
-                <Calculator />
-                Results
-                <span>0</span>
-              </div>
-            )}
+                  Results
+                  <span>0</span>
+                </div>
+              )}
 
-            {graphNodes.length > 0 ? (
-              <>
-                <button
-                  className="family"
-                  aria-expanded={!graphsCollapsed}
-                  onClick={() => setGraphsCollapsed(!graphsCollapsed)}
+              {graphNodes.length > 0 ? (
+                <>
+                  <button
+                    className="family"
+                    aria-expanded={!graphsCollapsed}
+                    onClick={() => setGraphsCollapsed(!graphsCollapsed)}
+                  >
+                    {graphsCollapsed ? <ChevronRight /> : <ChevronDown />}
+                    <ChartNoAxesCombined />
+                    Graphs <span>{graphNodes.length}</span>
+                  </button>
+                  {!graphsCollapsed && (
+                    <div className="sheets">
+                      {graphNodes.map((n) => {
+                        const st = session.nodeStates?.[n.id];
+                        const dotClass =
+                          st?.status === "failed" || st?.status === "blocked"
+                            ? "dot failed"
+                            : st?.status === "running" || st?.status === "dirty"
+                              ? "dot pending"
+                              : "dot clean";
+                        return (
+                          <button
+                            key={n.id}
+                            className={selectedNode?.id === n.id ? "active" : ""}
+                            onClick={() => setActive(n.id)}
+                            onDoubleClick={() => {
+                              setRenameTarget({ id: n.id, title: n.title });
+                              dialog("renameGraph", n.title);
+                            }}
+                          >
+                            <ChartNoAxesCombined />
+                            <span className="truncate">{n.title}</span>
+                            <em
+                              className={dotClass}
+                              aria-label={st?.status ?? "clean"}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div
+                  className="family empty"
+                  title="Click New graph on a data table or result sheet to build a vector graph"
                 >
-                  {graphsCollapsed ? <ChevronRight /> : <ChevronDown />}
+                  <ChevronRight />
                   <ChartNoAxesCombined />
-                  Graphs <span>{graphNodes.length}</span>
-                </button>
-                {!graphsCollapsed && (
-                  <div className="sheets">
-                    {graphNodes.map((n) => {
-                      const st = session.nodeStates?.[n.id];
-                      const dotClass =
-                        st?.status === "failed" || st?.status === "blocked"
-                          ? "dot failed"
-                          : st?.status === "running" || st?.status === "dirty"
-                            ? "dot pending"
-                            : "dot clean";
-                      return (
-                        <button
-                          key={n.id}
-                          className={selectedNode?.id === n.id ? "active" : ""}
-                          onClick={() => setActive(n.id)}
-                          onDoubleClick={() => {
-                            setRenameTarget({ id: n.id, title: n.title });
-                            dialog("renameGraph", n.title);
-                          }}
-                        >
-                          <ChartNoAxesCombined />
-                          <span className="truncate">{n.title}</span>
-                          <em
-                            className={dotClass}
-                            aria-label={st?.status ?? "clean"}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
-            ) : (
-              <div
-                className="family empty"
-                title="Click New graph on a data table or result sheet to build a vector graph"
-              >
-                <ChevronRight />
-                <ChartNoAxesCombined />
-                Graphs
-                <span>0</span>
-              </div>
-            )}
+                  Graphs
+                  <span>0</span>
+                </div>
+              )}
 
-            <SheetList
-              session={session}
-              change={change}
-              active={active}
-              select={setActive}
-            />
-          </nav>
+              <SheetList
+                session={session}
+                change={change}
+                active={active}
+                select={setActive}
+              />
+            </nav>
+          )}
           <div className="sideFooter">
             <button
               className="shortcuts"
@@ -747,6 +986,8 @@ function App() {
             accept=".graphy,.pzfx,application/json,application/xml,text/xml"
             onChange={async (e) => {
               const f = e.currentTarget.files?.[0];
+              const asTemplate = asTemplateRef.current;
+              asTemplateRef.current = false;
               e.currentTarget.value = "";
               if (f) {
                 const stem = f.name.replace(/\.(graphy|pzfx|json)$/i, "");
@@ -754,6 +995,7 @@ function App() {
                   op: "open",
                   text: await f.text(),
                   title: stem,
+                  asTemplate,
                 });
               }
             }}
@@ -795,6 +1037,33 @@ function App() {
                         <PenLine />
                         Rename table
                       </button>
+                      <button
+                        onClick={() => {
+                          setMenu(false);
+                          setDataTools({
+                            source: activeDataNode,
+                            tab: "process",
+                          });
+                        }}
+                      >
+                        <GitBranch />
+                        Process data (Green-Grid)
+                      </button>
+                      {!isDerivedDataNode(activeDataNode) && (
+                        <button
+                          onClick={() => {
+                            setMenu(false);
+                            void change({
+                              op: "duplicateFamily",
+                              source: activeDataNode.id,
+                              clearData: true,
+                            });
+                          }}
+                        >
+                          <CopyPlus />
+                          Duplicate family
+                        </button>
+                      )}
                       <button onClick={() => setTools("pipeline")}>
                         Wand · Copy pipeline
                       </button>
@@ -807,8 +1076,14 @@ function App() {
                 </div>
                 <div className="meta ml-auto flex items-center gap-2">
                   <div className="flex items-center gap-2 mr-1">
-                    <Table2 />
-                    {kinds[shape.kind]} table
+                    {isDerivedDataNode(activeDataNode) ? (
+                      <GitBranch />
+                    ) : (
+                      <Table2 />
+                    )}
+                    {isDerivedDataNode(activeDataNode)
+                      ? `Green-Grid · ${kinds[shape.kind]}`
+                      : `${kinds[shape.kind]} table`}
                     {repeat?.mode === "replicates" && (
                       <>
                         <b>·</b>
@@ -816,6 +1091,9 @@ function App() {
                         {shape.kind === "nested" ? "subcolumns" : "replicates"}
                       </>
                     )}
+                    {repeat?.mode === "meanSdN" && " · Mean, SD, N"}
+                    {repeat?.mode === "meanSemN" && " · Mean, SEM, N"}
+                    {repeat?.mode === "meanUpperLower" && " · Mean, +Err, -Err"}
                     {shape.kind === "survival" && " · 1 event / 0 censored"}
                     {shape.kind === "xy" &&
                       shape.x.scale === "date" &&
@@ -830,6 +1108,7 @@ function App() {
                   session={session}
                   change={change}
                   notify={notify}
+                  onSelectNode={(nid) => setActive(nid)}
                   calculate={(index, row, editing) =>
                     setFormulaState({ index, row, editing })
                   }
@@ -934,6 +1213,7 @@ function App() {
       {dataTools && (
         <DataToolsModal
           source={dataTools.source}
+          infoNodes={doc.nodes.filter((n) => n.payload.kind === "info")}
           initialTab={dataTools.tab}
           onClose={() => setDataTools(null)}
           onSubmit={change}
@@ -1054,7 +1334,11 @@ function App() {
                         key={k}
                         type="button"
                         aria-pressed={kind === k}
-                        onClick={() => setKind(k)}
+                        onClick={() => {
+                          setKind(k);
+                          if (k !== "xy" && k !== "grouped")
+                            setValueMode("replicates");
+                        }}
                       >
                         <I />
                         {kinds[k]}
@@ -1117,9 +1401,9 @@ function App() {
                       />
                     </label>
                   )}
-                  {(kind === "xy" ||
-                    kind === "grouped" ||
-                    kind === "nested") && (
+                  {(kind === "nested" ||
+                    ((kind === "xy" || kind === "grouped") &&
+                      valueMode === "replicates")) && (
                     <label>
                       {kind === "nested" ? "Subcolumns" : "Replicates"}
                       <input
@@ -1134,6 +1418,30 @@ function App() {
                     </label>
                   )}
                 </div>
+                {(kind === "xy" || kind === "grouped") && (
+                  <label>
+                    Subcolumns
+                    <select
+                      name="valueMode"
+                      aria-label="Subcolumns"
+                      value={valueMode}
+                      onChange={(e) =>
+                        setValueMode(e.target.value as ValueModeOption)
+                      }
+                    >
+                      <option value="replicates">Replicate values</option>
+                      <option value="meanSdN">
+                        Mean, SD, N (pre-aggregated summary)
+                      </option>
+                      <option value="meanSemN">
+                        Mean, SEM, N (pre-aggregated summary)
+                      </option>
+                      <option value="meanUpperLower">
+                        Mean, +Error, −Error (asymmetrical error bars)
+                      </option>
+                    </select>
+                  </label>
+                )}
                 {kind === "multipleVariables" && (
                   <VariableEditor columns={variables} onChange={setVariables} />
                 )}

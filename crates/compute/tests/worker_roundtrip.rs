@@ -39,6 +39,7 @@ fn review_example_table() -> (DataTable, Store, RowIndex) {
                 },
             ],
         },
+        derivation: None,
     };
     let mut store = Store::default();
     let mut patch = Patch::default();

@@ -175,6 +175,7 @@ fn build_schema_and_descriptor(
                     id: s.id.clone(),
                     title: s.title.clone(),
                     replicates: reps,
+                    layout: s.values.layout_code().map(str::to_owned),
                 });
             }
             let scale = match x.scale {
@@ -230,6 +231,7 @@ fn build_schema_and_descriptor(
                     id: g.id.clone(),
                     title: g.title.clone(),
                     replicates: reps,
+                    layout: g.values.layout_code().map(str::to_owned),
                 });
             }
             AttachmentDescriptor {
@@ -277,6 +279,7 @@ fn build_schema_and_descriptor(
                     id: g.id.clone(),
                     title: g.title.clone(),
                     replicates: subs,
+                    layout: None,
                 });
             }
             AttachmentDescriptor {
@@ -650,6 +653,7 @@ mod tests {
                     },
                 ],
             },
+            derivation: None,
         };
         let mut s = Store::default();
         let mut p = Patch::default();
@@ -750,6 +754,7 @@ mod tests {
                     values: ValueLayout::Replicates { count: 2 },
                 }],
             },
+            derivation: None,
         };
         let mut s = Store::default();
         let mut p = Patch::default();

@@ -74,6 +74,8 @@ type Props = {
   toggle: () => void;
   create: () => void;
   open: () => void;
+  openTemplate: () => void;
+  duplicateFamily?: () => void;
   save: () => void;
   files: () => void;
   undo?: () => void;
@@ -197,6 +199,7 @@ export function Workbench(p: Props) {
   );
   const newFile = tool("New project", FilePlus2, p.create),
     open = tool("Open", FolderOpen, p.open, "Ctrl+O"),
+    openTemplate = tool("Open as template…", FolderOpen, p.openTemplate),
     save = tool("Save project", Save, p.save, "Ctrl+S", "save");
   const print = tool("Print current view", Printer, () => window.print());
   const files = tool("Table files", FileSpreadsheet, p.files);
@@ -234,9 +237,17 @@ export function Workbench(p: Props) {
     "graphBtn",
   );
   const tf = tool("Data tools", Sliders, () => p.tools("transform"));
+  const processTool = tool("Process data (Green-Grid)", Sliders, () =>
+    p.tools("process"),
+  );
   const filter = tool("Filter rows", Filter, () => p.tools("filter"));
   const reshape = tool("Reshape options", Columns3, () => p.tools("reshape"));
   const pipeline = tool("Wand", WandSparkles, p.wand);
+  const duplicateFam = tool(
+    "Duplicate family",
+    SquareStack,
+    p.duplicateFamily,
+  );
   const blankInfo = tool("New Info sheet", NotebookPen, p.info),
     newLayout = tool("New Layout", LayoutGrid, p.layout);
   const table = tool("New table", Table2, p.table);
@@ -306,6 +317,7 @@ export function Workbench(p: Props) {
     File: [
       newFile,
       open,
+      openTemplate,
       save,
       print,
       ...(native ? [files] : []),
@@ -354,7 +366,7 @@ export function Workbench(p: Props) {
     Change: [
       tool("Project name…", ClipboardPen, p.rename),
       ...(data
-        ? [tf, filter, reshape, pipeline]
+        ? [tf, processTool, filter, reshape, pipeline, duplicateFam]
         : result
           ? [configure, recompute]
           : graph
@@ -363,14 +375,14 @@ export function Workbench(p: Props) {
     ],
     Analyze: [
       ...(data
-        ? [analyze, ...quick, tf, filter, reshape]
+        ? [analyze, ...quick, tf, processTool, filter, reshape]
         : result
           ? [configure, recompute]
           : []),
       tool("Simulate data", ChartSpline, () => p.tools("simulate")),
     ],
     ...(layout ? { Arrange: arrange } : {}),
-    Family: [links, prev, next, ping],
+    Family: [links, ...(p.duplicateFamily ? [duplicateFam] : []), prev, next, ping],
     Window: [
       lookup,
       links,

@@ -441,7 +441,16 @@ function createAxisMapper(
 }
 
 function errorDelta(summary: GroupSummary, mode: ErrorBarMode): [number, number] | null {
-  if (mode === "none" || summary.n < 2) return null;
+  if (mode === "none") return null;
+  if (
+    typeof summary.errorLow === "number" &&
+    typeof summary.errorHigh === "number" &&
+    Number.isFinite(summary.errorLow) &&
+    Number.isFinite(summary.errorHigh)
+  ) {
+    return [summary.mean - summary.errorLow, summary.mean + summary.errorHigh];
+  }
+  if (summary.n < 2) return null;
   if (mode === "sd") return [summary.mean - summary.sd, summary.mean + summary.sd];
   if (mode === "sem") return [summary.mean - summary.sem, summary.mean + summary.sem];
   if (mode === "ci95") return [summary.mean - summary.ci95, summary.mean + summary.ci95];

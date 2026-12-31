@@ -426,6 +426,7 @@ pub fn filter_table(
         storage_id: new_node_id.clone(),
         row_count,
         schema: table.schema,
+        derivation: None,
     };
     snap.doc.nodes.push(DagNode {
         id: new_node_id.clone(),
@@ -788,6 +789,7 @@ pub fn reshape_table(
                         storage_id: new_node_id.clone(),
                         row_count,
                         schema,
+                        derivation: None,
                     },
                 },
             });
@@ -862,6 +864,7 @@ pub fn reshape_table(
                         storage_id: new_node_id.clone(),
                         row_count,
                         schema,
+                        derivation: None,
                     },
                 },
             });
@@ -1192,6 +1195,7 @@ pub fn simulate_data(
                 storage_id: new_node_id.clone(),
                 row_count,
                 schema,
+                derivation: None,
             },
         },
     });
@@ -1200,3 +1204,75 @@ pub fn simulate_data(
         .insert(new_node_id.clone(), RowIndex::new(row_count));
     Ok(new_node_id)
 }
+
+pub fn sort_table(
+    snap: &mut Snapshot,
+    table_id: &str,
+    column: usize,
+    descending: bool,
+) -> Fallible<()> {
+    let table = snap.table(table_id)?.clone();
+    if table.derivation.is_some() {
+        return Err(
+            "Derived Green-Grid tables update automatically from their source sheet and cannot be sorted directly."
+                .into(),
+        );
+    }
+    let width = table.schema.width();
+    if column >= width {
+        return Err("Sort column out of range.".into());
+    }
+    let store = snap
+        .stores
+        .get(table_id)
+        .ok_or("Missing table storage.")?
+        .clone();
+    let mut rows: Vec<usize> = store
+        .populated_rows()
+        .into_iter()
+        .filter(|&r| r < table.row_count)
+        .collect();
+    if rows.len() <= 1 {
+        return Ok(());
+    }
+    rows.sort_by(|&a, &b| {
+        let ca = store.get(a, column);
+        let cb = store.get(b, column);
+        match (&ca.value, &cb.value) {
+            (None, None) => a.cmp(&b),
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (Some(va), Some(vb)) => {
+                let ord = match (va, vb) {
+                    (Value::Number(x), Value::Number(y)) => x.total_cmp(y),
+                    (Value::Date(x), Value::Date(y)) => x.cmp(y),
+                    _ => display(&ca)
+                        .to_ascii_lowercase()
+                        .cmp(&display(&cb).to_ascii_lowercase()),
+                };
+                if descending {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            }
+        }
+    });
+    let mut patch = Patch::default();
+    for (new_r, &old_r) in rows.iter().enumerate() {
+        for c in 0..width {
+            let cell = store.get(old_r, c);
+            if cell.value.is_some() {
+                patch.put(new_r, c, table.schema.field(c), cell);
+            }
+        }
+    }
+    let mut new_store = Store::default();
+    new_store.patch(patch);
+    if matches!(table.schema, TableSchema::MultipleVariables { .. }) {
+        crate::formulas::refresh(&table.schema, &mut new_store, None)?;
+    }
+    snap.stores.insert(table_id.to_owned(), new_store);
+    Ok(())
+}
+

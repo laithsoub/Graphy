@@ -46,6 +46,8 @@ pub struct SeriesDescriptor {
     pub id: String,
     pub title: String,
     pub replicates: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

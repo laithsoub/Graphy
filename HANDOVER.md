@@ -1,12 +1,32 @@
 # Graphy handover
 
-Updated 31 December 2026 · Windows x64 only · 0.5.1 · Phase 5 in progress
+Updated 31 December 2026 · Windows x64 only · 0.6.0 · Phase 6 complete (CI build pending)
 
 ## Start here
 
 Work in [laithsoub/Graphy](https://github.com/laithsoub/Graphy) on `main`. Read this file, [README.md](README.md), [the worker protocol](docs/architecture/worker.md) and [the acceptance checks](docs/architecture/review.md) before changing code. The Windows-only instruction supersedes the original two-platform plan. Do not start another platform build. The WebAssembly target is a browser test harness for the same Rust engine.
 
 Graphy is an offline scientific workspace for schema-constrained experiments. The long-term goal is functional parity with Prism 10. Every project connects Data Tables, Info Sheets, Results, Graphs and Layouts through a directed acyclic graph. Keep selection, focus, scroll, zoom and dialogs out of the serialized project. Preserve the staged delivery order. Finish and verify one working workflow before starting the next.
+
+## Phase 6 checkpoint · 0.6.0
+
+**New in 0.6.0**:
+- **Pre-Aggregated Summary Subcolumns (`MeanSdN`, `MeanSemN`, `MeanUpperLower`)**: End-to-end support on `XY` and `Grouped` tables across Rust `document`/`engine`/`compute` Arrow IPC (`SeriesDescriptor.layout`), Python worker (`extract_xy_table` Mean extraction for linear/nonlinear/compare/AUC; exact deterministic sufficient-statistics expansion for ordinary Two-Way ANOVA on `MeanSdN`/`MeanSemN` with clean rejection of `MeanUpperLower` and REML), Grid subheaders (`Mean`/`SD`/`N`, `Mean`/`SEM`/`N`, `Mean`/`+Err`/`-Err`) with active subcolumn role chip, New Table `Subcolumns` picker, and true asymmetrical error bars (`errorLow`/`errorHigh`) in `graph_data.rs` and `graphs/scene.ts`.
+- **Live Chainable Green-Grid Derived Tables (`DataTable.derivation`, `crates/engine/src/derived.rs`)**: Pure-Rust read-only numeric result tables wired into the DAG that recompute automatically in topological order whenever their source Data Table or linked Info sheet `{{Constant}}` changes, and can be plotted, analyzed, or chained into further Green-Grid transforms. Visual Prism-green theme, read-only edit guards, and clickable `Source:` jump button in `Grid.tsx`.
+- **Group A Data Processing Completion (`processTable` & `DataToolsModal` Process tab)**:
+  - `Transform` (live Green-Grid + Info `{{Constant}}` substitution)
+  - `TransformConcentrations` (`M`/`mM`/`uM`/`nM`/`pM` → target unit or `log10M`)
+  - `Normalize` (`0–100%` or `0–1`, `min`/`firstRow`/`value` & `max`/`lastRow`/`value`, plus Info `{{Constant}}` anchors)
+  - `PruneRows` (`everyNth` and `averageBlocks`)
+  - `Transpose` (rows ↔ columns preserving headers)
+  - `FractionOfTotal` (`column`/`row`/`grand`, fraction or `%`)
+  - `RowStatistics` (`mean`, `sd`, `sem`, `median`, `total`, plus `meanSdN`/`meanSemN` summary subcolumns)
+  - `Filter` (live AND/OR row filtering)
+- **Family Tree Navigator, Duplicate Family & Project Templates**:
+  - `duplicateFamily` command atomically cloning a raw Data Table and its entire downstream Family (Green-Grid tables, Analyses, Results, Graphs, single-family Layouts) with `clearData: true` (default) or `false`.
+  - `Open { asTemplate: true }` (including native Tauri `openFile` and **File → Open as template…**) clearing raw cells, resetting `projectId`, clearing caches, and recomputing empty derived sheets.
+  - Collapsible **Sections | Families** Navigator view toggle (`Sections` default) with one-click **Duplicate family**.
+- **Grid Smart Ergonomics**: Undoable **Sort ↑ / ↓** (`sortTable`) and live **Selection Quick-Stats** (`N`, `Mean`, `SD`, `SEM`, `Median`) in the Grid footer.
 
 ## Phase 5 checkpoint · 0.5.1
 
@@ -154,7 +174,6 @@ The installer lands under `target/x86_64-pc-windows-msvc/release/bundle/nsis/` a
   - Install `Graphy_0.4.2_x64-setup.exe` from its Windows CI run on a Windows x64 PC without system Python and test calculated columns, case analyses and graph controls, PZFX import, offline Column/Grouped/XY analyses, vector graph zoom/inspector/point-to-row navigation, Settings → fine-grained PAT storage & GitHub Actions update check/download, native Save/Open dialogs, Excel clipboard and 100%/125%/150% DPI scaling.
 - **Outstanding performance/model items carried forward**:
   - Recovery still passes a full JSON snapshot through the UI bridge; move recovery to background incremental journaling and record peak memory, scroll frame times and edit-to-paint p95 before claiming dense-project save performance.
-  - Summary-entry table layouts (`meanSdN`, `meanSemN`, `meanUpperLower`) remain reserved for later phases.
 
 ## Delivery sequence
 
@@ -163,6 +182,7 @@ The installer lands under `target/x86_64-pc-windows-msvc/release/bundle/nsis/` a
 3. **Phase 3 (Complete, Windows build 0.3.1 passed)** — Custom selectable SVG vector graph scene (zero chart libraries) with zoom, linear/log10/log2 axes, multi-segment axis breaks, error bars, scatter/bar/bubble/violin/box plots, point-to-row navigation, inspector, live DAG scalar hooks, significance brackets, EMF-preserving physical-point geometry, and Settings menu GitHub updater with Windows DPAPI-encrypted fine-grained PAT support.
 4. **Phase 4 (Complete)** includes the eight table types, additional models, formulas, filtering, reshape, transforms and simulation.
 5. **Phase 5 (In progress)** has the 0.5.0 and 0.5.1 features above. Editable [Windows Office interoperability](docs/architecture/office.md) remains open.
+6. **Phase 6 (Complete · 0.6.0)** — Pre-aggregated summary subcolumns (`MeanSdN`, `MeanSemN`, `MeanUpperLower`) with asymmetrical error bars, live chainable Green-Grid derived tables, full Group A Data Processing (with Info `{{Constant}}` live hooks), Family Tree Navigator, one-click Duplicate Family, Open as Template, Grid Sort ↑/↓, and live Selection Quick-Stats.
 
 ## Office dependencies still needed
 

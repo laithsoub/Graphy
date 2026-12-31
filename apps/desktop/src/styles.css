@@ -1570,3 +1570,154 @@ aside button.simulateSideBtn:hover {
     padding: 14px;
   }
 }
+
+/* Phase 6: Family Navigator, Green-Grid derived sheets, quick-stats & summary tags */
+.navToggle {
+  display: inline-flex;
+  background: #eaf0f6;
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+.navToggle button {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 5px;
+  color: #556478;
+}
+.navToggle button.active {
+  background: #fff;
+  color: #0d6e5f;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+.familyGroup {
+  margin-bottom: 6px;
+}
+.familyHeader {
+  gap: 2px;
+}
+.familyToggle {
+  width: 22px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #6b7a90;
+}
+.familyRootBtn {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  justify-content: flex-start;
+  border-radius: 7px;
+  color: #1f2e42;
+}
+.familyRootBtn.active {
+  background: #dff3ee;
+  color: #086e60;
+}
+.familyDupBtn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 6px;
+  color: #52647c;
+}
+.familyDupBtn:hover {
+  background: #e7eff7;
+  color: #0d6e5f;
+}
+.familyKids {
+  margin-left: 18px;
+  padding-left: 8px;
+  border-left: 1.5px solid #dde6ef;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+}
+.familyKids button {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  justify-content: flex-start;
+  border-radius: 6px;
+  color: #34445a;
+}
+.familyKids button.active {
+  background: #dff3ee;
+  color: #086e60;
+  font-weight: 600;
+}
+.derivedSheet {
+  color: #146c43 !important;
+}
+.derivedSheet.active {
+  background: #dcf5e7 !important;
+  color: #0d5a36 !important;
+}
+.fxTag {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 700;
+  color: #127045;
+  background: #dcf5e7;
+  border: 1px solid #b3e3ca;
+  border-radius: 4px;
+  padding: 0 4px;
+  line-height: 15px;
+}
+.derivedTools {
+  background: #effaf3;
+  border-bottom-color: #c5ebd5;
+}
+.derivedBanner {
+  gap: 8px;
+  margin-left: 8px;
+}
+.derivedPill {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #11663f;
+  background: #d8f3e4;
+  border: 1px solid #a8dfbe;
+  border-radius: 999px;
+  padding: 2px 9px;
+  white-space: nowrap;
+}
+.sourceJumpBtn {
+  height: 24px !important;
+  padding: 0 8px !important;
+  font-size: 11.5px !important;
+  color: #0f6841 !important;
+  background: #fff !important;
+  border: 1px solid #a8dfbe !important;
+  border-radius: 6px !important;
+}
+.sourceJumpBtn:hover {
+  background: #e4f7ec !important;
+}
+.subRoleTag {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1e4e79;
+  background: #e8f1fb;
+  border: 1px solid #c6dcf5;
+  border-radius: 5px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+.quickStats {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: #0c6c5d;
+  white-space: nowrap;
+}
+

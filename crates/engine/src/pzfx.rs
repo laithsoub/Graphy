@@ -858,6 +858,7 @@ pub fn import_pzfx(text: &str, project_title: Option<&str>) -> Fallible<Snapshot
                     storage_id: node_id.clone(),
                     row_count,
                     schema,
+                    derivation: None,
                 },
             },
         });

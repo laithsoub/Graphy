@@ -6,9 +6,42 @@ export type NamedColumn = { id: Id; title: string };
 export type XScale = "number" | "date" | "elapsed";
 export type XColumn = NamedColumn & { scale: XScale };
 export type ValueLayout =
-  { mode: "single" } | { mode: "replicates"; count: number };
+  | { mode: "single" }
+  | { mode: "replicates"; count: number }
+  | { mode: "meanSdN" }
+  | { mode: "meanSemN" }
+  | { mode: "meanUpperLower" };
 
 export type Series = NamedColumn & { values: ValueLayout };
+
+export type FilterRuleSpec = { column: number; op: string; value: string };
+
+export type TableDerivation =
+  | {
+      kind: "transform";
+      transformKind: string;
+      target: string;
+      customFormula?: string;
+      baselineValue?: number;
+      infoId?: Id;
+    }
+  | { kind: "transformConcentrations"; fromUnit: string; toUnit: string }
+  | {
+      kind: "normalize";
+      scale: string;
+      zeroMode: string;
+      hundredMode: string;
+      zeroValue?: number;
+      hundredValue?: number;
+      zeroConstant?: string;
+      hundredConstant?: string;
+      infoId?: Id;
+    }
+  | { kind: "pruneRows"; step: number; mode: string }
+  | { kind: "transpose" }
+  | { kind: "fractionOfTotal"; basis: string; percent: boolean }
+  | { kind: "rowStatistics"; metric: string }
+  | { kind: "filter"; matchAll: boolean; rules: FilterRuleSpec[] };
 
 export type Formula =
   | { kind: "sum" | "difference" | "ratio" | "product"; source: Id; other: Id }
@@ -37,6 +70,7 @@ export type DataTable = {
   storageId: Id;
   rowCount: number;
   schema: TableSchema;
+  derivation?: TableDerivation;
 };
 
 export type Input = {

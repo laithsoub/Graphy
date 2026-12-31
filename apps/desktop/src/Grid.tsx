@@ -8,30 +8,70 @@ import {
   type PointerEvent,
 } from "react";
 import {
+  ArrowDown,
   ArrowDownToLine,
-  Strikethrough,
-  Trash2,
+  ArrowUp,
+  Link2,
   Minus,
   Plus,
+  Strikethrough,
+  Trash2,
 } from "lucide-react";
 import {
   bands,
   letters,
+  subcolumnLabel,
   type Cell,
   type DataNode,
   type Point,
   type Rect,
   type Session,
+  type TableDerivation,
 } from "./model";
 import { expression } from "./FormulaEditor";
 import { rpc } from "./bridge";
 import { useSheetCommands } from "./commands";
+
+function derivationLabel(d: TableDerivation): string {
+  switch (d.kind) {
+    case "transform":
+      return `Transform (${d.transformKind})`;
+    case "transformConcentrations":
+      return `Conc (${d.fromUnit} → ${d.toUnit})`;
+    case "normalize":
+      return `Normalize (${d.scale === "fraction" ? "0–1" : "0–100%"})`;
+    case "pruneRows":
+      return `Prune (${d.mode === "averageBlocks" ? "avg" : "every"} ${d.step})`;
+    case "transpose":
+      return "Transpose";
+    case "fractionOfTotal":
+      return `Fraction of ${d.basis}`;
+    case "rowStatistics":
+      return `Row stats (${d.metric})`;
+    case "filter":
+      return `Filter (${d.rules.length})`;
+  }
+}
+
+function fmtStat(v: number): string {
+  if (!Number.isFinite(v)) return "—";
+  if (Math.abs(v) < 1e-12) return "0";
+  const a = Math.abs(v);
+  if (a >= 1e5 || a < 1e-3) return v.toExponential(2);
+  return Number(v.toPrecision(4)).toString();
+}
 
 const palette = [
   ["#ebf2ff", "#315fbe"],
   ["#f1edfc", "#7752b7"],
   ["#fdf1e6", "#ab5d20"],
   ["#e3f6f0", "#147662"],
+];
+const derivedPalette = [
+  ["#dff5e8", "#126b44"],
+  ["#d7f2e3", "#0f6340"],
+  ["#e3f7ec", "#16734a"],
+  ["#daf3e6", "#116942"],
 ];
 const clamp = (v: number, lo: number, hi: number) =>
   Math.max(lo, Math.min(v, hi));
@@ -51,6 +91,7 @@ type Props = {
   rename: (id: string, title: string) => void;
   calculate: (index: number, row: number, editing: boolean) => void;
   jumpTarget?: { row: number; col: number; nonce: number } | null;
+  onSelectNode?: (id: string) => void;
 };
 export function Grid({
   node,
@@ -60,11 +101,18 @@ export function Grid({
   rename,
   calculate,
   jumpTarget,
+  onSelectNode,
 }: Props) {
   const {
     id,
     payload: { table },
   } = node;
+  const derivation = table.derivation;
+  const isDerived = Boolean(derivation);
+  const sourceInput = node.inputs.find((inp) => inp.slot === "source");
+  const sourceNode = sourceInput
+    ? session.document.nodes.find((n) => n.id === sourceInput.source)
+    : undefined;
   const groups = useMemo(() => bands(table.schema), [table.schema]);
   const rows = table.rowCount,
     cols = groups.reduce((n, g) => n + g.count, 0);
@@ -87,6 +135,33 @@ export function Grid({
   });
   const [ready, setReady] = useState(false);
   const rect = bounds(start, end);
+  const quickStats = useMemo(() => {
+    const nums: number[] = [];
+    const rMax = Math.min(rect.r + rect.h, tile.r + tile.cells.length);
+    const rMin = Math.max(rect.r, tile.r);
+    for (let r = rMin; r < rMax && nums.length < 2500; r++) {
+      const rowCells = tile.cells[r - tile.r];
+      if (!rowCells) continue;
+      const cMax = Math.min(rect.c + rect.w, tile.c + rowCells.length);
+      const cMin = Math.max(rect.c, tile.c);
+      for (let c = cMin; c < cMax && nums.length < 2500; c++) {
+        const cell = rowCells[c - tile.c];
+        if (!cell || cell[1] || !cell[0]) continue;
+        const n = Number(cell[0]);
+        if (Number.isFinite(n)) nums.push(n);
+      }
+    }
+    if (nums.length < 2) return null;
+    const n = nums.length;
+    const mean = nums.reduce((a, b) => a + b, 0) / n;
+    const variance = nums.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1);
+    const sd = Math.sqrt(variance);
+    const sem = sd / Math.sqrt(n);
+    const sorted = [...nums].sort((a, b) => a - b);
+    const mid = Math.floor(n / 2);
+    const median = n % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    return { n, mean, sd, sem, median };
+  }, [rect.r, rect.c, rect.h, rect.w, tile]);
   const variables =
     table.schema.kind === "multipleVariables"
       ? table.schema.columns
@@ -214,10 +289,16 @@ export function Grid({
           cw,
           rh,
           picked(r, c)
-            ? "#e0f3ee"
+            ? isDerived
+              ? "#cfeede"
+              : "#e0f3ee"
             : c === 0 && !("columns" in table.schema)
-              ? "#f8fafc"
-              : "#fff",
+              ? isDerived
+                ? "#eaf7f0"
+                : "#f8fafc"
+              : isDerived
+                ? "#f5fcf8"
+                : "#fff",
         );
         if (v) {
           const label =
@@ -231,7 +312,9 @@ export function Grid({
             b + rh / 2 + 1,
             ex || (variables?.[c].formula && v.startsWith("#"))
               ? "#aa5450"
-              : "#223047",
+              : isDerived
+                ? "#134730"
+                : "#223047",
             c === 0 ? 550 : 440,
             label ? "left" : "right",
             13,
@@ -244,7 +327,7 @@ export function Grid({
           }
         }
       }
-    ctx.strokeStyle = "#008574";
+    ctx.strokeStyle = isDerived ? "#15804f" : "#008574";
     ctx.lineWidth = 2;
     ctx.strokeRect(
       left(rect.c) + 1,
@@ -252,17 +335,23 @@ export function Grid({
       rect.w * cw - 1,
       rect.h * rh - 1,
     );
-    ctx.fillStyle = "#008574";
+    ctx.fillStyle = isDerived ? "#15804f" : "#008574";
     ctx.fillRect(left(rect.c + rect.w) - 3, top(rect.r + rect.h) - 3, 6, 6);
     ctx.restore();
     for (let r = r0; r < r1; r++) {
       const selected = r >= rect.r && r < rect.r + rect.h;
-      box(0, top(r), side, rh, selected ? "#d8f1ea" : "#f6f8fa");
+      box(
+        0,
+        top(r),
+        side,
+        rh,
+        selected ? "#d8f1ea" : isDerived ? "#edf8f1" : "#f6f8fa",
+      );
       text(
         String(r + 1),
         side / 2,
         top(r) + rh / 2 + 1,
-        selected ? "#087666" : "#798393",
+        selected ? "#087666" : isDerived ? "#3d7a5e" : "#798393",
         550,
         "center",
         11,
@@ -273,14 +362,17 @@ export function Grid({
     ctx.beginPath();
     ctx.rect(side, 0, size.w - side, head + 1);
     ctx.clip();
+    const activePal = isDerived ? derivedPalette : palette;
     for (const g of groups) {
       if (g.start + g.count <= c0 || g.start >= c1) continue;
       const a = left(g.start),
         w = g.count * cw;
       const [bg, fg] =
         g.index < 0
-          ? ["#edf1f6", "#40506a"]
-          : palette[g.index % palette.length];
+          ? isDerived
+            ? ["#d6f0e1", "#145c3c"]
+            : ["#edf1f6", "#40506a"]
+          : activePal[g.index % activePal.length];
       box(a, 0, w, split, bg);
       const l = Math.max(a, side),
         right = Math.min(size.w, a + w);
@@ -300,7 +392,17 @@ export function Grid({
         i++
       ) {
         const on = i >= rect.c && i < rect.c + rect.w;
-        box(left(i), split, cw, head - split, on ? "#dcf3ed" : "#f8f9fb");
+        box(
+          left(i),
+          split,
+          cw,
+          head - split,
+          on ? "#dcf3ed" : isDerived ? "#eef9f2" : "#f8f9fb",
+        );
+        const isSummary =
+          g.layout?.mode === "meanSdN" ||
+          g.layout?.mode === "meanSemN" ||
+          g.layout?.mode === "meanUpperLower";
         const label =
           table.schema.kind === "multipleVariables"
             ? letters(g.index) +
@@ -312,14 +414,16 @@ export function Grid({
               ? "x" in table.schema
                 ? "X"
                 : "Row"
-              : g.count === 1
-                ? letters(g.index)
-                : letters(g.index) + ":" + (i - g.start + 1);
+              : isSummary
+                ? subcolumnLabel(g, i - g.start, table.schema.kind)
+                : g.count === 1
+                  ? letters(g.index)
+                  : letters(g.index) + ":" + (i - g.start + 1);
         text(
           label,
           left(i) + cw / 2,
           split + (head - split) / 2 + 1,
-          on ? "#067767" : "#667286",
+          on ? "#067767" : isDerived ? "#246648" : "#667286",
           600,
           "center",
           11,
@@ -327,9 +431,9 @@ export function Grid({
       }
     }
     ctx.restore();
-    box(0, 0, side, head, "#f3f5f8");
-    text("#", side / 2, head / 2, "#9099a8", 600);
-  }, [size, scroll, zoom, tile, groups, start, end, ready]);
+    box(0, 0, side, head, isDerived ? "#d8f2e3" : "#f3f5f8");
+    text(isDerived ? "ƒx" : "#", side / 2, head / 2, isDerived ? "#157047" : "#9099a8", 600);
+  }, [size, scroll, zoom, tile, groups, start, end, ready, isDerived]);
   function move(r: number, c: number, extend = false) {
     const p = { r: clamp(r, 0, rows - 1), c: clamp(c, 0, cols - 1) };
     if (!extend) setStart(p);
@@ -385,6 +489,10 @@ export function Grid({
     move(r, c, e.shiftKey);
   }
   function edit(value = get(start.r, start.c)[0], point = start) {
+    if (isDerived) {
+      notify("Live Green-Grid sheets are read-only and update automatically from their source.");
+      return;
+    }
     if (variables?.[point.c]?.formula) {
       calculate(point.c, point.r, true);
       return;
@@ -397,7 +505,7 @@ export function Grid({
     cancel.current = true;
     const point = editor.point;
     setEditor(null);
-    if (value !== get(point.r, point.c)[0])
+    if (!isDerived && value !== get(point.r, point.c)[0])
       void change({ op: "edit", id, ...point, text: value });
     if (dr || dc) {
       focus();
@@ -405,6 +513,11 @@ export function Grid({
     }
   }
   function paste(text: string) {
+    if (isDerived) {
+      notify("Live Green-Grid sheets are read-only and update automatically from their source.");
+      focus();
+      return;
+    }
     void change({ op: "paste", id, r: rect.r, c: rect.c, text });
     focus();
   }
@@ -412,7 +525,7 @@ export function Grid({
     try {
       const t = await rpc<string>({ op: "copy", id, rect });
       await navigator.clipboard.writeText(t);
-      if (cut) {
+      if (cut && !isDerived) {
         if (!host.current || revision.current !== session.document.revision) {
           notify(
             "Selection copied. The sheet changed, so the original cells were kept.",
@@ -427,6 +540,11 @@ export function Grid({
     focus();
   }
   function action(op: string) {
+    if (isDerived) {
+      notify("Live Green-Grid sheets are read-only and update automatically from their source.");
+      focus();
+      return;
+    }
     void change({ op, id, rect });
     focus();
   }
@@ -611,9 +729,10 @@ export function Grid({
           </form>
         </div>
       )}
-      <div className="tools flex items-center">
+      <div className={"tools flex items-center" + (isDerived ? " derivedTools" : "")}>
         <button
           title="Toggle exclusion · Ctrl+E"
+          disabled={isDerived}
           onClick={() => action("exclude")}
         >
           <Strikethrough />
@@ -621,12 +740,45 @@ export function Grid({
         </button>
         <button
           title="Clear selection · Delete"
+          disabled={isDerived}
           onClick={() => action("clear")}
         >
           <Trash2 />
           Clear
         </button>
-        {variables && (
+        <button
+          title="Sort ascending by active column"
+          disabled={isDerived}
+          onClick={() => {
+            void change({
+              op: "sortTable",
+              id,
+              column: start.c,
+              descending: false,
+            });
+            focus();
+          }}
+        >
+          <ArrowUp />
+          Sort ↑
+        </button>
+        <button
+          title="Sort descending by active column"
+          disabled={isDerived}
+          onClick={() => {
+            void change({
+              op: "sortTable",
+              id,
+              column: start.c,
+              descending: true,
+            });
+            focus();
+          }}
+        >
+          <ArrowDown />
+          Sort ↓
+        </button>
+        {variables && !isDerived && (
           <button
             className="calculateBtn"
             aria-label="Calculate"
@@ -636,8 +788,24 @@ export function Grid({
             <b>ƒx</b> Calculate
           </button>
         )}
+        {isDerived && derivation && (
+          <div className="derivedBanner flex items-center" data-testid="green-grid-banner">
+            <span className="derivedPill">Live Green-Grid · {derivationLabel(derivation)}</span>
+            {sourceNode && onSelectNode && (
+              <button
+                type="button"
+                className="sourceJumpBtn"
+                onClick={() => onSelectNode(sourceNode.id)}
+              >
+                <Link2 />
+                Source: {sourceNode.title}
+              </button>
+            )}
+          </div>
+        )}
         <button
           className="ml-auto"
+          disabled={isDerived}
           onClick={() => {
             void change({ op: "extend", id, rows: 20 });
             focus();
@@ -649,14 +817,37 @@ export function Grid({
       </div>
       <div className="entry flex items-center">
         <span>{address}</span>
+        {(() => {
+          const activeBand = groups.find(
+            (g) => start.c >= g.start && start.c < g.start + g.count,
+          );
+          const isSum =
+            activeBand?.layout?.mode === "meanSdN" ||
+            activeBand?.layout?.mode === "meanSemN" ||
+            activeBand?.layout?.mode === "meanUpperLower";
+          if (!activeBand || !isSum) return null;
+          return (
+            <span className="subRoleTag" data-testid="subcolumn-role">
+              {activeBand.title} ·{" "}
+              {subcolumnLabel(activeBand, start.c - activeBand.start, table.schema.kind)}
+            </span>
+          );
+        })()}
         <input
           aria-label="Cell value"
           key={address + "-" + session.document.revision + "-" + value}
           defaultValue={value}
-          readOnly={!!formula}
-          placeholder={formula ? "Missing input" : "Enter a value"}
+          readOnly={!!formula || isDerived}
+          placeholder={
+            isDerived
+              ? "Live derived cell (read-only)"
+              : formula
+                ? "Missing input"
+                : "Enter a value"
+          }
           onFocus={(e) => e.target.select()}
           onBlur={(e) => {
+            if (isDerived) return;
             const field = e.target;
             if (field.value !== value) {
               void change({ op: "edit", id, ...start, text: field.value }).then(
@@ -693,6 +884,7 @@ export function Grid({
       <div className="viewport">
         <div
           role="grid"
+          data-derived={isDerived ? "true" : "false"}
           aria-label={
             node.title + ", " + address + " " + value + (ex ? " excluded" : "")
           }
@@ -774,6 +966,16 @@ export function Grid({
         <span>{cols.toLocaleString()} columns</span>
         <i />
         <span>{(rect.w * rect.h).toLocaleString()} selected</span>
+        {quickStats && (
+          <>
+            <i />
+            <span className="quickStats" data-testid="quick-stats">
+              N={quickStats.n} · Mean {fmtStat(quickStats.mean)} · SD{" "}
+              {fmtStat(quickStats.sd)} · SEM {fmtStat(quickStats.sem)} · Med{" "}
+              {fmtStat(quickStats.median)}
+            </span>
+          </>
+        )}
         <div className="ml-auto flex items-center">
           <button
             aria-label="Zoom out"

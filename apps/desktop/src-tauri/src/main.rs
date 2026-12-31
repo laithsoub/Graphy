@@ -137,8 +137,9 @@ async fn request(
                     .and_then(|s| s.to_str())
                     .map(str::to_owned);
                 let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                let as_template = input["asTemplate"].as_bool().unwrap_or(false);
                 let text = archive::open(bytes)?;
-                session.dispatch(json!({"op":"open","text":text,"title":stem}))
+                session.dispatch(json!({"op":"open","text":text,"title":stem,"asTemplate":as_template}))
             }
             _ => session.dispatch(input),
         };

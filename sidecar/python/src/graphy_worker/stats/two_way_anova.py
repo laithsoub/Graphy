@@ -52,6 +52,58 @@ def extract_grouped_table(
 
     for c_idx, g in enumerate(groups):
         reps = int(g.get("replicates", 1))
+        layout = g.get("layout")
+        if layout == "meanUpperLower":
+            raise InvalidInputError(
+                "Two-way ANOVA requires raw replicates or Mean, SD/SEM, N subcolumns (cannot run on Mean, +Error, -Error)."
+            )
+        if layout in ("meanSdN", "meanSemN"):
+            means = table.column(f"g{c_idx}_r0").to_pylist()
+            m_ex = table.column(f"g{c_idx}_r0_excluded").to_pylist()
+            errs = table.column(f"g{c_idx}_r1").to_pylist()
+            e_ex = table.column(f"g{c_idx}_r1_excluded").to_pylist()
+            ns = table.column(f"g{c_idx}_r2").to_pylist()
+            n_ex = table.column(f"g{c_idx}_r2_excluded").to_pylist()
+            for r_idx in range(n_rows):
+                mv = means[r_idx]
+                if mv is None or m_ex[r_idx]:
+                    continue
+                fm = float(mv)
+                if not math.isfinite(fm):
+                    continue
+                nv = ns[r_idx] if not n_ex[r_idx] else None
+                n_int = int(round(float(nv))) if nv is not None and math.isfinite(float(nv)) else 1
+                if n_int < 1:
+                    continue
+                if n_int > 100_000:
+                    raise InvalidInputError("Summary subcolumn N exceeds 100,000 per cell.")
+                ev = errs[r_idx] if not e_ex[r_idx] else None
+                fe = float(ev) if ev is not None and math.isfinite(float(ev)) else 0.0
+                if fe < 0.0:
+                    raise InvalidInputError("Summary SD/SEM cannot be negative.")
+                sd = fe * math.sqrt(n_int) if layout == "meanSemN" else fe
+                # Construct deterministic values matching exact sufficient statistics (n, mean, sd)
+                if n_int == 1 or sd == 0.0:
+                    synth = [fm] * n_int
+                else:
+                    half = (n_int - 1) / 2.0
+                    u = np.arange(n_int, dtype=np.float64) - half
+                    su = float(np.sqrt(np.sum(u * u) / (n_int - 1)))
+                    synth = (fm + sd * (u / su)).tolist()
+                for rep_idx, val in enumerate(synth):
+                    observations.append(
+                        GroupedObs(
+                            row_idx=r_idx,
+                            row_label=row_labels[r_idx],
+                            col_idx=c_idx,
+                            col_id=g["id"],
+                            col_title=g["title"],
+                            rep_idx=rep_idx,
+                            value=float(val),
+                        )
+                    )
+            continue
+
         for rep_idx in range(reps):
             vals = table.column(f"g{c_idx}_r{rep_idx}").to_pylist()
             excls = table.column(f"g{c_idx}_r{rep_idx}_excluded").to_pylist()
@@ -498,6 +550,11 @@ def run_grouped_two_way_anova(
     ctx.check_cancelled()
 
     if model_kind == "reml":
+        if any(g.get("layout") in ("meanSdN", "meanSemN") for g in descriptor.get("groups", [])):
+            raise InvalidInputError(
+                "Mixed-effects (REML) repeated-measures ANOVA requires raw subject-level replicates, not pre-aggregated Mean/SD/N or Mean/SEM/N subcolumns.",
+                {"reason": "summaryLayoutNotSupportedForReml"},
+            )
         scalars, anova_tbl, mc_ms, mc_df = _run_reml_mixed_effects(
             row_labels, col_meta, obs, repeated_factor, alpha, ctx
         )

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import {
   Filter,
+  GitBranch,
   Plus,
   Shuffle,
   Sliders,
@@ -8,12 +9,18 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { bands, letters, type DataNode } from "./model";
+import { bands, letters, type DAGNode, type DataNode } from "./model";
 
-export type DataToolTab = "transform" | "filter" | "reshape" | "simulate";
+export type DataToolTab =
+  | "transform"
+  | "process"
+  | "filter"
+  | "reshape"
+  | "simulate";
 
 type Props = {
   source?: DataNode;
+  infoNodes?: DAGNode[];
   initialTab?: DataToolTab;
   onClose: () => void;
   onSubmit: (cmd: Record<string, unknown>) => Promise<boolean>;
@@ -21,8 +28,17 @@ type Props = {
 
 type FilterRuleDraft = { column: number; op: string; value: string };
 
+type ProcessOp =
+  | "normalize"
+  | "transformConcentrations"
+  | "pruneRows"
+  | "transpose"
+  | "fractionOfTotal"
+  | "rowStatistics";
+
 export function DataToolsModal({
   source,
+  infoNodes = [],
   initialTab = "transform",
   onClose,
   onSubmit,
@@ -59,6 +75,9 @@ export function DataToolsModal({
     schema?.kind === "nested" ||
     schema?.kind === "contingency" ||
     schema?.kind === "partsOfWhole";
+  const isXy = schema?.kind === "xy";
+  const canRowStats = schema?.kind === "xy" || schema?.kind === "grouped";
+  const sourceIsDerived = Boolean(source?.payload.table.derivation);
 
   const [tab, setTab] = useState<DataToolTab>(!source ? "simulate" : initialTab);
 
@@ -68,7 +87,30 @@ export function DataToolsModal({
   const [tfBaseline, setTfBaseline] = useState("0");
   const [tfCustom, setTfCustom] = useState("log10(y + 1)");
   const [tfInPlace, setTfInPlace] = useState(false);
+  const [tfLive, setTfLive] = useState(true);
+  const [tfInfoId, setTfInfoId] = useState(infoNodes[0]?.id ?? "");
   const [tfTitle, setTfTitle] = useState("");
+
+  // Process (Group A live Green-Grid)
+  const [procOp, setProcOp] = useState<ProcessOp>(
+    isXy ? "transformConcentrations" : "normalize",
+  );
+  const [procTitle, setProcTitle] = useState("");
+  const [concFrom, setConcFrom] = useState("uM");
+  const [concTo, setConcTo] = useState("log10M");
+  const [normScale, setNormScale] = useState("percent");
+  const [normZeroMode, setNormZeroMode] = useState("min");
+  const [normHundredMode, setNormHundredMode] = useState("max");
+  const [normZeroVal, setNormZeroVal] = useState("0");
+  const [normHundredVal, setNormHundredVal] = useState("100");
+  const [normInfoId, setNormInfoId] = useState(infoNodes[0]?.id ?? "");
+  const [normZeroConst, setNormZeroConst] = useState("");
+  const [normHundredConst, setNormHundredConst] = useState("");
+  const [pruneStep, setPruneStep] = useState("2");
+  const [pruneMode, setPruneMode] = useState("everyNth");
+  const [fracBasis, setFracBasis] = useState("column");
+  const [fracPercent, setFracPercent] = useState(true);
+  const [rowStatMetric, setRowStatMetric] = useState("meanSdN");
 
   // Filter
   const [matchAll, setMatchAll] = useState(true);
@@ -104,11 +146,18 @@ export function DataToolsModal({
   const [simHr, setSimHr] = useState("0.45");
   const [simCensor, setSimCensor] = useState("0.2");
 
+  const activeInfoConstants = (infoId: string): string[] => {
+    const node = infoNodes.find((n) => n.id === infoId);
+    if (!node || node.payload.kind !== "info") return [];
+    return Object.keys(node.payload.constants ?? {});
+  };
+
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     let cmd: Record<string, unknown>;
     if (tab === "transform") {
       if (!source) return;
+      const inPlace = !sourceIsDerived && tfInPlace;
       cmd = {
         op: "transformTable",
         source: source.id,
@@ -117,7 +166,59 @@ export function DataToolsModal({
         target: tfTarget,
         baselineValue: Number(tfBaseline) || 0,
         customFormula: tfKind === "custom" ? tfCustom : undefined,
-        inPlace: tfInPlace,
+        inPlace,
+        live: !inPlace && tfLive,
+        infoId:
+          tfKind === "custom" && tfInfoId ? tfInfoId : undefined,
+      };
+    } else if (tab === "process") {
+      if (!source) return;
+      let derivation: Record<string, unknown>;
+      if (procOp === "transformConcentrations") {
+        derivation = {
+          kind: "transformConcentrations",
+          fromUnit: concFrom,
+          toUnit: concTo,
+        };
+      } else if (procOp === "normalize") {
+        derivation = {
+          kind: "normalize",
+          scale: normScale,
+          zeroMode: normZeroMode,
+          hundredMode: normHundredMode,
+          zeroValue: Number(normZeroVal) || 0,
+          hundredValue: Number(normHundredVal) || 100,
+          ...(normZeroConst ? { zeroConstant: normZeroConst } : {}),
+          ...(normHundredConst ? { hundredConstant: normHundredConst } : {}),
+          ...(normInfoId && (normZeroConst || normHundredConst)
+            ? { infoId: normInfoId }
+            : {}),
+        };
+      } else if (procOp === "pruneRows") {
+        derivation = {
+          kind: "pruneRows",
+          step: Math.max(2, Math.floor(Number(pruneStep) || 2)),
+          mode: pruneMode,
+        };
+      } else if (procOp === "transpose") {
+        derivation = { kind: "transpose" };
+      } else if (procOp === "fractionOfTotal") {
+        derivation = {
+          kind: "fractionOfTotal",
+          basis: fracBasis,
+          percent: fracPercent,
+        };
+      } else {
+        derivation = {
+          kind: "rowStatistics",
+          metric: rowStatMetric,
+        };
+      }
+      cmd = {
+        op: "processTable",
+        source: source.id,
+        title: procTitle.trim() || undefined,
+        derivation,
       };
     } else if (tab === "filter") {
       if (!source) return;
@@ -126,6 +227,7 @@ export function DataToolsModal({
         source: source.id,
         title: filterTitle.trim() || undefined,
         matchAll,
+        live: true,
         rules: rules.map((r) => ({
           column: r.column,
           op: r.op,
@@ -204,6 +306,14 @@ export function DataToolsModal({
               >
                 <Sliders />
                 Transform
+              </button>
+              <button
+                type="button"
+                className={tab === "process" ? "active" : ""}
+                onClick={() => setTab("process")}
+              >
+                <GitBranch />
+                Process
               </button>
               <button
                 type="button"
@@ -288,33 +398,334 @@ export function DataToolsModal({
               </label>
             )}
             {tfKind === "custom" && (
-              <label>
-                Custom transform expression (uses y, x, row)
+              <>
+                <label>
+                  Custom transform expression (uses y, x, row, or {"{{Constant}}"})
+                  <input
+                    value={tfCustom}
+                    onChange={(e) => setTfCustom(e.target.value)}
+                    placeholder="log10(y + 1)"
+                  />
+                </label>
+                {infoNodes.length > 0 && (
+                  <label>
+                    Info sheet for {"{{Constant}}"} hooks (optional)
+                    <select
+                      aria-label="Info sheet constants"
+                      value={tfInfoId}
+                      onChange={(e) => setTfInfoId(e.target.value)}
+                    >
+                      <option value="">None</option>
+                      {infoNodes.map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </>
+            )}
+            {!sourceIsDerived && (
+              <label className="checkRow">
                 <input
-                  value={tfCustom}
-                  onChange={(e) => setTfCustom(e.target.value)}
-                  placeholder="log10(y + 1)"
+                  type="checkbox"
+                  checked={tfInPlace}
+                  onChange={(e) => setTfInPlace(e.target.checked)}
                 />
+                Transform in place (otherwise creates a derived table; supports Undo)
               </label>
             )}
-            <label className="checkRow">
-              <input
-                type="checkbox"
-                checked={tfInPlace}
-                onChange={(e) => setTfInPlace(e.target.checked)}
-              />
-              Transform in place (otherwise creates a derived table; supports Undo)
+            {(sourceIsDerived || !tfInPlace) && (
+              <>
+                <label className="checkRow">
+                  <input
+                    type="checkbox"
+                    checked={tfLive}
+                    onChange={(e) => setTfLive(e.target.checked)}
+                  />
+                  Keep live (Green-Grid · updates automatically when source changes)
+                </label>
+                <label>
+                  New table name (optional)
+                  <input
+                    value={tfTitle}
+                    onChange={(e) => setTfTitle(e.target.value)}
+                    placeholder={`Transform (${tfKind}) of ${source.title}`}
+                  />
+                </label>
+              </>
+            )}
+          </>
+        )}
+
+        {tab === "process" && source && (
+          <>
+            <label>
+              Live Green-Grid processing operation
+              <select
+                aria-label="Processing operation"
+                value={procOp}
+                onChange={(e) => setProcOp(e.target.value as ProcessOp)}
+              >
+                {isXy && (
+                  <option value="transformConcentrations">
+                    Transform concentrations (X units → log₁₀ M or molar units)
+                  </option>
+                )}
+                <option value="normalize">
+                  Normalize (0–100% or 0–1 with anchors &amp; Info constants)
+                </option>
+                <option value="pruneRows">
+                  Prune rows (keep every Nth or average blocks of N)
+                </option>
+                <option value="transpose">Transpose X &amp; Y (swap rows and columns)</option>
+                <option value="fractionOfTotal">
+                  Fraction of total (row, column, or grand total)
+                </option>
+                {canRowStats && (
+                  <option value="rowStatistics">
+                    Row statistics (collapse replicates to Mean/SD/SEM/N)
+                  </option>
+                )}
+              </select>
             </label>
-            {!tfInPlace && (
+
+            {procOp === "transformConcentrations" && (
+              <div className="flex gap-3">
+                <label>
+                  Input X unit
+                  <select
+                    aria-label="Input unit"
+                    value={concFrom}
+                    onChange={(e) => setConcFrom(e.target.value)}
+                  >
+                    <option value="M">M (molar)</option>
+                    <option value="mM">mM (millimolar)</option>
+                    <option value="uM">µM (micromolar)</option>
+                    <option value="nM">nM (nanomolar)</option>
+                    <option value="pM">pM (picomolar)</option>
+                  </select>
+                </label>
+                <label>
+                  Output X unit
+                  <select
+                    aria-label="Output unit"
+                    value={concTo}
+                    onChange={(e) => setConcTo(e.target.value)}
+                  >
+                    <option value="log10M">log₁₀(M)</option>
+                    <option value="M">M (molar)</option>
+                    <option value="mM">mM</option>
+                    <option value="uM">µM</option>
+                    <option value="nM">nM</option>
+                    <option value="pM">pM</option>
+                  </select>
+                </label>
+              </div>
+            )}
+
+            {procOp === "normalize" && (
+              <>
+                <div className="flex gap-3">
+                  <label>
+                    Output scale
+                    <select
+                      aria-label="Normalize scale"
+                      value={normScale}
+                      onChange={(e) => setNormScale(e.target.value)}
+                    >
+                      <option value="percent">Percentages (0–100%)</option>
+                      <option value="fraction">Fractions (0–1)</option>
+                    </select>
+                  </label>
+                  {infoNodes.length > 0 && (
+                    <label>
+                      Info sheet constants (optional)
+                      <select
+                        aria-label="Normalize Info sheet"
+                        value={normInfoId}
+                        onChange={(e) => {
+                          setNormInfoId(e.target.value);
+                          setNormZeroConst("");
+                          setNormHundredConst("");
+                        }}
+                      >
+                        <option value="">None</option>
+                        {infoNodes.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {n.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+                <div className="flex gap-3">
+                  <label>
+                    0% anchor
+                    <select
+                      aria-label="Zero anchor"
+                      value={normZeroMode}
+                      onChange={(e) => setNormZeroMode(e.target.value)}
+                    >
+                      <option value="min">Smallest value in column</option>
+                      <option value="firstRow">First populated row</option>
+                      <option value="value">Fixed value / Info constant</option>
+                    </select>
+                  </label>
+                  {normZeroMode === "value" && (
+                    <label>
+                      0% value
+                      <input
+                        type="number"
+                        step="any"
+                        value={normZeroVal}
+                        onChange={(e) => setNormZeroVal(e.target.value)}
+                      />
+                    </label>
+                  )}
+                  {normZeroMode === "value" &&
+                    activeInfoConstants(normInfoId).length > 0 && (
+                      <label>
+                        Or {"{{Constant}}"}
+                        <select
+                          value={normZeroConst}
+                          onChange={(e) => setNormZeroConst(e.target.value)}
+                        >
+                          <option value="">Numeric value</option>
+                          {activeInfoConstants(normInfoId).map((k) => (
+                            <option key={k} value={k}>
+                              {`{{${k}}}`}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                </div>
+                <div className="flex gap-3">
+                  <label>
+                    100% anchor
+                    <select
+                      aria-label="Hundred anchor"
+                      value={normHundredMode}
+                      onChange={(e) => setNormHundredMode(e.target.value)}
+                    >
+                      <option value="max">Largest value in column</option>
+                      <option value="lastRow">Last populated row</option>
+                      <option value="value">Fixed value / Info constant</option>
+                    </select>
+                  </label>
+                  {normHundredMode === "value" && (
+                    <label>
+                      100% value
+                      <input
+                        type="number"
+                        step="any"
+                        value={normHundredVal}
+                        onChange={(e) => setNormHundredVal(e.target.value)}
+                      />
+                    </label>
+                  )}
+                  {normHundredMode === "value" &&
+                    activeInfoConstants(normInfoId).length > 0 && (
+                      <label>
+                        Or {"{{Constant}}"}
+                        <select
+                          value={normHundredConst}
+                          onChange={(e) => setNormHundredConst(e.target.value)}
+                        >
+                          <option value="">Numeric value</option>
+                          {activeInfoConstants(normInfoId).map((k) => (
+                            <option key={k} value={k}>
+                              {`{{${k}}}`}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                </div>
+              </>
+            )}
+
+            {procOp === "pruneRows" && (
+              <div className="flex gap-3">
+                <label>
+                  Pruning mode
+                  <select
+                    aria-label="Pruning mode"
+                    value={pruneMode}
+                    onChange={(e) => setPruneMode(e.target.value)}
+                  >
+                    <option value="everyNth">Keep every Nth row</option>
+                    <option value="averageBlocks">Average consecutive blocks of N rows</option>
+                  </select>
+                </label>
+                <label>
+                  N (block / stride size)
+                  <input
+                    type="number"
+                    min="2"
+                    max="10000"
+                    value={pruneStep}
+                    onChange={(e) => setPruneStep(e.target.value)}
+                  />
+                </label>
+              </div>
+            )}
+
+            {procOp === "fractionOfTotal" && (
+              <div className="flex gap-3 items-center">
+                <label>
+                  Divide each value by
+                  <select
+                    aria-label="Fraction basis"
+                    value={fracBasis}
+                    onChange={(e) => setFracBasis(e.target.value)}
+                  >
+                    <option value="column">Column total</option>
+                    <option value="row">Row total</option>
+                    <option value="grand">Grand total (entire table)</option>
+                  </select>
+                </label>
+                <label className="checkRow">
+                  <input
+                    type="checkbox"
+                    checked={fracPercent}
+                    onChange={(e) => setFracPercent(e.target.checked)}
+                  />
+                  Express as percentages (× 100)
+                </label>
+              </div>
+            )}
+
+            {procOp === "rowStatistics" && (
               <label>
-                New table name (optional)
-                <input
-                  value={tfTitle}
-                  onChange={(e) => setTfTitle(e.target.value)}
-                  placeholder={`Transform (${tfKind}) of ${source.title}`}
-                />
+                Row summary output
+                <select
+                  aria-label="Row statistic metric"
+                  value={rowStatMetric}
+                  onChange={(e) => setRowStatMetric(e.target.value)}
+                >
+                  <option value="meanSdN">Mean, SD, N (summary subcolumns)</option>
+                  <option value="meanSemN">Mean, SEM, N (summary subcolumns)</option>
+                  <option value="mean">Row mean</option>
+                  <option value="sd">Row SD</option>
+                  <option value="sem">Row SEM</option>
+                  <option value="median">Row median</option>
+                  <option value="total">Row sum / total</option>
+                </select>
               </label>
             )}
+
+            <label>
+              Derived Green-Grid table name (optional)
+              <input
+                value={procTitle}
+                onChange={(e) => setProcTitle(e.target.value)}
+                placeholder={`${procOp} of ${source.title}`}
+              />
+            </label>
           </>
         )}
 
@@ -677,11 +1088,13 @@ export function DataToolsModal({
           <button type="submit" className="primary">
             {tab === "transform"
               ? "Apply transform"
-              : tab === "filter"
-                ? "Create filtered table"
-                : tab === "reshape"
-                  ? "Reshape table"
-                  : "Simulate table"}
+              : tab === "process"
+                ? "Create live Green-Grid"
+                : tab === "filter"
+                  ? "Create filtered table"
+                  : tab === "reshape"
+                    ? "Reshape table"
+                    : "Simulate table"}
           </button>
         </div>
       </form>

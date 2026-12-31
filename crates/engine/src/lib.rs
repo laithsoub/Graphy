@@ -1,4 +1,5 @@
 //! Commands stage on cheap snapshots. Only a fully validated edit becomes visible.
+mod derived;
 mod expr;
 mod formulas;
 mod graph_data;
@@ -178,6 +179,10 @@ enum Command {
         source: String,
         #[serde(default)]
         title: Option<String>,
+        #[serde(default = "default_true")]
+        live: bool,
+        #[serde(default)]
+        info_id: Option<String>,
         #[serde(flatten)]
         options: wrangle::TransformOptions,
     },
@@ -186,9 +191,33 @@ enum Command {
         source: String,
         #[serde(default)]
         title: Option<String>,
+        #[serde(default = "default_true")]
+        live: bool,
         #[serde(default = "default_match_all")]
         match_all: bool,
         rules: Vec<wrangle::FilterRule>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ProcessTable {
+        source: String,
+        #[serde(default)]
+        title: Option<String>,
+        derivation: TableDerivation,
+    },
+    #[serde(rename_all = "camelCase")]
+    SortTable {
+        id: String,
+        column: usize,
+        #[serde(default)]
+        descending: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    DuplicateFamily {
+        source: String,
+        #[serde(default = "default_true")]
+        clear_data: bool,
+        #[serde(default)]
+        title: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     ReshapeTable {
@@ -253,10 +282,13 @@ enum Command {
     Undo,
     Redo,
     Save,
+    #[serde(rename_all = "camelCase")]
     Open {
         text: String,
         #[serde(default)]
         title: Option<String>,
+        #[serde(default)]
+        as_template: bool,
     },
 }
 
@@ -265,6 +297,10 @@ fn default_op_version() -> u32 {
 }
 
 fn default_match_all() -> bool {
+    true
+}
+
+fn default_true() -> bool {
     true
 }
 
@@ -430,6 +466,12 @@ impl Snapshot {
     }
     fn paste(&mut self, id: &str, r: usize, c: usize, text: &str, single: bool) -> Fallible<()> {
         let t = self.table(id)?;
+        if t.derivation.is_some() {
+            return Err(
+                "Derived Green-Grid tables update automatically from their source sheet and cannot be edited directly."
+                    .into(),
+            );
+        }
         let store = &self.stores[id];
         let mut patch = Patch::default();
         let mut height = 0;
@@ -511,12 +553,10 @@ impl Snapshot {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         serde_json::to_string(&File {
-            file_version: if self
-                .doc
-                .nodes
-                .iter()
-                .any(|n| matches!(n.payload, Payload::Info { .. } | Payload::Layout { .. }))
-            {
+            file_version: if self.doc.nodes.iter().any(|n| {
+                matches!(n.payload, Payload::Info { .. } | Payload::Layout { .. })
+                    || matches!(&n.payload, Payload::Data { table } if table.derivation.is_some() || table.schema.has_summary_subcolumns())
+            }) {
                 CURRENT_FILE_VERSION
             } else if self
                 .doc
@@ -573,7 +613,6 @@ impl Snapshot {
         let mut resolved_row_indices = BTreeMap::new();
         let mut data_schemas: BTreeMap<String, SchemaKind> = BTreeMap::new();
         let mut analysis_defs_by_node: BTreeMap<String, &AnalysisDefinition> = BTreeMap::new();
-
         for n in &doc.nodes {
             match &n.payload {
                 Payload::Data { table: t } => {
@@ -582,7 +621,7 @@ impl Snapshot {
                         return Err("Calculated columns require project format 3.".into());
                     }
                     if t.storage_id != n.id
-                        || !n.inputs.is_empty()
+                        || (t.derivation.is_none() && !n.inputs.is_empty())
                         || !(1..=MAX_ROWS).contains(&t.row_count)
                     {
                         return Err("Invalid raw table.".into());
@@ -1093,14 +1132,35 @@ impl Session {
                         next = empty(name(title)?);
                         reset_session = true;
                     }
-                    Command::Open { text, title } => {
+                    Command::Open {
+                        text,
+                        title,
+                        as_template,
+                    } => {
                         next = if pzfx::looks_like_pzfx(&text) {
                             pzfx::import_pzfx(&text, title.as_deref())?
                         } else {
                             Snapshot::open(&text)?
                         };
+                        if as_template {
+                            next.doc.project_id = format!("tpl-{}", next_session_token());
+                            if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+                                next.doc.title = name(t)?;
+                            } else {
+                                next.doc.title = format!("{} (Template)", next.doc.title);
+                            }
+                            for n in &next.doc.nodes {
+                                if matches!(n.payload, Payload::Data { .. }) {
+                                    next.stores.insert(n.id.clone(), Store::default());
+                                }
+                            }
+                            next.caches.clear();
+                            if let Ok(dag) = Dag::compile(&next.doc.nodes) {
+                                derived::recompute_derived_nodes(&mut next, &dag, None);
+                            }
+                        }
                         reset_session = true;
-                        opened_project = true;
+                        opened_project = !as_template;
                     }
                     Command::Project { title } => next.doc.title = name(title)?,
                     Command::Create {
@@ -1124,6 +1184,7 @@ impl Session {
                             schema,
                             storage_id: id.clone(),
                             row_count: rows,
+                            derivation: None,
                         };
                         next.doc.nodes.push(DagNode {
                             id: id.clone(),
@@ -1650,7 +1711,14 @@ impl Session {
                         }
                     }
                     Command::Extend { id, rows } => {
-                        let count = next.table(&id)?.row_count.saturating_add(rows);
+                        let t = next.table(&id)?;
+                        if t.derivation.is_some() {
+                            return Err(
+                                "Derived Green-Grid tables size automatically from their source sheet."
+                                    .into(),
+                            );
+                        }
+                        let count = t.row_count.saturating_add(rows);
                         next.rows(&id, count)?;
                         changed = Some(vec![id]);
                     }
@@ -1665,6 +1733,12 @@ impl Session {
                     Command::Exclude { ref id, ref rect } | Command::Clear { ref id, ref rect } => {
                         let exclude = matches!(edit, Command::Exclude { .. });
                         let t = next.table(id)?;
+                        if t.derivation.is_some() {
+                            return Err(
+                                "Derived Green-Grid tables update automatically from their source sheet and cannot be edited directly."
+                                    .into(),
+                            );
+                        }
                         rect.check(t)?;
                         formulas::check_raw(&t.schema, rect.c..rect.c + rect.w)?;
                         let mut patch = Patch::default();
@@ -1693,6 +1767,8 @@ impl Session {
                     Command::TransformTable {
                         source,
                         title,
+                        live,
+                        info_id,
                         options,
                     } => {
                         let src_title = next
@@ -1707,25 +1783,53 @@ impl Session {
                             Some(t) if !t.trim().is_empty() => name(t)?,
                             _ => format!("Transform ({}) of {src_title}", options.kind),
                         };
-                        let new_id = if options.in_place {
-                            None
-                        } else {
-                            Some(loop {
+                        if !options.in_place && live {
+                            let new_id = loop {
                                 self.sequence += 1;
                                 let id = format!("t{}", self.sequence);
                                 if !next.doc.nodes.iter().any(|n| n.id == id) {
                                     break id;
                                 }
-                            })
-                        };
-                        let affected_id = wrangle::transform_table(
-                            &mut next, &source, new_id, new_title, &options,
-                        )?;
-                        changed = Some(vec![affected_id]);
+                            };
+                            let deriv = TableDerivation::Transform {
+                                transform_kind: options.kind.clone(),
+                                target: options.target.clone(),
+                                custom_formula: options.custom_formula.clone(),
+                                baseline_value: options.baseline_value,
+                                info_id,
+                            };
+                            let affected_id = derived::create_derived_table(
+                                &mut next, &source, new_id, new_title, deriv,
+                            )?;
+                            changed = Some(vec![affected_id]);
+                        } else {
+                            if options.in_place && next.table(&source)?.derivation.is_some() {
+                                return Err(
+                                    "Cannot transform a live Green-Grid table in place. Uncheck 'Apply in place' to chain a new Green-Grid table."
+                                        .into(),
+                                );
+                            }
+                            let new_id = if options.in_place {
+                                None
+                            } else {
+                                Some(loop {
+                                    self.sequence += 1;
+                                    let id = format!("t{}", self.sequence);
+                                    if !next.doc.nodes.iter().any(|n| n.id == id) {
+                                        break id;
+                                    }
+                                })
+                            };
+                            let affected_id = wrangle::transform_table(
+                                &mut next, &source, new_id, new_title, &options,
+                            )?;
+                            changed = Some(vec![affected_id]);
+                        }
                     }
                     Command::FilterTable {
                         source,
                         title,
+                        live,
                         match_all,
                         rules,
                     } => {
@@ -1748,10 +1852,97 @@ impl Session {
                                 break id;
                             }
                         };
-                        let affected_id = wrangle::filter_table(
-                            &mut next, &source, new_id, new_title, match_all, &rules,
+                        let affected_id = if live {
+                            let specs: Vec<FilterRuleSpec> = rules
+                                .into_iter()
+                                .map(|r| FilterRuleSpec {
+                                    column: r.column,
+                                    op: r.op,
+                                    value: r.value,
+                                })
+                                .collect();
+                            derived::create_derived_table(
+                                &mut next,
+                                &source,
+                                new_id,
+                                new_title,
+                                TableDerivation::Filter {
+                                    match_all,
+                                    rules: specs,
+                                },
+                            )?
+                        } else {
+                            wrangle::filter_table(
+                                &mut next, &source, new_id, new_title, match_all, &rules,
+                            )?
+                        };
+                        changed = Some(vec![affected_id]);
+                    }
+                    Command::ProcessTable {
+                        source,
+                        title,
+                        derivation,
+                    } => {
+                        let src_title = next
+                            .doc
+                            .nodes
+                            .iter()
+                            .find(|n| n.id == source)
+                            .ok_or("Unknown source data table.")?
+                            .title
+                            .clone();
+                        let default_prefix = match &derivation {
+                            TableDerivation::TransformConcentrations { to_unit, .. } => {
+                                format!("Concentrations ({to_unit}) of")
+                            }
+                            TableDerivation::Normalize { .. } => "Normalized".into(),
+                            TableDerivation::PruneRows { step, .. } => format!("Pruned (÷{step})"),
+                            TableDerivation::Transpose => "Transposed".into(),
+                            TableDerivation::FractionOfTotal { .. } => "Fraction of total ·".into(),
+                            TableDerivation::RowStatistics { metric } => {
+                                format!("Row stats ({metric}) of")
+                            }
+                            TableDerivation::Transform { transform_kind, .. } => {
+                                format!("Transform ({transform_kind}) of")
+                            }
+                            TableDerivation::Filter { .. } => "Filtered".into(),
+                        };
+                        let new_title = match title {
+                            Some(t) if !t.trim().is_empty() => name(t)?,
+                            _ => format!("{default_prefix} {src_title}"),
+                        };
+                        let new_id = loop {
+                            self.sequence += 1;
+                            let id = format!("t{}", self.sequence);
+                            if !next.doc.nodes.iter().any(|n| n.id == id) {
+                                break id;
+                            }
+                        };
+                        let affected_id = derived::create_derived_table(
+                            &mut next, &source, new_id, new_title, derivation,
                         )?;
                         changed = Some(vec![affected_id]);
+                    }
+                    Command::SortTable {
+                        id,
+                        column,
+                        descending,
+                    } => {
+                        wrangle::sort_table(&mut next, &id, column, descending)?;
+                        changed = Some(vec![id]);
+                    }
+                    Command::DuplicateFamily {
+                        source,
+                        clear_data,
+                        title,
+                    } => {
+                        let (_, created) = next.duplicate_family(
+                            &source,
+                            clear_data,
+                            title,
+                            &mut self.sequence,
+                        )?;
+                        changed = Some(created);
                     }
                     Command::ReshapeTable {
                         source,
@@ -1837,6 +2028,9 @@ impl Session {
             }
             None => next.doc.nodes.iter().map(|n| n.id.clone()).collect(),
         };
+        if !opened_project {
+            derived::recompute_derived_nodes(&mut next, &graph, Some(&affected_nodes));
+        }
 
         self.revision += 1;
         if reset_session {
