@@ -471,7 +471,7 @@ export const ANALYSIS_CATALOG: readonly AnalysisCatalogItem[] = [
     schema: "xy",
     title: "Nonlinear regression",
     summary:
-      "4PL, 5PL asymmetric, Michaelis–Menten or restricted custom equation with AICc and bands.",
+      "Fit 4PL, 5PL, Michaelis–Menten, association, decay, binding, Gaussian or Lorentzian peaks, quadratic and custom equations.",
     defaultOptions: {
       model: "fourPL",
       xScale: "linear",

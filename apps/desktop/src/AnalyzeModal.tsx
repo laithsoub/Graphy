@@ -1,3 +1,11 @@
+import {
+  EquationOptions,
+  FitSettings,
+  readConstraints,
+  modelId,
+  equationFor,
+  type ConstraintDraft,
+} from "./EquationPicker";
 import { useEffect, useState, type FormEvent } from "react";
 import { Calculator, Check, X } from "lucide-react";
 import { ParameterFields } from "./ParameterFields";
@@ -244,8 +252,27 @@ export function AnalyzeModal({
   const [forceOrigin, setForceOrigin] = useState(
     Boolean(initOpts.forceOrigin ?? false),
   );
-  const [nlModel, setNlModel] = useState(String(initOpts.model ?? "fourPL"));
-  const [xScale, setXScale] = useState(String(initOpts.xScale ?? "linear"));
+  const base = (initOpts.modelOptions ?? initOpts) as Record<string, unknown>;
+  const [nlModel, setNlModel] = useState<string>(
+    modelId(String(base.model ?? "fourPL")),
+  );
+  const [xScale, setXScale] = useState(String(base.xScale ?? "linear"));
+  const [draft, setDraft] = useState<ConstraintDraft>(
+    (initOpts.constraints ?? {}) as ConstraintDraft,
+  );
+  const equation = equationFor(nlModel, xScale);
+  const fit = readConstraints(equation, draft);
+  function changeEquation(id: string) {
+    setNlModel(id);
+    setDraft({});
+    if (!equationFor(id, xScale)?.logFormula) setXScale("linear");
+    setSharedParam("");
+  }
+  function changeScale(scale: string) {
+    setXScale(scale);
+    setDraft({});
+    setSharedParam("");
+  }
   const [weighting, setWeighting] = useState(
     String(initOpts.weighting ?? "none"),
   );
@@ -265,7 +292,16 @@ export function AnalyzeModal({
   );
   const [compareModelA, setCompareModelA] = useState("fourPL_hill1");
   const [compareModelB, setCompareModelB] = useState("fourPL");
-  const [sharedParam, setSharedParam] = useState("EC50");
+  const [sharedParam, setSharedParam] = useState<string>(
+    Array.isArray(initOpts.sharedParameters)
+      ? initOpts.sharedParameters[0]
+      : "",
+  );
+  const sharedName = equation?.names.includes(sharedParam)
+    ? sharedParam
+    : (equation?.names.find((n) =>
+        ["K", "EC50", "LogEC50", "Km", "Kd", "Sigma", "HWHM"].includes(n),
+      ) ?? equation?.names[0]);
   const [aucBaseline, setAucBaseline] = useState(
     String(initOpts.baseline ?? 0),
   );
@@ -298,8 +334,12 @@ export function AnalyzeModal({
       setAnovaModel("ordinary");
       setMcMethod("tukey");
     }
-    if (op === "xy.nonlinear_regression") {
-      setNlModel("fourPL");
+    if (
+      op !== operation &&
+      (op === "xy.nonlinear_regression" || op === "xy.compare_models")
+    ) {
+      changeEquation("fourPL");
+      changeScale("linear");
     }
   }
 
@@ -418,8 +458,10 @@ export function AnalyzeModal({
           };
         }
         return {
+          ...(editing && initOpts.model === nlModel ? initOpts : {}),
           model: nlModel,
-          xScale,
+          constraints: fit.constraints,
+          xScale: equation?.logFormula ? xScale : "linear",
           replicatesMode,
           weighting,
           confidenceLevel: conf,
@@ -431,7 +473,7 @@ export function AnalyzeModal({
             alpha: alp,
             replicatesMode,
             modelOptions: { model: nlModel, xScale },
-            sharedParameters: [sharedParam],
+            sharedParameters: [sharedName],
           };
         }
         const preset = (key: string): Record<string, unknown> => {
@@ -1195,33 +1237,46 @@ export function AnalyzeModal({
 
         {operation === "xy.nonlinear_regression" && (
           <>
+            <label>
+              Equation
+              <select
+                value={nlModel}
+                onChange={(e) => changeEquation(e.target.value)}
+              >
+                <EquationOptions custom />
+              </select>
+            </label>
+            {equation && (
+              <FitSettings
+                item={equation}
+                draft={draft}
+                setDraft={setDraft}
+                error={fit.error}
+              />
+            )}
             <div className="flex gap-3">
-              <label>
-                Equation
-                <select
-                  value={nlModel}
-                  onChange={(e) => setNlModel(e.target.value)}
-                >
-                  <option value="fourPL">4PL sigmoidal dose–response</option>
-                  <option value="fivePL">5PL asymmetric sigmoidal</option>
-                  <option value="michaelisMenten">
-                    Michaelis–Menten enzyme kinetics
-                  </option>
-                  <option value="custom">Restricted custom equation</option>
-                </select>
-              </label>
-              {(nlModel === "fourPL" || nlModel === "fivePL") && (
+              {equation?.logFormula && (
                 <label>
                   X axis scale
                   <select
                     value={xScale}
-                    onChange={(e) => setXScale(e.target.value)}
+                    onChange={(e) => changeScale(e.target.value)}
                   >
                     <option value="linear">Linear X (concentration)</option>
                     <option value="log">Log10 X</option>
                   </select>
                 </label>
               )}
+              <label>
+                Replicates
+                <select
+                  value={replicatesMode}
+                  onChange={(e) => setReplicatesMode(e.target.value)}
+                >
+                  <option value="individual">Fit each replicate point</option>
+                  <option value="means">Fit replicate means</option>
+                </select>
+              </label>
               <label>
                 Weighting
                 <select
@@ -1274,16 +1329,18 @@ export function AnalyzeModal({
                   </option>
                 </select>
               </label>
-              <label>
-                X scale
-                <select
-                  value={xScale}
-                  onChange={(e) => setXScale(e.target.value)}
-                >
-                  <option value="linear">Linear X</option>
-                  <option value="log">Log10 X</option>
-                </select>
-              </label>
+              {(compareMode === "twoModels" || equation?.logFormula) && (
+                <label>
+                  X scale
+                  <select
+                    value={xScale}
+                    onChange={(e) => changeScale(e.target.value)}
+                  >
+                    <option value="linear">Linear X</option>
+                    <option value="log">Log10 X</option>
+                  </select>
+                </label>
+              )}{" "}
             </div>
             {compareMode === "twoModels" ? (
               <div className="flex gap-3">
@@ -1315,19 +1372,21 @@ export function AnalyzeModal({
                   Base equation
                   <select
                     value={nlModel}
-                    onChange={(e) => setNlModel(e.target.value)}
+                    onChange={(e) => changeEquation(e.target.value)}
                   >
-                    <option value="fourPL">4PL</option>
-                    <option value="michaelisMenten">Michaelis–Menten</option>
+                    <EquationOptions />
                   </select>
                 </label>
                 <label>
                   Shared parameter
-                  <input
-                    value={sharedParam}
+                  <select
+                    value={sharedName}
                     onChange={(e) => setSharedParam(e.target.value)}
-                    placeholder="EC50 or Km"
-                  />
+                  >
+                    {equation?.names.map((n) => (
+                      <option key={n}>{n}</option>
+                    ))}
+                  </select>
                 </label>
               </div>
             )}
@@ -1341,6 +1400,7 @@ export function AnalyzeModal({
           <button
             type="submit"
             disabled={
+              (operation === "xy.nonlinear_regression" && !!fit.error) ||
               invalidVariables ||
               (pairOp && colA === colB) ||
               !matches.some((a) => a.operation === operation)

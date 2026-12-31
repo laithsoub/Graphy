@@ -1,0 +1,182 @@
+{
+  "fourPL": {
+    "group": "Dose response",
+    "label": "4PL sigmoidal dose–response",
+    "parameters": [
+      "Bottom",
+      "Top",
+      "EC50",
+      "HillSlope"
+    ],
+    "formula": "Bottom + (Top − Bottom) / (1 + (EC50/X)^HillSlope)",
+    "positive": [
+      "EC50"
+    ],
+    "nonnegative": true,
+    "logFormula": "Bottom + (Top − Bottom) / (1 + 10^((LogEC50 − X) × HillSlope))",
+    "aliases": [
+      "4pl"
+    ]
+  },
+  "fivePL": {
+    "group": "Dose response",
+    "label": "5PL asymmetric sigmoidal",
+    "parameters": [
+      "Bottom",
+      "Top",
+      "EC50",
+      "HillSlope",
+      "S"
+    ],
+    "formula": "Bottom + (Top − Bottom) / (1 + (2^(1/S) − 1) × (EC50/X)^HillSlope)^S",
+    "positive": [
+      "EC50",
+      "S"
+    ],
+    "nonnegative": true,
+    "logFormula": "Bottom + (Top − Bottom) / (1 + (2^(1/S) − 1) × 10^((LogEC50 − X) × HillSlope))^S",
+    "aliases": [
+      "5pl"
+    ]
+  },
+  "michaelisMenten": {
+    "group": "Enzyme kinetics",
+    "label": "Michaelis–Menten enzyme kinetics",
+    "parameters": [
+      "Vmax",
+      "Km"
+    ],
+    "formula": "Vmax × X / (Km + X)",
+    "positive": [
+      "Km"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "associationZero": {
+    "group": "Kinetics",
+    "label": "One-phase association from zero",
+    "parameters": [
+      "Plateau",
+      "K"
+    ],
+    "formula": "Plateau × (1 − exp(−K × X))",
+    "positive": [
+      "K"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "onePhaseDecay": {
+    "group": "Kinetics",
+    "label": "One-phase decay to a plateau",
+    "parameters": [
+      "Y0",
+      "Plateau",
+      "K"
+    ],
+    "formula": "Plateau + (Y0 − Plateau) × exp(−K × X)",
+    "positive": [
+      "K"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "decayZero": {
+    "group": "Kinetics",
+    "label": "Exponential decay to zero",
+    "parameters": [
+      "Y0",
+      "K"
+    ],
+    "formula": "Y0 × exp(−K × X)",
+    "positive": [
+      "K"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "oneSiteBinding": {
+    "group": "Receptor binding",
+    "label": "One site • specific binding",
+    "parameters": [
+      "Bmax",
+      "Kd"
+    ],
+    "formula": "Bmax × X / (Kd + X)",
+    "positive": [
+      "Kd"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "oneSiteTotal": {
+    "group": "Receptor binding",
+    "label": "One site • total binding",
+    "parameters": [
+      "Bmax",
+      "Kd",
+      "NS"
+    ],
+    "formula": "Bmax × X / (Kd + X) + NS × X",
+    "positive": [
+      "Kd"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": []
+  },
+  "gaussianPeak": {
+    "group": "Peaks",
+    "label": "Gaussian peak",
+    "parameters": [
+      "Baseline",
+      "Amplitude",
+      "Center",
+      "Sigma"
+    ],
+    "formula": "Baseline + Amplitude × exp(−½ × ((X − Center)/Sigma)²)",
+    "positive": [
+      "Sigma"
+    ],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "lorentzianPeak": {
+    "group": "Peaks",
+    "label": "Lorentzian peak",
+    "parameters": [
+      "Baseline",
+      "Amplitude",
+      "Center",
+      "HWHM"
+    ],
+    "formula": "Baseline + Amplitude / (1 + ((X − Center)/HWHM)²)",
+    "positive": [
+      "HWHM"
+    ],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  },
+  "quadratic": {
+    "group": "Polynomial",
+    "label": "Quadratic",
+    "parameters": [
+      "A",
+      "B",
+      "C"
+    ],
+    "formula": "A + B × X + C × X²",
+    "positive": [],
+    "nonnegative": false,
+    "logFormula": null,
+    "aliases": []
+  }
+}

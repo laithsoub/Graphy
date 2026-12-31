@@ -1204,3 +1204,77 @@ fn phase7_live_worker_roundtrip() {
     }
     worker.shutdown();
 }
+
+#[test]
+fn phase8_misra_fit_reopens_with_linked_curve() {
+    use compute::{prepare_job_request, DEFAULT_MEMORY_BUDGET};
+    use engine::Session;
+    let mut s = Session::default();
+    s.dispatch(json!({"op":"create","title":"Misra1a","rows":14,"schema":{
+        "kind":"xy","x":{"id":"x","title":"Pressure","scale":"number"},
+        "y":[{"id":"a","title":"Response","values":{"mode":"single"}}]
+    }}))
+    .unwrap();
+    s.dispatch(json!({"op":"paste","id":"t1","r":0,"c":0,
+        "text":"77.6\t10.07\n114.9\t14.73\n141.1\t17.94\n190.8\t23.93\n239.9\t29.61\n289\t35.18\n332.8\t40.02\n378.4\t44.82\n434.8\t50.76\n477.3\t55.05\n536.8\t61.01\n593.1\t66.40\n689.1\t75.47\n760\t81.78"
+    })).unwrap();
+    s.dispatch(
+        json!({"op":"createAnalysis","title":"Association","source":"t1",
+            "operation":"xy.nonlinear_regression","options":{"model":"associationZero"}
+        }),
+    )
+    .unwrap();
+    let job = s.claim_analysis_jobs(1).remove(0);
+    let request = prepare_job_request(&job, DEFAULT_MEMORY_BUDGET).unwrap();
+    let mut worker = WorkerSupervisor::new(discover_worker());
+    let out = worker
+        .execute_job(&request, &CancelToken::new(), |_| {})
+        .unwrap();
+    worker.shutdown();
+    assert!(s.publish_job_success(&job.receipt, out.tabs, out.warnings, out.provenance));
+    let state = s.state();
+    let nodes = state["document"]["nodes"].as_array().unwrap();
+    let analysis = nodes.iter().find(|n| n["title"] == "Association").unwrap();
+    let result = s
+        .dispatch(json!({"op":"getResult","id":analysis["id"]}))
+        .unwrap();
+    let scalars = &result["cache"]["tabs"][0]["scalars"]["a"];
+    assert!((scalars["bestFit"]["Plateau"].as_f64().unwrap() - 238.94212918).abs() < 0.001);
+    assert!((scalars["bestFit"]["K"].as_f64().unwrap() - 0.00055015643181).abs() < 1e-9);
+    assert!((scalars["sse"].as_f64().unwrap() - 0.12455138894).abs() < 1e-8);
+    let rid = &nodes
+        .iter()
+        .find(|n| n["payload"]["tab"] == "curve")
+        .unwrap()["id"];
+    let state = s
+        .dispatch(
+            json!({"op":"createGraph","title":"Association curve","source":"t1","resultId":rid}),
+        )
+        .unwrap();
+    let gid = &state["document"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["title"] == "Association curve")
+        .unwrap()["id"];
+    let saved = s.dispatch(json!({"op":"save"})).unwrap();
+    s.dispatch(json!({"op":"open","text":saved})).unwrap();
+    let graph = s.dispatch(json!({"op":"getGraphData","id":gid})).unwrap();
+    let curve = &graph["curves"][0];
+    assert_eq!(curve["resultNodeId"], *rid);
+    assert_eq!(curve["stale"], false);
+    let points = curve["points"].as_array().unwrap();
+    assert_eq!(points.len(), 150);
+    for pt in points {
+        let x = pt["x"].as_f64().unwrap();
+        let y = 238.94212918 * (1.0 - (-0.00055015643181 * x).exp());
+        assert!((pt["y"].as_f64().unwrap() - y).abs() < 0.0001);
+    }
+    if let Some(dir) = std::env::var_os("GRAPHY_TEST_EXPORT_DIR") {
+        std::fs::write(
+            PathBuf::from(dir).join("phase8.graphy"),
+            saved.as_str().unwrap(),
+        )
+        .unwrap();
+    }
+}

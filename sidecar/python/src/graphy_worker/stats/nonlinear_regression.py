@@ -1,4 +1,4 @@
-"""Nonlinear regression: 4PL, 5PL, Michaelis-Menten, and restricted custom equations (xy.nonlinear_regression v1)."""
+"""Nonlinear regression: built-in catalog and restricted custom equations (xy.nonlinear_regression v1)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from scipy import optimize, special, stats as sp_stats
 from ..errors import InvalidInputError, NumericalFailureError
 from ..protocol import encode_result_table_arrow, sanitize_float
 from .common import AnalysisContext, clean_scalars, make_table
+from .equations import ALIASES, CATALOG, CURVES, starting_values
 from .expression import compile_custom_equation
 from .linear_regression import (
     XySeriesData,
@@ -62,47 +63,25 @@ def _eval_4pl_linear(x: np.ndarray, p: dict[str, float]) -> np.ndarray:
 
 
 def _eval_5pl_log(x: np.ndarray, p: dict[str, float]) -> np.ndarray:
-    bottom = p["Bottom"]
-    top = p["Top"]
-    log_ec50 = p["LogEC50"]
-    hill = p["HillSlope"]
-    s = p["S"]
+    bottom, top = p["Bottom"], p["Top"]
+    hill, s = p["HillSlope"], p["S"]
     if s <= 0.0 or hill == 0.0:
         return np.full_like(x, np.nan, dtype=np.float64)
-    pow_term = 2.0 ** (1.0 / s) - 1.0
-    if pow_term <= 0.0:
-        return np.full_like(x, np.nan, dtype=np.float64)
-    log_xb = log_ec50 + math.log10(pow_term) / hill
-    # 1 / (1 + 10^((log_xb - x)*hill))^s = exp(-s * log1p(exp(ln(10)*(log_xb - x)*hill)))
-    u = np.clip(math.log(10.0) * (log_xb - x) * hill, -500.0, 500.0)
-    log_denom = s * np.logaddexp(0.0, u)
-    return bottom + (top - bottom) * np.exp(-np.clip(log_denom, -500.0, 500.0))
+    # log(2**(1/S) - 1) without overflow or cancellation across the full
+    # allowed asymmetry range. X = LogEC50 must always be the midpoint.
+    a = math.log(2.0) / s
+    log_factor = a + math.log(-math.expm1(-a))
+    u = log_factor + math.log(10.0) * (p["LogEC50"] - x) * hill
+    return bottom + (top - bottom) * np.exp(-s * np.logaddexp(0.0, u))
 
 
 def _eval_5pl_linear(x: np.ndarray, p: dict[str, float]) -> np.ndarray:
-    bottom = p["Bottom"]
-    top = p["Top"]
-    ec50 = p["EC50"]
-    hill = p["HillSlope"]
-    s = p["S"]
-    if ec50 <= 0.0 or s <= 0.0 or hill == 0.0:
-        return np.full_like(x, np.nan, dtype=np.float64)
-    pow_term = 2.0 ** (1.0 / s) - 1.0
-    if pow_term <= 0.0:
-        return np.full_like(x, np.nan, dtype=np.float64)
-    log_xb = math.log10(ec50) + math.log10(pow_term) / hill
-    out = np.empty_like(x, dtype=np.float64)
+    out = np.full_like(x, np.nan, dtype=np.float64)
+    if p["EC50"] <= 0.0 or p["S"] <= 0.0 or p["HillSlope"] == 0.0:
+        return out
     pos = x > 0.0
-    if np.any(pos):
-        u = np.clip(math.log(10.0) * (log_xb - np.log10(x[pos])) * hill, -500.0, 500.0)
-        log_denom = s * np.logaddexp(0.0, u)
-        out[pos] = bottom + (top - bottom) * np.exp(-np.clip(log_denom, -500.0, 500.0))
-    zero = x == 0.0
-    if np.any(zero):
-        out[zero] = bottom if hill >= 0.0 else top
-    neg = x < 0.0
-    if np.any(neg):
-        out[neg] = np.nan
+    out[pos] = _eval_5pl_log(np.log10(x[pos]), {**p, "LogEC50": math.log10(p["EC50"])})
+    out[x == 0.0] = p["Bottom"] if p["HillSlope"] > 0 else p["Top"]
     return out
 
 
@@ -165,48 +144,28 @@ def build_model_definition(options: dict[str, Any]) -> ModelDefinition:
     if x_scale not in ("linear", "log"):
         raise InvalidInputError("xScale must be 'linear' or 'log'.")
 
-    if model in ("fourPL", "4pl"):
-        if x_scale == "log":
-            return ModelDefinition(
-                name="4PL (log X)",
-                param_names=("Bottom", "Top", "LogEC50", "HillSlope"),
-                evaluate=_eval_4pl_log,
-                initial_guess=lambda x, y: _guess_4pl(x, y, True),
-                default_bounds={},
-            )
-        return ModelDefinition(
-            name="4PL (linear X)",
-            param_names=("Bottom", "Top", "EC50", "HillSlope"),
-            evaluate=_eval_4pl_linear,
-            initial_guess=lambda x, y: _guess_4pl(x, y, False),
-            default_bounds={"EC50": (1e-15, float("inf"))},
-        )
-
-    if model in ("fivePL", "5pl"):
-        if x_scale == "log":
-            return ModelDefinition(
-                name="5PL asymmetric (log X)",
-                param_names=("Bottom", "Top", "LogEC50", "HillSlope", "S"),
-                evaluate=_eval_5pl_log,
-                initial_guess=lambda x, y: _guess_5pl(x, y, True),
-                default_bounds={"S": (1e-4, 1e4)},
-            )
-        return ModelDefinition(
-            name="5PL asymmetric (linear X)",
-            param_names=("Bottom", "Top", "EC50", "HillSlope", "S"),
-            evaluate=_eval_5pl_linear,
-            initial_guess=lambda x, y: _guess_5pl(x, y, False),
-            default_bounds={"EC50": (1e-15, float("inf")), "S": (1e-4, 1e4)},
-        )
-
-    if model == "michaelisMenten":
-        return ModelDefinition(
-            name="Michaelis–Menten",
-            param_names=("Vmax", "Km"),
-            evaluate=_eval_mm,
-            initial_guess=_guess_mm,
-            default_bounds={"Km": (1e-15, float("inf"))},
-        )
+    model = ALIASES.get(model, model)
+    if model in CATALOG:
+        spec = CATALOG[model]
+        names = spec.names(x_scale)
+        bounds = {p: (1e-15, float("inf")) for p in spec.positive if p in names}
+        if model in ("fourPL", "fivePL"):
+            log = x_scale == "log"
+            if model == "fourPL":
+                label = "4PL"
+                evaluate = _eval_4pl_log if log else _eval_4pl_linear
+                guess = _guess_4pl
+            else:
+                label = "5PL asymmetric"
+                evaluate = _eval_5pl_log if log else _eval_5pl_linear
+                guess = _guess_5pl
+                bounds["S"] = (1e-4, 1e4)
+            return ModelDefinition(f"{label} ({x_scale} X)", names, evaluate,
+                                   lambda x, y: guess(x, y, log), bounds)
+        if model == "michaelisMenten":
+            return ModelDefinition("Michaelis–Menten", names, _eval_mm, _guess_mm, bounds)
+        return ModelDefinition(spec.label, names, CURVES[model],
+                               lambda x, y: starting_values(model, x, y), bounds)
 
     if model == "custom":
         equation = options.get("equation")
@@ -243,7 +202,7 @@ def build_model_definition(options: dict[str, Any]) -> ModelDefinition:
         )
 
     raise InvalidInputError(
-        f"Unsupported nonlinear model '{model}'. Expected fourPL, fivePL, michaelisMenten, or custom."
+        f"Unsupported nonlinear model '{model}'."
     )
 
 
@@ -285,6 +244,14 @@ def fit_single_series(
     max_nfev = int(options.get("maxIterations", 4000))
     max_nfev = max(100, min(50_000, max_nfev))
     w_sqrt = _weights_for(y, weighting)
+
+    for pname, (minimum, maximum) in model.default_bounds.items():
+        constraint = constraints.get(pname)
+        if not isinstance(constraint, dict) or model.name.startswith("Custom:"):
+            continue
+        for field in ("fixed", "lower", "upper"):
+            if constraint.get(field) is not None and not minimum <= float(constraint[field]) <= maximum:
+                raise InvalidInputError(f"{field} for {pname} is outside the equation's valid range.")
 
     fixed: dict[str, float] = {}
     free_names: list[str] = []

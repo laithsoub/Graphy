@@ -21,6 +21,7 @@ const plots: Record<string, [string, string, string]> = {
     "Log₂ fold change (B/A)",
     "−log₁₀ adjusted P",
   ],
+  "xy.nonlinear_regression": ["Residual plot", "X", "Observed − fitted"],
   "xy.calculus": ["Moving mean", "X", "Mean Y"],
 };
 const fmt = (n: number) => String(Number(n.toPrecision(4)));
@@ -40,6 +41,9 @@ export function ExplorationPlot({
   const ref = useRef<SVGSVGElement>(null);
   const [pick, set] = useState("");
   const [dimension, show] = useState("5");
+  const [residualX, setResidualX] = useState("2");
+  const residual = operation === "xy.nonlinear_regression";
+  if (residual && tab !== "residuals") return null;
   const active = cache.tabs.find((t) => t.id === tab);
   const rows = active?.tables[0]?.rows;
   if (!plots[operation] || !rows?.length) return null;
@@ -49,6 +53,7 @@ export function ExplorationPlot({
     qq = operation === "column.qq",
     volcano = operation === "grouped.screen";
   const samples = new Map<string, string>();
+  if (residual) for (const r of rows) samples.set(String(r[0]), String(r[0]));
   if (calculus || hist || qq)
     for (const r of rows) samples.set(String(r[0]), String(r[1]));
   const id = samples.has(pick) ? pick : samples.keys().next().value;
@@ -72,6 +77,19 @@ export function ExplorationPlot({
       y: Number(r[b]),
       label: String(r[2] ?? ""),
     }));
+  if (residual) {
+    points = selected.map((r) => ({
+      x: Number(r[Number(residualX)]),
+      y: Number(r[5]),
+      label: "Row " + r[1],
+    }));
+    curves.push({
+      label: "Zero",
+      points: [{ x: 0, y: 0, label: "" }],
+      color: teal,
+      dash: true,
+    });
+  }
   if (hist)
     points = selected.map((r) => ({
       x: (Number(r[2]) + Number(r[3])) / 2,
@@ -146,7 +164,7 @@ export function ExplorationPlot({
     all.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))
   )
     return null;
-  const horizontal = volcano || operation === "column.agreement";
+  const horizontal = residual || volcano || operation === "column.agreement";
   function domain(values: number[], zero = false) {
     const low = Math.min(...values),
       high = Math.max(...values),
@@ -179,6 +197,16 @@ export function ExplorationPlot({
                 {v}
               </option>
             ))}
+          </select>
+        )}
+        {residual && (
+          <select
+            aria-label="Residual horizontal axis"
+            value={residualX}
+            onChange={(e) => setResidualX(e.target.value)}
+          >
+            <option value="2">X</option>
+            <option value="4">Fitted Y</option>
           </select>
         )}
         {calculus && (
@@ -261,7 +289,7 @@ export function ExplorationPlot({
           fill="none"
         />
         <text x="332" y="296" textAnchor="middle">
-          {xTitle}
+          {residual && residualX === "4" ? "Fitted Y" : xTitle}
         </text>
         <text transform="translate(14 150) rotate(-90)" textAnchor="middle">
           {axis}

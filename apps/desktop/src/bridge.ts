@@ -31,7 +31,7 @@ export function rpc<T>(input: Record<string, unknown>): Promise<T> {
       artifactName: "Graphy-Windows-x64",
       hasToken: false,
       tokenHint: null,
-      currentVersion: "0.7.0",
+      currentVersion: "0.7.1",
       currentCommit: "web",
       currentShortCommit: "web",
     } as unknown as T);
