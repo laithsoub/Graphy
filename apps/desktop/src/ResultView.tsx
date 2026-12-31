@@ -1,3 +1,4 @@
+import { useSheetCommands } from "./commands";
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
@@ -122,6 +123,35 @@ export function ResultView({
     }
   }
 
+  function stepTab(by: number) {
+    const index = siblings.findIndex((n) => n.id === node.id);
+    if (index >= 0)
+      onSelectNode(
+        siblings[(index + by + siblings.length) % siblings.length].id,
+      );
+  }
+  useSheetCommands({
+    nextTab: () => stepTab(1),
+    previousTab: () => stepTab(-1),
+    configure: () => query && onConfigure(query),
+    rerun: () => analysisId && onRerun(analysisId),
+    resultGraph: () =>
+      query?.sourceId && onCreateGraph?.(query.sourceId, node.id),
+    copyResult: async () => {
+      try {
+        if (!activeTab?.tables.length) {
+          notify("No result tables available.");
+          return;
+        }
+        await navigator.clipboard.writeText(
+          activeTab.tables.map(tableToTsv).join("\n\n"),
+        );
+        notify("Copied result tables");
+      } catch {
+        notify("Clipboard access unavailable.");
+      }
+    },
+  });
   return (
     <article className="resultWorkspace">
       <div className="titleRow flex items-center">

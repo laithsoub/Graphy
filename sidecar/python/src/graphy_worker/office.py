@@ -119,6 +119,20 @@ def clipboard(path, svg, pdf):
         destroy(window)
 
 
+WORD = """
+$ErrorActionPreference='Stop'
+$app=[Runtime.InteropServices.Marshal]::GetActiveObject('Word.Application')
+$range=$app.Selection.Range.Duplicate
+$range.Collapse(0)
+$size=$range.PageSetup
+$shape=$app.ActiveDocument.InlineShapes.AddPicture($env:GRAPHY_EMF,$false,$true,$range)
+$shape.LockAspectRatio=-1
+$width=$size.PageWidth-$size.LeftMargin-$size.RightMargin
+$height=$size.PageHeight-$size.TopMargin-$size.BottomMargin
+if ($shape.Width -gt $width) { $shape.Width=$width }
+if ($shape.Height -gt $height) { $shape.Height=$height }
+"""
+
 POWERPOINT = """
 $ErrorActionPreference='Stop'
 $app=[Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
@@ -157,13 +171,19 @@ def office(q):
                 "-NonInteractive",
                 "-STA",
                 "-Command",
-                POWERPOINT,
+                WORD if q["task"] == "word" else POWERPOINT,
             ],
             env=dict(os.environ, GRAPHY_EMF=str(path)),
             timeout=30,
             creationflags=subprocess.CREATE_NO_WINDOW,
             capture_output=True,
         )
+        if q["task"] == "word":
+            if result.returncode:
+                raise ValueError(
+                    "Word could not insert the picture. Place the cursor in an editable document and try again."
+                )
+            return "Inserted a vector picture in the active Word document."
         if result.returncode:
             raise ValueError(
                 "PowerPoint could not insert the picture. Select a slide in an editable presentation and try again."

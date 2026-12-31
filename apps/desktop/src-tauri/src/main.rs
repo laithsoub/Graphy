@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod archive;
+mod feedback;
 mod transfer;
 mod updater;
 use compute::{
@@ -55,6 +56,7 @@ async fn request(
     tauri::async_runtime::spawn_blocking(move || {
         // Local settings and GitHub update network calls run completely outside the session lock.
         match input["op"].as_str() {
+            Some("saveFeedback") => return feedback::save(&input),
             Some("tableTool") => return transfer::run(&app, &host, input),
             Some("getSettings") => {
                 let cfg_dir = app
@@ -327,7 +329,7 @@ fn main() {
                 }
             }
 
-            // Packaging CI uses a fresh profile and waits for an actual Rust-backed cell.
+            // Packaging CI exercises a populated grid and a local screenshot in WebView2.
             if std::env::var("GRAPHY_VERIFY_STARTUP").as_deref() == Ok("1") {
                 let window = app.get_webview_window("main").expect("main window");
                 let handle = app.handle().clone();
@@ -336,7 +338,22 @@ fn main() {
                         std::thread::sleep(std::time::Duration::from_millis(500));
                         let exit = handle.clone();
                         let _ = window.eval_with_callback(
-                            r#"Boolean(document.querySelector('[role="grid"]') && document.querySelector("canvas")?.width > 0 && document.querySelector('[aria-label="Cell value"]')?.value === "0")"#,
+                            r#"(() => {
+                                const find = (selector) => document.querySelector(selector);
+                                if (!find('[role="grid"]') || !find("canvas")?.width ||
+                                    find('[aria-label="Cell value"]')?.value !== "0" ||
+                                    !find('.ribbon .analyzeBtn')) return false;
+                                if (!find('dialog.feedbackWindow[open]')) {
+                                    find('.feedbackTrigger')?.click();
+                                    return false;
+                                }
+                                const image = find('.feedbackWindow .proof img');
+                                if (!image) {
+                                    find('.feedbackWindow .emptyShot:not(:disabled)')?.click();
+                                    return false;
+                                }
+                                return image.naturalWidth > 200 && image.naturalHeight > 100;
+                            })()"#,
                             move |value| {
                                 if value == "true" || value == "1" {
                                     exit.exit(0)

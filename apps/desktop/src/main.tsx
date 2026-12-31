@@ -6,7 +6,6 @@ import {
   Table2,
   Compass,
   ChartNoAxesCombined,
-  FolderOpen,
   Save,
   Plus,
   Calculator,
@@ -14,8 +13,6 @@ import {
   PenLine,
   Trash2,
   X,
-  PanelLeft,
-  FilePlus2,
   Check,
   ChartScatter,
   ChartColumn,
@@ -23,14 +20,10 @@ import {
   Columns3Cog,
   ChartNoAxesGantt,
   Columns3,
-  Folder,
-  CloudOff,
-  HardDrive,
   Ellipsis,
   FlaskConical,
   Layers,
   Settings,
-  Sliders,
   Sparkles,
 } from "lucide-react";
 import {
@@ -63,6 +56,8 @@ import { firstLaunch, Tours, type TourMode } from "./Tours";
 import { SettingsModal } from "./SettingsModal";
 import logo from "../graphy.svg";
 import "./styles.css";
+import "./workbench.css";
+import { Workbench } from "./Workbench";
 
 type Modal =
   | "create"
@@ -129,6 +124,7 @@ function App() {
   }>();
   const [analyzeState, setAnalyzeState] = useState<{
     source: DataNode;
+    preset?: string;
     editing?: {
       analysisId: string;
       title: string;
@@ -160,7 +156,7 @@ function App() {
     firstLaunch() ? "welcome" : undefined,
   );
   function guides() {
-    setHidden(innerWidth <= 900);
+    setHidden(false);
     setTour("menu");
   }
   const [hidden, setHidden] = useState(false);
@@ -380,6 +376,11 @@ function App() {
 
   useEffect(() => {
     function globalKey(e: KeyboardEvent) {
+      if (
+        document.querySelector("dialog[open]") ||
+        (e.key !== "Escape" && document.querySelector(".shade"))
+      )
+        return;
       if (e.key === "F1" && !document.querySelector(".shade")) {
         e.preventDefault();
         guides();
@@ -495,446 +496,419 @@ function App() {
 
   return (
     <main className={hidden ? "hideNav" : ""} onClick={() => setMenu(false)}>
-      <aside>
-        <div className="brand flex items-center">
-          <img src={logo} alt="" />
-          Graphy
-        </div>
-        <button
-          className="create"
-          onClick={() => dialog("create", "Table " + (dataNodes.length + 1))}
-        >
-          <Plus />
-          New table
-        </button>
-        <button
-          className="simulateSideBtn"
-          onClick={() =>
-            setDataTools({ source: activeDataNode, tab: "simulate" })
-          }
-        >
-          <Sparkles />
-          Simulate data
-        </button>
-        <nav>
-          <div className="navTitle">Navigator</div>
-          <button
-            className="family"
-            aria-expanded={!collapsed}
-            onClick={() => setCollapsed(!collapsed)}
-          >
-            {collapsed ? <ChevronRight /> : <ChevronDown />}
-            <Table2 />
-            Data tables <span>{dataNodes.length}</span>
-          </button>
-          {!collapsed && (
-            <div className="sheets">
-              {dataNodes.map((n) => {
-                const I = icons[n.payload.table.schema.kind];
-                return (
-                  <button
-                    key={n.id}
-                    className={selectedNode?.id === n.id ? "active" : ""}
-                    onClick={() => setActive(n.id)}
-                    onDoubleClick={() => dialog("rename", n.title)}
-                  >
-                    <I />
-                    <span className="truncate">{n.title}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {resultNodes.length > 0 ? (
-            <>
-              <button
-                className="family"
-                aria-expanded={!resultsCollapsed}
-                onClick={() => setResultsCollapsed(!resultsCollapsed)}
-              >
-                {resultsCollapsed ? <ChevronRight /> : <ChevronDown />}
-                <Calculator />
-                Results <span>{resultNodes.length}</span>
-              </button>
-              {!resultsCollapsed && (
-                <div className="sheets">
-                  {resultNodes.map((n) => {
-                    const st = session.nodeStates?.[n.id];
-                    const dotClass =
-                      st?.status === "failed" || st?.status === "blocked"
-                        ? "dot failed"
-                        : st?.status === "running" ||
-                            st?.status === "dirty" ||
-                            st?.stale
-                          ? "dot pending"
-                          : "dot clean";
-                    return (
-                      <button
-                        key={n.id}
-                        className={selectedNode?.id === n.id ? "active" : ""}
-                        onClick={() => setActive(n.id)}
-                      >
-                        <FlaskConical />
-                        <span className="truncate">{n.title}</span>
-                        <em
-                          className={dotClass}
-                          aria-label={st?.status ?? "clean"}
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          ) : (
-            <div
-              className="family empty"
-              title="Run Analyze on a data table to generate statistical results"
-            >
-              <ChevronRight />
-              <Calculator />
-              Results
-              <span>0</span>
-            </div>
-          )}
-
-          {graphNodes.length > 0 ? (
-            <>
-              <button
-                className="family"
-                aria-expanded={!graphsCollapsed}
-                onClick={() => setGraphsCollapsed(!graphsCollapsed)}
-              >
-                {graphsCollapsed ? <ChevronRight /> : <ChevronDown />}
-                <ChartNoAxesCombined />
-                Graphs <span>{graphNodes.length}</span>
-              </button>
-              {!graphsCollapsed && (
-                <div className="sheets">
-                  {graphNodes.map((n) => {
-                    const st = session.nodeStates?.[n.id];
-                    const dotClass =
-                      st?.status === "failed" || st?.status === "blocked"
-                        ? "dot failed"
-                        : st?.status === "running" || st?.status === "dirty"
-                          ? "dot pending"
-                          : "dot clean";
-                    return (
-                      <button
-                        key={n.id}
-                        className={selectedNode?.id === n.id ? "active" : ""}
-                        onClick={() => setActive(n.id)}
-                        onDoubleClick={() => {
-                          setRenameTarget({ id: n.id, title: n.title });
-                          dialog("renameGraph", n.title);
-                        }}
-                      >
-                        <ChartNoAxesCombined />
-                        <span className="truncate">{n.title}</span>
-                        <em
-                          className={dotClass}
-                          aria-label={st?.status ?? "clean"}
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          ) : (
-            <div
-              className="family empty"
-              title="Click New graph on a data table or result sheet to build a vector graph"
-            >
-              <ChevronRight />
-              <ChartNoAxesCombined />
-              Graphs
-              <span>0</span>
-            </div>
-          )}
-
-          <SheetList
-            session={session}
-            change={change}
-            active={active}
-            select={setActive}
-          />
-        </nav>
-        <div className="sideFooter">
-          <button
-            className="shortcuts"
-            onClick={guides}
-            title="Guided tours · F1"
-          >
-            <Compass />
-            Guided tours
-          </button>
-          <button className="shortcuts" onClick={() => setShowSettings(true)}>
-            <Settings />
-            Settings &amp; updates
-          </button>
-          <button className="shortcuts" onClick={() => dialog("help")}>
-            <Keyboard />
-            Keyboard shortcuts
-          </button>
-        </div>
-      </aside>
-      <section className="workspace">
-        <header className="flex items-center">
-          <button
-            aria-label="Toggle Navigator"
-            onClick={() => setHidden(!hidden)}
-          >
-            <PanelLeft />
-          </button>
-          <i />
-          <button
-            className="project"
-            onClick={() => dialog("project", doc.title)}
-          >
-            <Folder />
-            <span className="truncate">{doc.title}</span>
-            <PenLine />
-          </button>
-          <div className="ml-auto flex items-center gap-1">
-            <div className="status">
-              {status.startsWith("Save a") ? <CloudOff /> : <HardDrive />}
-              {status}
-            </div>
-            <i />
-            <button
-              title="Settings & updates"
-              aria-label="Settings"
-              onClick={() => setShowSettings(true)}
-            >
-              <Settings />
-            </button>
-            <button
-              title="New project"
-              aria-label="New project"
-              onClick={() => dialog("new", "Untitled project")}
-            >
-              <FilePlus2 />
-            </button>
-            {native && (
-              <button
-                onClick={() => setTools("files")}
-                title="Excel, CSV, TSV and Prism tables"
-              >
-                <Table2 />
-                Table files
-              </button>
-            )}
-            <button onClick={open} title="Open project · Ctrl+O">
-              <FolderOpen />
-              Open
-            </button>
-            <button
-              className="save"
-              onClick={save}
-              title="Save project · Ctrl+S"
-            >
-              <Save />
-              Save project
-            </button>
-            <input
-              hidden
-              ref={file}
-              type="file"
-              accept=".graphy,.pzfx,application/json,application/xml,text/xml"
-              onChange={async (e) => {
-                const f = e.currentTarget.files?.[0];
-                e.currentTarget.value = "";
-                if (f) {
-                  const stem = f.name.replace(/\.(graphy|pzfx|json)$/i, "");
-                  await change({
-                    op: "open",
-                    text: await f.text(),
-                    title: stem,
-                  });
-                }
-              }}
-            />
+      <Workbench
+        nodes={doc.nodes}
+        active={selectedNode}
+        select={(n) => {
+          setActive(n.id);
+          setCollapsed(false);
+          setGraphsCollapsed(false);
+          setResultsCollapsed(false);
+        }}
+        title={doc.title}
+        status={status}
+        rename={() => dialog("project", doc.title)}
+        toggle={() => setHidden((v) => !v)}
+        create={() => dialog("new", "Untitled project")}
+        open={open}
+        save={save}
+        files={() => setTools("files")}
+        undo={session.canUndo ? () => void change({ op: "undo" }) : undefined}
+        redo={session.canRedo ? () => void change({ op: "redo" }) : undefined}
+        table={() => dialog("create", "Table " + (dataNodes.length + 1))}
+        graph={() =>
+          activeDataNode &&
+          void change({ op: "createGraph", source: activeDataNode.id })
+        }
+        schema={activeDataNode?.payload.table.schema.kind}
+        analyze={(preset) =>
+          activeDataNode && setAnalyzeState({ source: activeDataNode, preset })
+        }
+        tools={(tab) => setDataTools({ source: activeDataNode, tab })}
+        wand={() => setTools("pipeline")}
+        settings={() => setShowSettings(true)}
+        guide={guides}
+        help={() => dialog("help")}
+        info={() =>
+          void change({
+            op: "putSheet",
+            title:
+              "Info sheet " +
+              (doc.nodes.filter((n) => n.payload.kind === "info").length + 1),
+            payload: { kind: "info", notes: "", constants: {} },
+          })
+        }
+        layout={() =>
+          void change({
+            op: "putSheet",
+            title:
+              "Layout " +
+              (doc.nodes.filter((n) => n.payload.kind === "layout").length + 1),
+            payload: {
+              kind: "layout",
+              width: 595,
+              height: 842,
+              pages: 1,
+              panels: [],
+              caption: "",
+            },
+          })
+        }
+      >
+        <aside>
+          <div className="brand flex items-center">
+            <img src={logo} alt="" />
+            Navigator
           </div>
-        </header>
-        {selectedNode &&
-        (selectedNode.payload.kind === "info" ||
-          selectedNode.payload.kind === "layout") ? (
-          <SheetEditor
-            key={selectedNode.id}
-            session={session}
-            node={selectedNode}
-            change={change}
-            notify={notify}
-          />
-        ) : activeDataNode && shape ? (
-          <article>
-            <div className="titleRow flex items-center">
-              <h1
-                className="truncate"
-                onDoubleClick={() => dialog("rename", activeDataNode.title)}
-              >
-                {activeDataNode.title}
-              </h1>
-              <div className="relative">
-                <button
-                  aria-label="Table options"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenu(!menu);
-                  }}
-                >
-                  <Ellipsis />
-                </button>
-                {menu && (
-                  <div className="pop">
+          <button
+            className="create"
+            onClick={() => dialog("create", "Table " + (dataNodes.length + 1))}
+          >
+            <Plus />
+            New table
+          </button>
+          <button
+            className="simulateSideBtn"
+            onClick={() =>
+              setDataTools({ source: activeDataNode, tab: "simulate" })
+            }
+          >
+            <Sparkles />
+            Simulate data
+          </button>
+          <nav>
+            <button
+              className="family"
+              aria-expanded={!collapsed}
+              onClick={() => setCollapsed(!collapsed)}
+            >
+              {collapsed ? <ChevronRight /> : <ChevronDown />}
+              <Table2 />
+              Data tables <span>{dataNodes.length}</span>
+            </button>
+            {!collapsed && (
+              <div className="sheets">
+                {dataNodes.map((n) => {
+                  const I = icons[n.payload.table.schema.kind];
+                  return (
                     <button
-                      onClick={() => dialog("rename", activeDataNode.title)}
+                      key={n.id}
+                      className={selectedNode?.id === n.id ? "active" : ""}
+                      onClick={() => setActive(n.id)}
+                      onDoubleClick={() => dialog("rename", n.title)}
                     >
-                      <PenLine />
-                      Rename table
+                      <I />
+                      <span className="truncate">{n.title}</span>
                     </button>
-                    <button onClick={() => setTools("pipeline")}>
-                      Wand · Copy pipeline
-                    </button>
-                    <button onClick={() => dialog("delete")}>
-                      <Trash2 />
-                      Delete table
-                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {resultNodes.length > 0 ? (
+              <>
+                <button
+                  className="family"
+                  aria-expanded={!resultsCollapsed}
+                  onClick={() => setResultsCollapsed(!resultsCollapsed)}
+                >
+                  {resultsCollapsed ? <ChevronRight /> : <ChevronDown />}
+                  <Calculator />
+                  Results <span>{resultNodes.length}</span>
+                </button>
+                {!resultsCollapsed && (
+                  <div className="sheets">
+                    {resultNodes.map((n) => {
+                      const st = session.nodeStates?.[n.id];
+                      const dotClass =
+                        st?.status === "failed" || st?.status === "blocked"
+                          ? "dot failed"
+                          : st?.status === "running" ||
+                              st?.status === "dirty" ||
+                              st?.stale
+                            ? "dot pending"
+                            : "dot clean";
+                      return (
+                        <button
+                          key={n.id}
+                          className={selectedNode?.id === n.id ? "active" : ""}
+                          onClick={() => setActive(n.id)}
+                        >
+                          <FlaskConical />
+                          <span className="truncate">{n.title}</span>
+                          <em
+                            className={dotClass}
+                            aria-label={st?.status ?? "clean"}
+                          />
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
+              </>
+            ) : (
+              <div
+                className="family empty"
+                title="Run Analyze on a data table to generate statistical results"
+              >
+                <ChevronRight />
+                <Calculator />
+                Results
+                <span>0</span>
               </div>
-              <div className="meta ml-auto flex items-center gap-2">
-                <div className="flex items-center gap-2 mr-1">
-                  <Table2 />
-                  {kinds[shape.kind]} table
-                  {repeat?.mode === "replicates" && (
-                    <>
-                      <b>·</b>
-                      {repeat.count}{" "}
-                      {shape.kind === "nested" ? "subcolumns" : "replicates"}
-                    </>
-                  )}
-                  {shape.kind === "survival" && " · 1 event / 0 censored"}
-                  {shape.kind === "xy" &&
-                    shape.x.scale === "date" &&
-                    " · YYYY-MM-DD"}
-                </div>
-                <button
-                  onClick={() =>
-                    setDataTools({ source: activeDataNode, tab: "transform" })
-                  }
-                >
-                  <Sliders />
-                  Data tools
-                </button>
-                <button
-                  className="graphBtn"
-                  onClick={() =>
-                    void change({
-                      op: "createGraph",
-                      source: activeDataNode.id,
-                    })
-                  }
-                >
-                  <ChartNoAxesCombined />
-                  New graph
-                </button>
-                <button
-                  className="analyzeBtn"
-                  onClick={() => setAnalyzeState({ source: activeDataNode })}
-                >
-                  <Calculator />
-                  Analyze
-                </button>
-              </div>
-            </div>
-            <div className="sheet">
-              <Grid
-                key={epoch + activeDataNode.id}
-                node={activeDataNode}
-                session={session}
-                change={change}
-                notify={notify}
-                calculate={(index, row, editing) =>
-                  setFormulaState({ index, row, editing })
-                }
-                jumpTarget={
-                  jumpTarget && jumpTarget.tableId === activeDataNode.id
-                    ? jumpTarget
-                    : null
-                }
-                rename={(id, t) => {
-                  setColumn(id);
-                  dialog("header", t);
-                }}
-              />
-            </div>
-          </article>
-        ) : activeGraphNode ? (
-          <GraphView
-            key={activeGraphNode.id}
-            node={activeGraphNode}
-            session={session}
-            change={change}
-            onSelectNode={(id) => setActive(id)}
-            onJumpToCell={(tableId, row, col) => {
-              setActive(tableId);
-              setJumpTarget({
-                tableId,
-                row,
-                col,
-                nonce: Date.now() + Math.random(),
-              });
-              notify(`Jumped to row ${row + 1}, column ${col + 1}`);
-            }}
-            onRename={(id, title) => {
-              setRenameTarget({ id, title });
-              dialog("renameGraph", title);
-            }}
-            onDelete={(id, title) => {
-              setDeleteTarget({ id, title });
-              dialog("deleteGraph");
-            }}
-            notify={notify}
-          />
-        ) : activeResultNode ? (
-          <ResultView
-            node={activeResultNode}
-            session={session}
-            onSelectNode={(id) => setActive(id)}
-            onConfigure={openConfigure}
-            onCreateGraph={(sourceId, resultId) =>
-              void change({ op: "createGraph", source: sourceId, resultId })
-            }
-            onRerun={(aid) => void change({ op: "rerunAnalysis", id: aid })}
-            onDelete={(aid, title) => {
-              setDeleteTarget({ id: aid, title });
-              dialog("deleteAnalysis");
-            }}
-            notify={notify}
-          />
-        ) : (
-          <div className="blank">
-            <Table2 />
-            <h1>No data tables</h1>
-            <p>Create a table or open a saved project.</p>
-            <button
-              className="primary"
-              onClick={() => dialog("create", "Table 1")}
-            >
-              <Plus />
-              New table
-            </button>
-            {session.canUndo && (
-              <button onClick={() => void change({ op: "undo" })}>
-                Undo last change
-              </button>
             )}
+
+            {graphNodes.length > 0 ? (
+              <>
+                <button
+                  className="family"
+                  aria-expanded={!graphsCollapsed}
+                  onClick={() => setGraphsCollapsed(!graphsCollapsed)}
+                >
+                  {graphsCollapsed ? <ChevronRight /> : <ChevronDown />}
+                  <ChartNoAxesCombined />
+                  Graphs <span>{graphNodes.length}</span>
+                </button>
+                {!graphsCollapsed && (
+                  <div className="sheets">
+                    {graphNodes.map((n) => {
+                      const st = session.nodeStates?.[n.id];
+                      const dotClass =
+                        st?.status === "failed" || st?.status === "blocked"
+                          ? "dot failed"
+                          : st?.status === "running" || st?.status === "dirty"
+                            ? "dot pending"
+                            : "dot clean";
+                      return (
+                        <button
+                          key={n.id}
+                          className={selectedNode?.id === n.id ? "active" : ""}
+                          onClick={() => setActive(n.id)}
+                          onDoubleClick={() => {
+                            setRenameTarget({ id: n.id, title: n.title });
+                            dialog("renameGraph", n.title);
+                          }}
+                        >
+                          <ChartNoAxesCombined />
+                          <span className="truncate">{n.title}</span>
+                          <em
+                            className={dotClass}
+                            aria-label={st?.status ?? "clean"}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div
+                className="family empty"
+                title="Click New graph on a data table or result sheet to build a vector graph"
+              >
+                <ChevronRight />
+                <ChartNoAxesCombined />
+                Graphs
+                <span>0</span>
+              </div>
+            )}
+
+            <SheetList
+              session={session}
+              change={change}
+              active={active}
+              select={setActive}
+            />
+          </nav>
+          <div className="sideFooter">
+            <button
+              className="shortcuts"
+              onClick={guides}
+              title="Guided tours · F1"
+            >
+              <Compass />
+              Guided tours
+            </button>
+            <button className="shortcuts" onClick={() => setShowSettings(true)}>
+              <Settings />
+              Settings &amp; updates
+            </button>
+            <button className="shortcuts" onClick={() => dialog("help")}>
+              <Keyboard />
+              Keyboard shortcuts
+            </button>
           </div>
-        )}
-      </section>
+        </aside>
+        <section className="workspace">
+          <input
+            hidden
+            ref={file}
+            type="file"
+            accept=".graphy,.pzfx,application/json,application/xml,text/xml"
+            onChange={async (e) => {
+              const f = e.currentTarget.files?.[0];
+              e.currentTarget.value = "";
+              if (f) {
+                const stem = f.name.replace(/\.(graphy|pzfx|json)$/i, "");
+                await change({
+                  op: "open",
+                  text: await f.text(),
+                  title: stem,
+                });
+              }
+            }}
+          />
+          {selectedNode &&
+          (selectedNode.payload.kind === "info" ||
+            selectedNode.payload.kind === "layout") ? (
+            <SheetEditor
+              key={selectedNode.id}
+              session={session}
+              node={selectedNode}
+              change={change}
+              notify={notify}
+            />
+          ) : activeDataNode && shape ? (
+            <article>
+              <div className="titleRow flex items-center">
+                <h1
+                  className="truncate"
+                  onDoubleClick={() => dialog("rename", activeDataNode.title)}
+                >
+                  {activeDataNode.title}
+                </h1>
+                <div className="relative">
+                  <button
+                    aria-label="Table options"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMenu(!menu);
+                    }}
+                  >
+                    <Ellipsis />
+                  </button>
+                  {menu && (
+                    <div className="pop">
+                      <button
+                        onClick={() => dialog("rename", activeDataNode.title)}
+                      >
+                        <PenLine />
+                        Rename table
+                      </button>
+                      <button onClick={() => setTools("pipeline")}>
+                        Wand · Copy pipeline
+                      </button>
+                      <button onClick={() => dialog("delete")}>
+                        <Trash2 />
+                        Delete table
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="meta ml-auto flex items-center gap-2">
+                  <div className="flex items-center gap-2 mr-1">
+                    <Table2 />
+                    {kinds[shape.kind]} table
+                    {repeat?.mode === "replicates" && (
+                      <>
+                        <b>·</b>
+                        {repeat.count}{" "}
+                        {shape.kind === "nested" ? "subcolumns" : "replicates"}
+                      </>
+                    )}
+                    {shape.kind === "survival" && " · 1 event / 0 censored"}
+                    {shape.kind === "xy" &&
+                      shape.x.scale === "date" &&
+                      " · YYYY-MM-DD"}
+                  </div>
+                </div>
+              </div>
+              <div className="sheet">
+                <Grid
+                  key={epoch + activeDataNode.id}
+                  node={activeDataNode}
+                  session={session}
+                  change={change}
+                  notify={notify}
+                  calculate={(index, row, editing) =>
+                    setFormulaState({ index, row, editing })
+                  }
+                  jumpTarget={
+                    jumpTarget && jumpTarget.tableId === activeDataNode.id
+                      ? jumpTarget
+                      : null
+                  }
+                  rename={(id, t) => {
+                    setColumn(id);
+                    dialog("header", t);
+                  }}
+                />
+              </div>
+            </article>
+          ) : activeGraphNode ? (
+            <GraphView
+              key={activeGraphNode.id}
+              node={activeGraphNode}
+              session={session}
+              change={change}
+              onSelectNode={(id) => setActive(id)}
+              onJumpToCell={(tableId, row, col) => {
+                setActive(tableId);
+                setJumpTarget({
+                  tableId,
+                  row,
+                  col,
+                  nonce: Date.now() + Math.random(),
+                });
+                notify(`Jumped to row ${row + 1}, column ${col + 1}`);
+              }}
+              onRename={(id, title) => {
+                setRenameTarget({ id, title });
+                dialog("renameGraph", title);
+              }}
+              onDelete={(id, title) => {
+                setDeleteTarget({ id, title });
+                dialog("deleteGraph");
+              }}
+              notify={notify}
+            />
+          ) : activeResultNode ? (
+            <ResultView
+              node={activeResultNode}
+              session={session}
+              onSelectNode={(id) => setActive(id)}
+              onConfigure={openConfigure}
+              onCreateGraph={(sourceId, resultId) =>
+                void change({ op: "createGraph", source: sourceId, resultId })
+              }
+              onRerun={(aid) => void change({ op: "rerunAnalysis", id: aid })}
+              onDelete={(aid, title) => {
+                setDeleteTarget({ id: aid, title });
+                dialog("deleteAnalysis");
+              }}
+              notify={notify}
+            />
+          ) : (
+            <div className="blank">
+              <Table2 />
+              <h1>No data tables</h1>
+              <p>Create a table or open a saved project.</p>
+              <button
+                className="primary"
+                onClick={() => dialog("create", "Table 1")}
+              >
+                <Plus />
+                New table
+              </button>
+              {session.canUndo && (
+                <button onClick={() => void change({ op: "undo" })}>
+                  Undo last change
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+      </Workbench>
       {tools === "pipeline" && activeDataNode && (
         <CopyDialog
           session={session}
@@ -999,6 +973,7 @@ function App() {
       {analyzeState && (
         <AnalyzeModal
           source={analyzeState.source}
+          preset={analyzeState.preset}
           editing={analyzeState.editing}
           onClose={() => setAnalyzeState(null)}
           onSubmit={change}

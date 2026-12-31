@@ -1,3 +1,6 @@
+import { createPortal } from "react-dom";
+import { GraphRibbon } from "./GraphRibbon";
+import { useSheetCommands } from "../commands";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -56,7 +59,12 @@ export function GraphView({
   const [dialog, setDialog] = useState<"style" | "publish" | "office">();
   const [loadedKey, setLoadedKey] = useState("");
   const [loadErr, setLoadErr] = useState("");
-  const [zoom, setZoom] = useState(115);
+  const [zoom, resize] = useState(100);
+  const [autoFit, setAutoFit] = useState(true);
+  const setZoom = (value: React.SetStateAction<number>) => {
+    setAutoFit(false);
+    resize(value);
+  };
   const [showInspector, setShowInspector] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredRef, setHoveredRef] = useState<RowRef | null>(null);
@@ -105,20 +113,29 @@ export function GraphView({
     });
   };
 
-  const fitToViewport = () => {
-    if (!stageRef.current || !scene) return;
-    const availW = Math.max(240, stageRef.current.clientWidth - 64);
-    const availH = Math.max(200, stageRef.current.clientHeight - 64);
-    // 1 pt = 4/3 CSS px
-    const pxW = scene.widthPt * (4 / 3);
-    const pxH = scene.heightPt * (4 / 3);
-    const best = Math.floor(Math.min(availW / pxW, availH / pxH) * 100);
-    setZoom(Math.max(50, Math.min(250, best)));
-  };
+  const fitToViewport = () => setAutoFit(true);
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!autoFit || !stage || !scene) return;
+    function fit() {
+      if (!stageRef.current || !scene) return;
+      const availW = Math.max(1, stageRef.current.clientWidth - 76);
+      const availH = Math.max(1, stageRef.current.clientHeight - 76);
+      // 1 pt = 4/3 CSS px
+      const pxW = scene.widthPt * (4 / 3);
+      const pxH = scene.heightPt * (4 / 3);
+      const best = Math.floor(Math.min(availW / pxW, availH / pxH) * 100);
+      resize(Math.max(5, Math.min(150, best)));
+    }
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [autoFit, scene]);
 
   const ready =
     scene && !loadErr && loadedKey === refreshKey && data?.status === "clean";
-  async function send(task: "copy" | "powerpoint") {
+  async function send(task: "copy" | "powerpoint" | "word") {
     if (!ready || !scene) {
       notify("Wait for the graph to finish updating.");
       return;
@@ -136,6 +153,7 @@ export function GraphView({
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       if (e.key === "Escape") setDialog(undefined);
       if (
         !native ||
@@ -154,6 +172,31 @@ export function GraphView({
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
+  function inspect(index: number) {
+    setShowInspector(true);
+    requestAnimationFrame(() =>
+      document
+        .querySelectorAll<HTMLButtonElement>(".inspTabs button")
+        [index]?.click(),
+    );
+  }
+  useSheetCommands({
+    copy: () => send("copy"),
+    powerpoint: () => send("powerpoint"),
+    word: () => send("word"),
+    style: () => setDialog("style"),
+    publish: () =>
+      ready
+        ? setDialog("publish")
+        : notify("Wait for a clean graph before exporting."),
+    plot: () => inspect(0),
+    axes: () => inspect(1),
+    series: () => inspect(2),
+    annotations: () => inspect(3),
+    in: () => setZoom((z) => Math.min(300, z + 15)),
+    out: () => setZoom((z) => Math.max(5, z - 15)),
+    actual: () => setZoom(100),
+  });
   const exportSvg = () => {
     if (!scene) return;
     const svg = sceneToSvgString(scene);
@@ -164,8 +207,23 @@ export function GraphView({
   const status = data?.status ?? nodeState?.status ?? "clean";
   const scalePx = (zoom / 100) * (4 / 3);
 
+  const portal = document.getElementById("graphFormatting");
+  const def = data?.definition;
   return (
     <article className="graphWorkspace">
+      {portal &&
+        def &&
+        data &&
+        createPortal(
+          <GraphRibbon
+            data={data}
+            ready={Boolean(ready)}
+            selected={selectedObj?.seriesId}
+            fit={fitToViewport}
+            change={handleUpdate}
+          />,
+          portal,
+        )}
       {dialog === "style" && (
         <CopyDialog
           session={session}
@@ -200,8 +258,9 @@ export function GraphView({
               </button>
             </div>
             <p>
-              Send a vector picture to the active slide or copy it to Word and
-              PowerPoint. This format does not open in Prism on double-click.
+              Insert a vector picture into the active PowerPoint slide or Word
+              document, or copy it to the clipboard. This format does not open
+              in Prism on double-click.
             </p>
             <button
               onClick={() => {
@@ -219,6 +278,15 @@ export function GraphView({
               }}
             >
               Send to PowerPoint
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDialog(undefined);
+                void send("word");
+              }}
+            >
+              Send to Word
             </button>
           </form>
         </div>
@@ -259,7 +327,7 @@ export function GraphView({
             <button
               type="button"
               aria-label="Zoom out graph"
-              onClick={() => setZoom((z) => Math.max(50, z - 15))}
+              onClick={() => setZoom((z) => Math.max(5, z - 15))}
             >
               <Minus />
             </button>

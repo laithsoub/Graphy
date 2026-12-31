@@ -46,6 +46,23 @@ const PALETTE = [
   "#4f46e5",
 ];
 
+export function seriesStyle(
+  def: GraphDefinition,
+  seriesId: string,
+  idx: number,
+): SeriesStyle {
+  return (
+    def.seriesStyles[seriesId] ?? {
+      color: PALETTE[idx % PALETTE.length],
+      shape: "circle",
+      sizePt: 4.5,
+      lineWidthPt: 1.75,
+      fillOpacity: 0.78,
+      showLine: false,
+    }
+  );
+}
+
 function parseOptionalNumber(raw: string): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -152,14 +169,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
     idx: number,
     patch: Partial<SeriesStyle>,
   ) => {
-    const cur: SeriesStyle = def.seriesStyles[seriesId] ?? {
-      color: PALETTE[idx % PALETTE.length],
-      shape: "circle",
-      sizePt: 4.5,
-      lineWidthPt: 1.75,
-      fillOpacity: 0.78,
-      showLine: false,
-    };
+    const cur = seriesStyle(def, seriesId, idx);
     commitDef({
       seriesStyles: {
         ...def.seriesStyles,
@@ -721,14 +731,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
         {tab === "series" && (
           <div className="inspSection">
             {data.series.map((s, idx) => {
-              const st: SeriesStyle = def.seriesStyles[s.id] ?? {
-                color: PALETTE[idx % PALETTE.length],
-                shape: "circle",
-                sizePt: 4.5,
-                lineWidthPt: 1.75,
-                fillOpacity: 0.78,
-                showLine: false,
-              };
+              const st = seriesStyle(def, s.id, idx);
               const isSelected = selected?.seriesId === s.id;
               return (
                 <div

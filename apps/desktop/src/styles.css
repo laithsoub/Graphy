@@ -79,7 +79,7 @@ aside {
   padding: 0 14px;
   user-select: none;
 }
-.hideNav > aside {
+.hideNav .workArea > aside {
   display: none;
 }
 .brand {
@@ -568,14 +568,14 @@ kbd {
   }
 }
 @media (max-width: 900px) {
-  main > aside,
+  .workArea > aside,
   header i {
     display: none;
   }
   header {
     padding: 0 10px;
   }
-  main.hideNav > aside {
+  main.hideNav .workArea > aside {
     display: flex;
     position: fixed;
     z-index: 9;

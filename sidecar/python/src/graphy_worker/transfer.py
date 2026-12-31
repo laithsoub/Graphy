@@ -16,7 +16,7 @@ def run(q):
         from .office import prism_registration
 
         return prism_registration(q.get("clsid", ""))
-    if task in ("copy", "powerpoint"):
+    if task in ("copy", "powerpoint", "word"):
         from .office import office
 
         return office(q)

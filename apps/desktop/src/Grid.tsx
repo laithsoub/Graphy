@@ -9,12 +9,8 @@ import {
 } from "react";
 import {
   ArrowDownToLine,
-  Clipboard,
-  Copy,
   Strikethrough,
   Trash2,
-  Undo2,
-  Redo2,
   Minus,
   Plus,
 } from "lucide-react";
@@ -29,6 +25,7 @@ import {
 } from "./model";
 import { expression } from "./FormulaEditor";
 import { rpc } from "./bridge";
+import { useSheetCommands } from "./commands";
 
 const palette = [
   ["#ebf2ff", "#315fbe"],
@@ -411,11 +408,19 @@ export function Grid({
     void change({ op: "paste", id, r: rect.r, c: rect.c, text });
     focus();
   }
-  async function copy() {
+  async function copy(cut = false) {
     try {
       const t = await rpc<string>({ op: "copy", id, rect });
       await navigator.clipboard.writeText(t);
-      notify("Copied " + rect.w * rect.h + " cells");
+      if (cut) {
+        if (!host.current || revision.current !== session.document.revision) {
+          notify(
+            "Selection copied. The sheet changed, so the original cells were kept.",
+          );
+          return;
+        }
+        await change({ op: "clear", id, rect });
+      } else notify("Copied " + rect.w * rect.h + " cells");
     } catch (e) {
       notify(String(e));
     }
@@ -483,44 +488,130 @@ export function Grid({
       edit(e.key);
     }
   }
+  const revision = useRef(session.document.revision);
+  revision.current = session.document.revision;
+  const [special, showSpecial] = useState<string>();
+  const [transpose, flip] = useState(false);
+  function pasteBlock(text: string, transposed: boolean) {
+    if (!transposed) {
+      paste(text);
+      return;
+    }
+    const rows = text
+      .replace(/\r\n?/g, "\n")
+      .replace(/\n$/, "")
+      .split("\n")
+      .map((line) => line.split("\t"));
+    const cols = rows[0].length;
+    if (rows.length * cols > 1048576 || rows.some((r) => r.length !== cols)) {
+      notify("Paste a rectangular selection of up to 1,048,576 cells.");
+      return;
+    }
+    paste(
+      Array.from({ length: cols }, (_, i) =>
+        rows.map((r) => r[i]).join("\t"),
+      ).join("\n") + "\n",
+    );
+  }
+  async function readClipboard(mode: "plain" | "special" | "transpose") {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!host.current) return;
+      if (mode === "special") {
+        flip(false);
+        showSpecial(text);
+      } else if (text) pasteBlock(text, mode === "transpose");
+    } catch {
+      if (mode === "special") showSpecial("");
+      else notify("Clipboard unavailable. Use Ctrl+V or Paste special.");
+    }
+  }
+  useSheetCommands({
+    copy: () => copy(),
+    cut: () => copy(true),
+    paste: () => readClipboard("plain"),
+    transpose: () => readClipboard("transpose"),
+    pasteSpecial: () => readClipboard("special"),
+    clear: () => action("clear"),
+    exclude: () => action("exclude"),
+    all: () => {
+      setStart({ r: 0, c: 0 });
+      setEnd({ r: rows - 1, c: cols - 1 });
+      focus();
+    },
+    row: () => {
+      setStart({ r: rect.r, c: 0 });
+      setEnd({ r: rect.r + rect.h - 1, c: cols - 1 });
+      focus();
+    },
+    column: () => {
+      setStart({ r: 0, c: rect.c });
+      setEnd({ r: rows - 1, c: rect.c + rect.w - 1 });
+      focus();
+    },
+    in: () => setZoom((z) => Math.min(150, z + 10)),
+    out: () => setZoom((z) => Math.max(70, z - 10)),
+    actual: () => setZoom(100),
+  });
   const [value, ex] = get(start.r, start.c);
   const address = letters(start.c) + (start.r + 1);
   return (
     <>
+      {special !== undefined && (
+        <div
+          className="shade"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              showSpecial(undefined);
+              focus();
+            }
+          }}
+        >
+          <form
+            role="dialog"
+            aria-label="Paste special"
+            onSubmit={(e) => {
+              e.preventDefault();
+              pasteBlock(special, transpose);
+              showSpecial(undefined);
+            }}
+          >
+            <h2>Paste special</h2>
+            <label>
+              Tab-separated values
+              <textarea
+                rows={7}
+                autoFocus
+                value={special}
+                onChange={(e) => showSpecial(e.target.value)}
+              />
+            </label>
+            <label className="checkRow">
+              <input
+                type="checkbox"
+                checked={transpose}
+                onChange={(e) => flip(e.target.checked)}
+              />
+              Transpose rows and columns
+            </label>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  showSpecial(undefined);
+                  focus();
+                }}
+              >
+                Cancel
+              </button>
+              <button className="primary" disabled={!special}>
+                Paste values
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
       <div className="tools flex items-center">
-        <button
-          aria-label="Undo"
-          title="Undo · Ctrl+Z"
-          disabled={!session.canUndo}
-          onClick={() => action("undo")}
-        >
-          <Undo2 />
-        </button>
-        <button
-          aria-label="Redo"
-          title="Redo · Ctrl+Y"
-          disabled={!session.canRedo}
-          onClick={() => action("redo")}
-        >
-          <Redo2 />
-        </button>
-        <i />
-        <button onClick={() => void copy()}>
-          <Copy />
-          Copy
-        </button>
-        <button
-          onClick={() =>
-            navigator.clipboard
-              .readText()
-              .then(paste)
-              .catch(() => notify("Select a cell and use Ctrl+V to paste."))
-          }
-        >
-          <Clipboard />
-          Paste
-        </button>
-        <i />
         <button
           title="Toggle exclusion · Ctrl+E"
           onClick={() => action("exclude")}

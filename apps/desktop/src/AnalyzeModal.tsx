@@ -10,6 +10,7 @@ import {
 
 type Props = {
   source: DataNode;
+  preset?: string;
   editing?: {
     analysisId: string;
     title: string;
@@ -19,11 +20,20 @@ type Props = {
   onSubmit: (cmd: Record<string, unknown>) => Promise<boolean>;
 };
 
-export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
+export function AnalyzeModal({
+  source,
+  preset,
+  editing,
+  onClose,
+  onSubmit,
+}: Props) {
   const schema = source.payload.table.schema;
   const available = ANALYSIS_CATALOG.filter((a) => a.schema === schema.kind);
   const initialOp =
-    editing?.definition.operation ?? available[0]?.operation ?? "";
+    editing?.definition.operation ??
+    available.find((a) => a.operation === preset)?.operation ??
+    available[0]?.operation ??
+    "";
   const [operation, setOperation] = useState(initialOp);
   const spec = available.find((a) => a.operation === operation) ?? available[0];
   const initOpts =
@@ -159,7 +169,9 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
     Number(initOpts.controlColumn ?? 0),
   );
   const [rocPatIdx, setRocPatIdx] = useState(
-    Number(initOpts.patientColumn ?? Math.min(1, Math.max(0, colList.length - 1))),
+    Number(
+      initOpts.patientColumn ?? Math.min(1, Math.max(0, colList.length - 1)),
+    ),
   );
   const [rocDirection, setRocDirection] = useState(
     String(initOpts.direction ?? "higher"),
@@ -265,7 +277,11 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
       case "variables.pca":
         return { columns: chosen, standardize };
       case "variables.linear":
-        return { columns: chosen, response, ...(refs ? { references: refs } : {}) };
+        return {
+          columns: chosen,
+          response,
+          ...(refs ? { references: refs } : {}),
+        };
       case "variables.logistic":
         return {
           columns: chosen,
@@ -393,7 +409,10 @@ export function AnalyzeModal({ source, editing, onClose, onSubmit }: Props) {
       case "xy.area_under_curve":
         return {
           baseline: Number(aucBaseline) || 0,
-          ignorePeaksBelow: Math.max(0, Math.min(0.99, (Number(aucIgnorePct) || 0) / 100)),
+          ignorePeaksBelow: Math.max(
+            0,
+            Math.min(0.99, (Number(aucIgnorePct) || 0) / 100),
+          ),
         };
       default:
         return {};

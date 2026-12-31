@@ -1,3 +1,4 @@
+import { useSheetCommands } from "./commands";
 import { useEffect, useRef, useState } from "react";
 import {
   Plus,
@@ -340,6 +341,21 @@ function Composer({
     arrange(next);
     pick(next.length - 1);
   }
+  useSheetCommands({
+    arrange: () => arrange(data.panels),
+    duplicate: () =>
+      panel ? add(panel.graph) : notify("Select a graph panel to duplicate."),
+    addPage: () => {
+      if (data.pages < 64) {
+        update({ pages: data.pages + 1 });
+        turn(data.pages);
+      } else notify("This layout already has 64 pages.");
+    },
+    publish: () =>
+      ready
+        ? show(true)
+        : notify("Add a graph and wait for it to update before export."),
+  });
   return (
     <div className="composition">
       <div className="pageArea">
@@ -590,18 +606,6 @@ export function SheetEditor({
         />
         <button
           className="ml-auto"
-          disabled={!session.canUndo}
-          onClick={() => change({ op: "undo" })}
-        >
-          Undo
-        </button>
-        <button
-          disabled={!session.canRedo}
-          onClick={() => change({ op: "redo" })}
-        >
-          Redo
-        </button>
-        <button
           aria-label="Delete sheet"
           onClick={() => change({ op: "delete", id: node.id })}
         >

@@ -59,7 +59,7 @@ pub fn run(app: &tauri::AppHandle, host: &AppHost, mut request: Value) -> Result
             }
             request["path"] = json!(path);
         }
-        "copy" | "powerpoint" | "detect" => {}
+        "copy" | "powerpoint" | "word" | "detect" => {}
         _ => return Err("Unsupported operation.".into()),
     }
     let resource = app.path().resource_dir().ok();
