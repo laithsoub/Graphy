@@ -2,7 +2,7 @@
 
 [Handover](../../HANDOVER.md) · [Acceptance checklist](review.md#phase-5-acceptance--windows-office-and-prism)
 
-**0.9.0 status** — A graph or layout goes into PowerPoint and Word as an OLE object (`Graphy.Graph.1`, class `614a0554-f878-4e18-ab53-f3bf1bbd26d1`, never change it). It holds the project behind that graph and an EMF picture.
+**Status since 0.9.0** — A graph or layout goes into PowerPoint and Word as an OLE object (`Graphy.Graph.1`, class `614a0554-f878-4e18-ab53-f3bf1bbd26d1`, never change it). It holds the project behind that graph and an EMF picture.
 
 - **Transfer.** [documents.rs](../../apps/desktop/src-tauri/src/documents.rs) packs the graph with its tables and analyses. [crates/office](../../crates/office) puts it on the clipboard, object before picture, and drives PowerPoint or Word through COM without PowerShell.
 - **Double-click.** Windows starts `graphy.exe -Embedding`. That process edits only this graph, stores every finished change in the document and ends with its window. The document usually hands over the graph before the window has loaded, so the window asks for it at startup.

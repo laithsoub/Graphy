@@ -9,10 +9,10 @@ import {
   Trash2,
 } from "lucide-react";
 import type {
-  AxisBreak,
   AxisScale,
   AxisSpec,
   ErrorBarMode,
+  Guide,
   GraphDataPayload,
   GraphDefinition,
   Input,
@@ -22,7 +22,10 @@ import type {
   SeriesStyle,
   SignificanceBracketSpec,
 } from "../model";
-import type { SelectableObject } from "./scene";
+import { canSplitAxes, guideAxes, rightSeries, type SelectableObject } from "./scene";
+import { rpc } from "../bridge";
+import { NumberField, SlideField, TextField } from "../Fields";
+import { GuideForm } from "./GuideForm";
 import { placeOf, PLOTS, plotsFor } from "./drawings";
 
 export type InspectorTab = "plot" | "axes" | "series" | "annotations";
@@ -64,22 +67,133 @@ export function seriesStyle(
   );
 }
 
-function parseOptionalNumber(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const v = Number(trimmed);
-  return Number.isFinite(v) ? v : null;
+/** Moves a data set to the other Y axis. The right axis takes its title from the first one. */
+export function onRightAxis(data: GraphDataPayload, def: GraphDefinition, id: string, on: boolean): Partial<GraphDefinition> {
+  const index = data.series.findIndex((s) => s.id === id);
+  const style = { ...seriesStyle(def, id, index), rightAxis: on || undefined };
+  return {
+    seriesStyles: { ...def.seriesStyles, [id]: style },
+    rightAxis: on ? (def.rightAxis ?? { ...emptyAxis, title: data.series[index].title }) : def.rightAxis,
+  };
+}
+
+const emptyAxis: AxisSpec = { title: "", scale: "linear", min: null, max: null, breaks: [], showGrid: false };
+
+/** Title, scale, range and breaks of one axis. */
+function AxisFields({
+  name,
+  axis,
+  scaled,
+  change,
+}: {
+  name: string;
+  axis: AxisSpec;
+  scaled: boolean;
+  change: (patch: Partial<AxisSpec>) => void;
+}) {
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [start, end] = [Number(from), Number(to)];
+  const ready =
+    !!from.trim() &&
+    !!to.trim() &&
+    start < end &&
+    (axis.scale === "linear" || start > 0) &&
+    axis.breaks.every((b) => end <= b.start || start >= b.end);
+  return (
+    <>
+      <div className="inspDivider">{name} axis</div>
+      <label>
+        {name} axis title
+        <TextField value={axis.title} settle={(title) => change({ title })} />
+      </label>
+      {scaled && (
+        <>
+          <label>
+            {name} scale
+            <select
+              aria-label={`${name} Scale`}
+              value={axis.scale}
+              onChange={(e) => change({ scale: e.target.value as AxisScale })}
+            >
+              <option value="linear">Linear</option>
+              <option value="log10">Log 10</option>
+              <option value="log2">Log 2</option>
+            </select>
+          </label>
+          <div className="inspRow2">
+            <label>
+              Min
+              <NumberField optional placeholder="Auto" value={axis.min ?? null} settle={(min) => change({ min })} />
+            </label>
+            <label>
+              Max
+              <NumberField optional placeholder="Auto" value={axis.max ?? null} settle={(max) => change({ max })} />
+            </label>
+          </div>
+          {name !== "Right Y" && (
+            <label className="checkRow">
+              <input type="checkbox" checked={axis.showGrid} onChange={(e) => change({ showGrid: e.target.checked })} />
+              Show {name} gridlines
+            </label>
+          )}
+          <div className="breakBox">
+            <span className="subLabel">{name} axis breaks</span>
+            {axis.breaks.map((b, idx) => (
+              <div key={idx} className="breakChip">
+                <span>
+                  {b.start} ∥ {b.end}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${name} break`}
+                  onClick={() => change({ breaks: axis.breaks.filter((_, i) => i !== idx) })}
+                >
+                  <Trash2 />
+                </button>
+              </div>
+            ))}
+            <div className="breakAdd">
+              <input
+                type="number"
+                step="any"
+                placeholder="Start"
+                aria-label={`${name} break start`}
+                value={from}
+                onChange={(e) => setFrom(e.target.value)}
+              />
+              <input
+                type="number"
+                step="any"
+                placeholder="End"
+                aria-label={`${name} break end`}
+                value={to}
+                onChange={(e) => setTo(e.target.value)}
+              />
+              <button
+                type="button"
+                aria-label={`Add ${name} break`}
+                title={ready ? "Hide this range" : "Enter the start and end of the range to hide"}
+                disabled={!ready}
+                onClick={() => {
+                  change({ breaks: [...axis.breaks, { start, end, gapPt: 10 }] });
+                  setFrom("");
+                  setTo("");
+                }}
+              >
+                <Plus />
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </>
+  );
 }
 
 export function GraphInspector({ data, selected, onUpdate }: Props) {
   const def = data.definition;
   const [tab, setTab] = useState<InspectorTab>("plot");
-
-  // Local draft inputs for adding axis breaks
-  const [yBreakStart, setYBreakStart] = useState("");
-  const [yBreakEnd, setYBreakEnd] = useState("");
-  const [xBreakStart, setXBreakStart] = useState("");
-  const [xBreakEnd, setXBreakEnd] = useState("");
 
   // Local draft inputs for adding scalar hooks
   const [hookResultId, setHookResultId] = useState(
@@ -97,13 +211,14 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
 
   useEffect(() => {
     if (!selected) return;
-    if (selected.kind === "xAxis" || selected.kind === "yAxis") setTab("axes");
+    if (["xAxis", "yAxis", "rightAxis"].includes(selected.kind)) setTab("axes");
     else if (
       selected.kind === "series" ||
       selected.kind === "point" ||
       selected.kind === "legend"
     )
       setTab("series");
+    else if (selected.kind === "guide") setTab("axes");
     else if (selected.kind === "hook" || selected.kind === "bracket")
       setTab("annotations");
     else if (selected.kind === "title") setTab("plot");
@@ -123,8 +238,8 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
     void onUpdate({ ...def, ...patch }, nextInputs);
   };
 
-  const updateAxis = (which: "xAxis" | "yAxis", patch: Partial<AxisSpec>) => {
-    const nextAxis: AxisSpec = { ...def[which], ...patch };
+  const updateAxis = (which: "xAxis" | "yAxis" | "rightAxis", patch: Partial<AxisSpec>) => {
+    const nextAxis: AxisSpec = { ...emptyAxis, ...def[which], ...patch };
     // Clear invalid <=0 manual bounds/breaks automatically when switching to log scale
     if (nextAxis.scale !== "linear") {
       if (nextAxis.min != null && nextAxis.min <= 0) nextAxis.min = null;
@@ -134,35 +249,6 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
       );
     }
     commitDef({ [which]: nextAxis });
-  };
-
-  const addBreak = (
-    which: "xAxis" | "yAxis",
-    startRaw: string,
-    endRaw: string,
-  ) => {
-    const s = Number(startRaw);
-    const e = Number(endRaw);
-    if (!Number.isFinite(s) || !Number.isFinite(e) || s >= e) return;
-    const axis = def[which];
-    if (axis.scale !== "linear" && s <= 0) return;
-    const nextBreaks: AxisBreak[] = [
-      ...axis.breaks,
-      { start: s, end: e, gapPt: 10 },
-    ];
-    updateAxis(which, { breaks: nextBreaks });
-    if (which === "yAxis") {
-      setYBreakStart("");
-      setYBreakEnd("");
-    } else {
-      setXBreakStart("");
-      setXBreakEnd("");
-    }
-  };
-
-  const removeBreak = (which: "xAxis" | "yAxis", idx: number) => {
-    const nextBreaks = def[which].breaks.filter((_, i) => i !== idx);
-    updateAxis(which, { breaks: nextBreaks });
   };
 
   const updateSeriesStyle = (
@@ -281,6 +367,11 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
     });
   };
 
+  const result = data.schemaKind === "result";
+  const sideways = def.plotType === "forest";
+  const lineAxes = guideAxes(data, def);
+  const named = result || data.schemaKind === "multipleVariables";
+
   return (
     <aside className="graphInspector" aria-label="Graph inspector">
       <div className="inspTabs">
@@ -369,6 +460,37 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                 Kaplan–Meier curve. Each vertical tick marks a censored
                 observation.
               </p>
+            ) : result ? (
+              <>
+                <div className="inspDivider">{data.figure || "Graph of results"}</div>
+                {(data.views?.length ?? 0) > 1 && (
+                  <label>
+                    Show
+                    <select
+                      aria-label="What to draw"
+                      value={def.resultView ?? data.views![0].id}
+                      onChange={async (e) => {
+                        const resultView = e.target.value;
+                        // Another view has its own axis titles and ranges.
+                        const { figure } = await rpc<{ figure: GraphDataPayload | null }>({
+                          op: "getFigure",
+                          id: data.sourceId,
+                          view: resultView,
+                        }).catch(() => ({ figure: null }));
+                        const fresh = figure?.definition;
+                        if (fresh) commitDef({ resultView, xAxis: fresh.xAxis, yAxis: fresh.yAxis, showPoints: fresh.showPoints });
+                      }}
+                    >
+                      {data.views!.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <p>It follows the results. Calculate them again and the graph changes too.</p>
+              </>
             ) : (
               <>
                 <label>
@@ -408,14 +530,14 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
             )}
             <label>
               Graph title
-              <input
+              <TextField
                 value={def.title}
-                onChange={(e) => commitDef({ title: e.target.value })}
+                settle={(title) => commitDef({ title })}
                 placeholder="Optional figure title"
               />
             </label>
 
-            {data.schemaKind !== "multipleVariables" && (
+            {data.schemaKind !== "multipleVariables" && !sideways && !data.binWidth && (
               <label className="checkRow">
                 <input
                   type="checkbox"
@@ -424,7 +546,26 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                 />
                 {data.schemaKind === "survival"
                   ? "Show censor ticks"
-                  : "Overlay individual data points"}
+                  : "Show every value as a point"}
+              </label>
+            )}
+
+            {named && !sideways && !data.binWidth && (
+              <label>
+                Names on points
+                <select
+                  aria-label="Names on points"
+                  value={def.pointLabels ?? 0}
+                  onChange={(e) => commitDef({ pointLabels: Number(e.target.value) })}
+                >
+                  {[...new Set([0, 5, 10, 20, 50, 200, def.pointLabels ?? 0])]
+                    .sort((a, b) => a - b)
+                    .map((n) => (
+                      <option key={n} value={n}>
+                        {n ? `The ${n} that stand out most` : "None"}
+                      </option>
+                    ))}
+                </select>
               </label>
             )}
 
@@ -435,7 +576,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                   checked={def.showCurve}
                   onChange={(e) => commitDef({ showCurve: e.target.checked })}
                 />
-                Show linked regression curve &amp; 95% band
+                Show the fitted curve
               </label>
             )}
 
@@ -452,45 +593,33 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
             <div className="inspRow2">
               <label>
                 Width (pt)
-                <input
-                  type="number"
+                <NumberField
                   min={200}
                   max={2400}
                   step={10}
                   value={def.widthPt}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (v >= 200 && v <= 2400) commitDef({ widthPt: v });
-                  }}
+                  settle={(v) => v && commitDef({ widthPt: v })}
                 />
               </label>
               <label>
                 Height (pt)
-                <input
-                  type="number"
+                <NumberField
                   min={140}
                   max={2400}
                   step={10}
                   value={def.heightPt}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (v >= 140 && v <= 2400) commitDef({ heightPt: v });
-                  }}
+                  settle={(v) => v && commitDef({ heightPt: v })}
                 />
               </label>
             </div>
             <label>
               Font size (pt)
-              <input
-                type="number"
+              <NumberField
                 min={7}
                 max={24}
                 step={0.5}
                 value={def.fontSizePt}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (v >= 7 && v <= 24) commitDef({ fontSizePt: v });
-                }}
+                settle={(v) => v && commitDef({ fontSizePt: v })}
               />
             </label>
           </div>
@@ -498,226 +627,76 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
 
         {tab === "axes" && (
           <div className="inspSection">
-            <div className="inspDivider">Y Axis</div>
-            <label>
-              Y Axis title
-              <input
-                value={def.yAxis.title}
-                onChange={(e) => updateAxis("yAxis", { title: e.target.value })}
+            <AxisFields
+              name="Y"
+              axis={def.yAxis}
+              scaled={data.schemaKind !== "survival" && !(result && sideways)}
+              change={(patch) => updateAxis("yAxis", patch)}
+            />
+            {rightSeries(data, def).length > 0 && (
+              <AxisFields
+                name="Right Y"
+                axis={{ ...emptyAxis, ...def.rightAxis }}
+                scaled
+                change={(patch) => updateAxis("rightAxis", patch)}
               />
-            </label>
-            {data.schemaKind !== "survival" && (
-              <>
-                <label>
-                  Y Scale
-                  <select
-                    aria-label="Y Scale"
-                    value={def.yAxis.scale}
-                    onChange={(e) =>
-                      updateAxis("yAxis", {
-                        scale: e.target.value as AxisScale,
-                      })
-                    }
-                  >
-                    <option value="linear">Linear</option>
-                    <option value="log10">Log 10</option>
-                    <option value="log2">Log 2</option>
-                  </select>
-                </label>
-                <div className="inspRow2">
-                  <label>
-                    Min
-                    <input
-                      type="number"
-                      step="any"
-                      placeholder="Auto"
-                      value={def.yAxis.min ?? ""}
-                      onChange={(e) =>
-                        updateAxis("yAxis", {
-                          min: parseOptionalNumber(e.target.value),
-                        })
-                      }
-                    />
-                  </label>
-                  <label>
-                    Max
-                    <input
-                      type="number"
-                      step="any"
-                      placeholder="Auto"
-                      value={def.yAxis.max ?? ""}
-                      onChange={(e) =>
-                        updateAxis("yAxis", {
-                          max: parseOptionalNumber(e.target.value),
-                        })
-                      }
-                    />
-                  </label>
-                </div>
-                <label className="checkRow">
-                  <input
-                    type="checkbox"
-                    checked={def.yAxis.showGrid}
-                    onChange={(e) =>
-                      updateAxis("yAxis", { showGrid: e.target.checked })
-                    }
-                  />
-                  Show Y gridlines
-                </label>
-
-                <div className="breakBox">
-                  <span className="subLabel">Y Axis breaks</span>
-                  {def.yAxis.breaks.map((b, idx) => (
-                    <div key={idx} className="breakChip">
-                      <span>
-                        {b.start} ∥ {b.end}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label="Remove Y break"
-                        onClick={() => removeBreak("yAxis", idx)}
-                      >
-                        <Trash2 />
-                      </button>
-                    </div>
-                  ))}
-                  <div className="breakAdd">
-                    <input
-                      type="number"
-                      step="any"
-                      placeholder="Start"
-                      aria-label="Y break start"
-                      value={yBreakStart}
-                      onChange={(e) => setYBreakStart(e.target.value)}
-                    />
-                    <input
-                      type="number"
-                      step="any"
-                      placeholder="End"
-                      aria-label="Y break end"
-                      value={yBreakEnd}
-                      onChange={(e) => setYBreakEnd(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      aria-label="Add Y break"
-                      onClick={() => addBreak("yAxis", yBreakStart, yBreakEnd)}
-                    >
-                      <Plus />
-                    </button>
-                  </div>
-                </div>
-              </>
             )}
-            <div className="inspDivider">X Axis</div>
-            <label>
-              X Axis title
-              <input
-                value={def.xAxis.title}
-                onChange={(e) => updateAxis("xAxis", { title: e.target.value })}
-              />
-            </label>
-            {(data.schemaKind === "xy" ||
-              data.schemaKind === "multipleVariables") && (
+            <AxisFields
+              name="X"
+              axis={def.xAxis}
+              scaled={["xy", "multipleVariables", "result"].includes(data.schemaKind)}
+              change={(patch) => updateAxis("xAxis", patch)}
+            />
+            {lineAxes.length > 0 && (
               <>
-                <label>
-                  X Scale
-                  <select
-                    aria-label="X Scale"
-                    value={def.xAxis.scale}
-                    onChange={(e) =>
-                      updateAxis("xAxis", {
-                        scale: e.target.value as AxisScale,
-                      })
-                    }
-                  >
-                    <option value="linear">Linear</option>
-                    <option value="log10">Log 10</option>
-                    <option value="log2">Log 2</option>
-                  </select>
-                </label>
-                <div className="inspRow2">
-                  <label>
-                    Min
+                <div className="inspDivider">Reference lines</div>
+                {!!data.guides?.length && (
+                  <label className="checkRow">
                     <input
-                      type="number"
-                      step="any"
-                      placeholder="Auto"
-                      value={def.xAxis.min ?? ""}
-                      onChange={(e) =>
-                        updateAxis("xAxis", {
-                          min: parseOptionalNumber(e.target.value),
-                        })
-                      }
+                      type="checkbox"
+                      checked={def.showGuides !== false}
+                      onChange={(e) => commitDef({ showGuides: e.target.checked })}
                     />
+                    Show the lines of this result
                   </label>
-                  <label>
-                    Max
-                    <input
-                      type="number"
-                      step="any"
-                      placeholder="Auto"
-                      value={def.xAxis.max ?? ""}
-                      onChange={(e) =>
-                        updateAxis("xAxis", {
-                          max: parseOptionalNumber(e.target.value),
-                        })
-                      }
-                    />
-                  </label>
-                </div>
-                <label className="checkRow">
-                  <input
-                    type="checkbox"
-                    checked={def.xAxis.showGrid}
-                    onChange={(e) =>
-                      updateAxis("xAxis", { showGrid: e.target.checked })
-                    }
-                  />
-                  Show X gridlines
-                </label>
-                <div className="breakBox">
-                  <span className="subLabel">X Axis breaks</span>
-                  {def.xAxis.breaks.map((b, idx) => (
-                    <div key={idx} className="breakChip">
-                      <span>
-                        {b.start} ∥ {b.end}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label="Remove X break"
-                        onClick={() => removeBreak("xAxis", idx)}
-                      >
-                        <Trash2 />
-                      </button>
+                )}
+                {(def.guides ?? []).map((g) => {
+                  const patch = (p: Partial<Guide>) =>
+                    commitDef({ guides: def.guides!.map((x) => (x.id === g.id ? { ...x, ...p } : x)) });
+                  return (
+                    <div key={g.id} className={`seriesCard${selected?.guideId === g.id ? " selected" : ""}`}>
+                      <div className="seriesCardHead">
+                        <SlideField type="color" aria-label="Line color" value={g.color} settle={(color) => patch({ color })} />
+                        <strong>
+                          {g.axis.toUpperCase()} = {g.value}
+                        </strong>
+                        <button
+                          type="button"
+                          className="ml-auto"
+                          aria-label="Remove line"
+                          onClick={() => commitDef({ guides: def.guides!.filter((x) => x.id !== g.id) })}
+                        >
+                          <Trash2 />
+                        </button>
+                      </div>
+                      <div className="inspRow2">
+                        <label>
+                          Value
+                          <NumberField value={g.value} settle={(value) => value !== null && patch({ value })} />
+                        </label>
+                        <label>
+                          Label
+                          <TextField maxLength={100} value={g.label} settle={(label) => patch({ label })} />
+                        </label>
+                      </div>
+                      <label className="checkRow">
+                        <input type="checkbox" checked={g.dashed} onChange={(e) => patch({ dashed: e.target.checked })} />
+                        Dashed
+                      </label>
                     </div>
-                  ))}
-                  <div className="breakAdd">
-                    <input
-                      type="number"
-                      step="any"
-                      placeholder="Start"
-                      aria-label="X break start"
-                      value={xBreakStart}
-                      onChange={(e) => setXBreakStart(e.target.value)}
-                    />
-                    <input
-                      type="number"
-                      step="any"
-                      placeholder="End"
-                      aria-label="X break end"
-                      value={xBreakEnd}
-                      onChange={(e) => setXBreakEnd(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      aria-label="Add X break"
-                      onClick={() => addBreak("xAxis", xBreakStart, xBreakEnd)}
-                    >
-                      <Plus />
-                    </button>
-                  </div>
-                </div>
+                  );
+                })}
+                <GuideForm axes={lineAxes} add={(g) => commitDef({ guides: [...(def.guides ?? []), g] })} />
               </>
             )}
           </div>
@@ -734,13 +713,11 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                   className={`seriesCard${isSelected ? " selected" : ""}`}
                 >
                   <div className="seriesCardHead">
-                    <input
+                    <SlideField
                       type="color"
                       aria-label={`Color for ${s.title}`}
                       value={st.color}
-                      onChange={(e) =>
-                        updateSeriesStyle(s.id, idx, { color: e.target.value })
-                      }
+                      settle={(color) => updateSeriesStyle(s.id, idx, { color })}
                     />
                     <strong className="truncate">{s.title}</strong>
                     <span className="dimCount">{s.points.length} pts</span>
@@ -764,33 +741,24 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                     </label>
                     <label>
                       Size (pt)
-                      <input
-                        type="number"
+                      <NumberField
                         min={2}
                         max={12}
                         step={0.5}
                         value={st.sizePt}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (v >= 2 && v <= 12)
-                            updateSeriesStyle(s.id, idx, { sizePt: v });
-                        }}
+                        settle={(v) => v && updateSeriesStyle(s.id, idx, { sizePt: v })}
                       />
                     </label>
                   </div>
                   <label>
                     Opacity ({Math.round(st.fillOpacity * 100)}%)
-                    <input
+                    <SlideField
                       type="range"
                       min={0.2}
                       max={1}
                       step={0.05}
-                      value={st.fillOpacity}
-                      onChange={(e) =>
-                        updateSeriesStyle(s.id, idx, {
-                          fillOpacity: Number(e.target.value),
-                        })
-                      }
+                      value={String(st.fillOpacity)}
+                      settle={(v) => updateSeriesStyle(s.id, idx, { fillOpacity: Number(v) })}
                     />
                   </label>
                   {data.schemaKind === "xy" && (
@@ -804,7 +772,18 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                           })
                         }
                       />
-                      Connect series means
+                      Connect the means
+                    </label>
+                  )}
+                  {canSplitAxes(data, def) && (
+                    <label className="checkRow">
+                      <input
+                        type="checkbox"
+                        checked={!!st.rightAxis}
+                        disabled={!st.rightAxis && rightSeries(data, def).length + 1 >= data.series.length}
+                        onChange={(e) => commitDef(onRightAxis(data, def, s.id, e.target.checked))}
+                      />
+                      Use the right Y axis
                     </label>
                   )}
                 </div>
@@ -832,7 +811,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                       {resolved?.formattedValue ?? "—"}
                     </strong>
                     {resolved?.stale && (
-                      <span className="badge stale">stale</span>
+                      <span className="badge stale">updating</span>
                     )}
                     <button
                       type="button"
@@ -845,44 +824,32 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                   </div>
                   <label>
                     Prefix
-                    <input
+                    <TextField
                       value={hook.labelPrefix}
-                      onChange={(e) =>
-                        updateScalarHook(hook.id, {
-                          labelPrefix: e.target.value,
-                        })
-                      }
+                      settle={(labelPrefix) => updateScalarHook(hook.id, { labelPrefix })}
                     />
                   </label>
                   <div className="inspRow2">
                     <label>
                       X ({Math.round(hook.xFrac * 100)}%)
-                      <input
+                      <SlideField
                         type="range"
                         min={0.05}
                         max={0.95}
                         step={0.02}
-                        value={hook.xFrac}
-                        onChange={(e) =>
-                          updateScalarHook(hook.id, {
-                            xFrac: Number(e.target.value),
-                          })
-                        }
+                        value={String(hook.xFrac)}
+                        settle={(v) => updateScalarHook(hook.id, { xFrac: Number(v) })}
                       />
                     </label>
                     <label>
                       Y ({Math.round(hook.yFrac * 100)}%)
-                      <input
+                      <SlideField
                         type="range"
                         min={0.05}
                         max={0.95}
                         step={0.02}
-                        value={hook.yFrac}
-                        onChange={(e) =>
-                          updateScalarHook(hook.id, {
-                            yFrac: Number(e.target.value),
-                          })
-                        }
+                        value={String(hook.yFrac)}
+                        settle={(v) => updateScalarHook(hook.id, { yFrac: Number(v) })}
                       />
                     </label>
                   </div>
@@ -948,7 +915,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
               </p>
             )}
 
-            <div className="inspDivider">Comparison brackets</div>
+            {!result && <div className="inspDivider">Comparison brackets</div>}
             {def.brackets.map((br) => {
               const resolved = data.resolvedBrackets.find(
                 (b) => b.id === br.id,
@@ -977,34 +944,28 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
                   {!br.resultSlot && (
                     <label>
                       Label
-                      <input
+                      <TextField
                         value={br.label}
-                        onChange={(e) =>
-                          updateBracket(br.id, { label: e.target.value })
-                        }
+                        settle={(label) => updateBracket(br.id, { label })}
                       />
                     </label>
                   )}
                   <label>
                     Height offset ({Math.round(br.yOffsetPt)} pt)
-                    <input
+                    <SlideField
                       type="range"
                       min={10}
                       max={140}
                       step={2}
-                      value={br.yOffsetPt}
-                      onChange={(e) =>
-                        updateBracket(br.id, {
-                          yOffsetPt: Number(e.target.value),
-                        })
-                      }
+                      value={String(br.yOffsetPt)}
+                      settle={(v) => updateBracket(br.id, { yOffsetPt: Number(v) })}
                     />
                   </label>
                 </div>
               );
             })}
 
-            {data.availableResults.some((r) => r.comparisons.length > 0) && (
+            {!result && data.availableResults.some((r) => r.comparisons.length > 0) && (
               <div className="breakBox">
                 <span className="subLabel">
                   From your results
@@ -1037,7 +998,7 @@ export function GraphInspector({ data, selected, onUpdate }: Props) {
               </div>
             )}
 
-            {data.categories.length >= 2 && (
+            {!result && data.categories.length >= 2 && (
               <div className="breakBox">
                 <span className="subLabel">Your own bracket</span>
                 <div className="inspRow2">

@@ -201,7 +201,7 @@ export type Drawing = {
   italic: boolean;
   dashed: boolean;
 };
-export type PlotType = "scatter" | "bar" | "box" | "violin" | "bubble" | "pie" | "stackedBar" | "donut" | "area" | "beforeAfter" | "heatMap";
+export type PlotType = "scatter" | "bar" | "box" | "violin" | "bubble" | "pie" | "stackedBar" | "donut" | "area" | "beforeAfter" | "heatMap" | "forest";
 export type ErrorBarMode = "none" | "sd" | "sem" | "ci95" | "range";
 export type AxisScale = "linear" | "log10" | "log2";
 export type MarkerShape = "circle" | "square" | "triangle" | "diamond";
@@ -228,6 +228,7 @@ export type SeriesStyle = {
   lineWidthPt: number;
   fillOpacity: number;
   showLine: boolean;
+  rightAxis?: boolean;
 };
 
 export type ScalarHookSpec = {
@@ -246,7 +247,19 @@ export type SignificanceBracketSpec = {
   label: string;
   yOffsetPt: number;
   resultSlot?: string | null;
+  seriesA?: string | null;
+  seriesB?: string | null;
   comparisonKey?: string | null;
+};
+
+/** A straight line across the plot at one value of an axis. */
+export type Guide = {
+  id: string;
+  axis: "x" | "y";
+  value: number;
+  label: string;
+  color: string;
+  dashed: boolean;
 };
 
 export type GraphDefinition = {
@@ -265,9 +278,18 @@ export type GraphDefinition = {
   fontSizePt: number;
   xAxis: AxisSpec;
   yAxis: AxisSpec;
+  rightAxis?: AxisSpec | null;
   seriesStyles: Record<string, SeriesStyle>;
   scalarHooks: ScalarHookSpec[];
   brackets: SignificanceBracketSpec[];
   pValueLabels?: boolean;
   drawings?: Drawing[];
+  /** Reference lines added by hand. */
+  guides?: Guide[];
+  /** False hides the reference lines that come with a graph of a result. */
+  showGuides?: boolean;
+  /** How many points carry their name, the most extreme first. */
+  pointLabels?: number;
+  /** Which view of a result is drawn. Absent for the first one. */
+  resultView?: string;
 };

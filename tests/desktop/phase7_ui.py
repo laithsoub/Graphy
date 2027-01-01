@@ -1,7 +1,6 @@
 """Phase 7 toolbar, parameter validation and results from Rust/Python projects."""
 
 import os
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
@@ -54,8 +53,8 @@ with sync_playwright() as pw:
     if directory := os.getenv("GRAPHY_TEST_EXPORT_DIR"):
         page.set_viewport_size({"width": 1340, "height": 815})
         for operation, title in [
-            ("xy.calculus", "Moving mean"),
-            ("column.frequency", "Frequency distribution"),
+            ("xy.calculus", "Smoothed curve"),
+            ("column.frequency", "Histogram"),
             ("column.qq", "Normal Q–Q plot"),
             ("column.agreement", "Bland–Altman plot"),
             ("variables.parallel", "Parallel analysis"),
@@ -68,17 +67,13 @@ with sync_playwright() as pw:
             image = page.get_by_role("img", name=title, exact=True)
             expect(image).to_be_visible()
             if operation == "xy.calculus":
-                page.get_by_label("XY result").select_option("6")
+                page.get_by_label("What to draw").select_option("derivative")
                 expect(image).to_contain_text("dY/dX")
-                page.get_by_label("Plot sample").select_option("b")
-            with page.expect_download() as downloaded:
-                click("SVG")
-            svg = downloaded.value.path().read_text()
-            assert (
-                ET.fromstring(svg).tag.endswith("svg")
-                and "NaN" not in svg
-                and "Infinity" not in svg
-            )
+            click("Make this a graph")
+            graph = page.locator("svg.graphSvg")
+            expect(graph).to_contain_text(title)
+            svg = graph.inner_html()
+            assert "NaN" not in svg and "Infinity" not in svg
     assert not errors, errors
     browser.close()
     print("Phase 7 UI passed")

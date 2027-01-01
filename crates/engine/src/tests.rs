@@ -398,6 +398,8 @@ fn graph_lifecycle_hooks_brackets_and_v2_round_trip() {
         y_offset_pt: 20.0,
         result_slot: Some("bracket_1".into()),
         comparison_key: Some("test".into()),
+        series_a: None,
+        series_b: None,
     }];
 
     s.dispatch(json!({

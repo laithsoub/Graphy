@@ -341,3 +341,16 @@ def test_awkward_data_gives_a_result_or_a_clear_message(operation):
             except Exception as error:  # noqa: BLE001 - every other failure is a bug
                 problems.append((label, {k: v for k, v in options.items() if k in ("model", "testType", "multipleComparisons", "method", "screenMethod", "postHoc")}, f"{type(error).__name__}: {error}"[:110]))
     assert not problems, "\n".join(map(str, problems[:12]))
+
+
+def test_grouped_comparisons_say_which_cells_they_compare():
+    """Graphs place brackets by table row and data set, also when rows are blank or sets left out."""
+    grid = np.array([[1, 2, 1, 5, 6, 5, 9, 9, 8], [np.nan] * 9, [3, 4, 3, 9, 8, 9, 1, 2, 2], [5, 5, 4, 7, 6, 6, 3, 3, 1]], float)
+    table = sample("grouped", grid, 3)
+    options = defaults(TWO_WAY) | {"dataSets": ["c0", "c2"]}
+    found = compute(TWO_WAY, table, options)[1]["scalars"]["comparisons"].values()
+    assert [(r["rowA"], r["rowB"], r["dataSetA"], r["dataSetB"]) for r in found] == [(i, i, "c0", "c2") for i in (0, 2, 3)]
+    found = compute(TWO_WAY, table, options | {"compareFamily": "rowMeans"})[1]["scalars"]["comparisons"].values()
+    assert all(r["dataSetA"] is None for r in found)
+    rows = compute("grouped.screen", table, good("grouped.screen")[1] | {"columns": ["c0", "c2"]})[0]["scalars"]["comparisons"]
+    assert [(r["rowA"], r["dataSetB"]) for r in rows.values()] == [(i, "c2") for i in (0, 2, 3)]

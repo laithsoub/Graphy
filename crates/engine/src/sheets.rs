@@ -137,41 +137,39 @@ impl Snapshot {
         }
     }
 
-    fn graph_and_schema(&self, id: &str) -> Fallible<(GraphDefinition, &TableSchema)> {
-        let n = self
-            .doc
-            .nodes
-            .iter()
-            .find(|n| n.id == id)
-            .ok_or("Unknown graph.")?;
+    /// A graph's settings, what kind of data it draws, and its data sets in order.
+    fn graph_and_sets(&self, id: &str) -> Fallible<(GraphDefinition, String, Vec<String>)> {
+        let find = |id: &str| self.doc.nodes.iter().find(|n| n.id == id);
+        let n = find(id).ok_or("Unknown graph.")?;
         let Payload::Graph { definition } = &n.payload else {
             return Err("Choose a graph.".into());
         };
+        let def = self.graph_definitions[definition].clone();
         let source = &n
             .inputs
             .iter()
             .find(|i| i.slot == "points")
             .ok_or("Missing source.")?
             .source;
-        Ok((
-            self.graph_definitions[definition].clone(),
-            &self.table(source)?.schema,
-        ))
+        if let Some((_, _, tab)) = self.result_tab(source) {
+            let sets = def.series_styles.keys().cloned().collect();
+            return Ok((def, format!("result {tab}"), sets));
+        }
+        let schema = &self.table(source)?.schema;
+        let sets = style_keys(schema, &def);
+        Ok((def, format!("{:?}", schema.kind()), sets))
     }
 
     pub(super) fn copy_style(&mut self, source: &str, targets: &[String]) -> Fallible<()> {
         if targets.is_empty() {
             return Err("Select at least one target graph.".into());
         }
-        let (master, schema) = self.graph_and_schema(source)?;
-        let kind = schema.kind();
-        let palette = style_keys(schema, &master);
+        let (master, kind, palette) = self.graph_and_sets(source)?;
         for id in targets {
-            let (mut dest, schema) = self.graph_and_schema(id)?;
-            if id == source || schema.kind() != kind {
+            let (mut dest, other, keys) = self.graph_and_sets(id)?;
+            if id == source || other != kind {
                 return Err("Choose other graphs with the same table type.".into());
             }
-            let keys = style_keys(schema, &dest);
             for (key, src) in keys.iter().zip(palette.iter().cycle()) {
                 if let Some(style) = master.series_styles.get(src) {
                     dest.series_styles.insert(key.clone(), style.clone());
@@ -192,7 +190,6 @@ impl Snapshot {
             (dest.x_axis.title, dest.y_axis.title) = titles;
             dest.config_version = dest.config_version.saturating_add(1);
             dest.validate()?;
-            dest.validate_axes_for(schema)?;
             self.graph_definitions.insert(dest.id.clone(), dest);
         }
         Ok(())
@@ -252,7 +249,10 @@ impl Snapshot {
                     def.config_version = 1;
                     def.title = format!("{} · {title}", def.title);
                     def.validate()?;
-                    def.validate_axes_for(&self.table(target)?.schema)?;
+                    let points = n.inputs.iter().find(|i| i.slot == "points");
+                    if points.is_some_and(|i| i.source == target) {
+                        def.validate_axes_for(&self.table(target)?.schema)?;
+                    }
                     self.graph_definitions.insert(def.id.clone(), def);
                 }
                 _ => {}

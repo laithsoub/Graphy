@@ -124,6 +124,30 @@
     "logFormula": null,
     "aliases": []
   },
+  "schild": {
+    "group": "Dose response",
+    "label": "Gaddum/Schild EC50 shift",
+    "parameters": [
+      "Bottom",
+      "Top",
+      "EC50",
+      "HillSlope",
+      "pA2",
+      "SchildSlope"
+    ],
+    "formula": "Bottom + (Top − Bottom) / (1 + (EC50 × (1 + (B × 10^pA2)^SchildSlope) / X)^HillSlope)",
+    "positive": [
+      "EC50",
+      "SchildSlope"
+    ],
+    "nonnegative": true,
+    "logFormula": "Bottom + (Top − Bottom) / (1 + 10^((LogEC50 + log(1 + (B × 10^pA2)^SchildSlope) − X) × HillSlope))",
+    "aliases": [],
+    "perSet": {
+      "name": "B",
+      "label": "Antagonist concentration"
+    }
+  },
   "michaelisMenten": {
     "group": "Enzyme kinetics",
     "label": "Michaelis–Menten enzyme kinetics",
@@ -172,6 +196,123 @@
     "nonnegative": true,
     "logFormula": null,
     "aliases": []
+  },
+  "competitiveInhibition": {
+    "group": "Enzyme kinetics",
+    "label": "Competitive inhibition",
+    "parameters": [
+      "Vmax",
+      "Km",
+      "Ki"
+    ],
+    "formula": "Vmax × X / (Km × (1 + I/Ki) + X)",
+    "positive": [
+      "Km",
+      "Ki"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": [],
+    "perSet": {
+      "name": "I",
+      "label": "Inhibitor concentration"
+    }
+  },
+  "noncompetitiveInhibition": {
+    "group": "Enzyme kinetics",
+    "label": "Noncompetitive inhibition",
+    "parameters": [
+      "Vmax",
+      "Km",
+      "Ki"
+    ],
+    "formula": "Vmax / (1 + I/Ki) × X / (Km + X)",
+    "positive": [
+      "Km",
+      "Ki"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": [],
+    "perSet": {
+      "name": "I",
+      "label": "Inhibitor concentration"
+    }
+  },
+  "uncompetitiveInhibition": {
+    "group": "Enzyme kinetics",
+    "label": "Uncompetitive inhibition",
+    "parameters": [
+      "Vmax",
+      "Km",
+      "AlphaKi"
+    ],
+    "formula": "Vmax × X / (Km + X × (1 + I/AlphaKi))",
+    "positive": [
+      "Km",
+      "AlphaKi"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": [],
+    "perSet": {
+      "name": "I",
+      "label": "Inhibitor concentration"
+    }
+  },
+  "mixedInhibition": {
+    "group": "Enzyme kinetics",
+    "label": "Mixed-model inhibition",
+    "parameters": [
+      "Vmax",
+      "Km",
+      "Ki",
+      "Alpha"
+    ],
+    "formula": "Vmax × X / (Km × (1 + I/Ki) + X × (1 + I/(Alpha × Ki)))",
+    "positive": [
+      "Km",
+      "Ki",
+      "Alpha"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": [],
+    "perSet": {
+      "name": "I",
+      "label": "Inhibitor concentration"
+    }
+  },
+  "morrison": {
+    "group": "Enzyme kinetics",
+    "label": "Tight inhibition (Morrison Ki)",
+    "parameters": [
+      "V0",
+      "Ki"
+    ],
+    "formula": "V0 × (1 − (Et + X + Q − √((Et + X + Q)² − 4 × Et × X)) / (2 × Et)), Q = Ki × (1 + S/Km)",
+    "positive": [
+      "Ki"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": [],
+    "needs": [
+      {
+        "name": "Et",
+        "label": "Enzyme concentration",
+        "above": true
+      },
+      {
+        "name": "S",
+        "label": "Substrate concentration"
+      },
+      {
+        "name": "Km",
+        "label": "Km",
+        "above": true
+      }
+    ]
   },
   "associationZero": {
     "group": "Kinetics",
@@ -385,6 +526,54 @@
     "nonnegative": true,
     "logFormula": null,
     "aliases": []
+  },
+  "oneSiteKi": {
+    "group": "Receptor binding",
+    "label": "Competitive binding: fit Ki",
+    "parameters": [
+      "Bottom",
+      "Top",
+      "Ki"
+    ],
+    "formula": "Bottom + (Top − Bottom) / (1 + X / (Ki × (1 + Hot/Kd)))",
+    "positive": [
+      "Ki"
+    ],
+    "nonnegative": true,
+    "logFormula": "Bottom + (Top − Bottom) / (1 + 10^(X − LogKi) / (1 + Hot/Kd))",
+    "aliases": [],
+    "needs": [
+      {
+        "name": "Hot",
+        "label": "Labeled ligand concentration"
+      },
+      {
+        "name": "Kd",
+        "label": "Kd of the labeled ligand",
+        "above": true
+      }
+    ]
+  },
+  "associationKinetics": {
+    "group": "Receptor binding",
+    "label": "Association kinetics, several concentrations",
+    "parameters": [
+      "Kon",
+      "Koff",
+      "Bmax"
+    ],
+    "formula": "Bmax × L/(L + Koff/Kon) × (1 − exp(−(Kon × L + Koff) × X))",
+    "positive": [
+      "Kon",
+      "Koff"
+    ],
+    "nonnegative": true,
+    "logFormula": null,
+    "aliases": [],
+    "perSet": {
+      "name": "L",
+      "label": "Labeled ligand concentration"
+    }
   },
   "exponentialGrowth": {
     "group": "Growth",

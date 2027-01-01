@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Bold, BringToFront, Copy, Italic, Trash2 } from "lucide-react";
+import { SlideField } from "../Fields";
 import type { Drawing } from "../model";
 import { KINDS } from "./drawings";
 
@@ -46,7 +47,7 @@ export function DrawingBar({
           }}
         />
       )}
-      <input type="color" aria-label="Drawing color" title="Color" value={d.color} onChange={(e) => change({ color: e.target.value })} />
+      <SlideField type="color" aria-label="Drawing color" title="Color" value={d.color} settle={(color) => change({ color })} />
       {written && (
         <>
           <select aria-label="Text size" title="Text size" value={d.sizePt} onChange={(e) => change({ sizePt: Number(e.target.value) })}>
@@ -93,7 +94,7 @@ export function DrawingBar({
             />
             Fill
           </label>
-          {d.fill && <input type="color" aria-label="Fill color" value={d.fill} onChange={(e) => change({ fill: e.target.value })} />}
+          {d.fill && <SlideField type="color" aria-label="Fill color" value={d.fill} settle={(fill) => change({ fill })} />}
         </>
       )}
       <span className="ml-auto" />

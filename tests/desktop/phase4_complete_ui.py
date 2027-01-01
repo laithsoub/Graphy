@@ -4,14 +4,13 @@
 - Nested table creation, data entry, REML analysis setup & graph
 - Parts of Whole Pie chart & Contingency Stacked Bar chart
 - Data tools: Transform (log10), Filter, Reshape (Wide->Long->Wide), and Simulate (4 modes)
-- RocPlot SVG figure rendering & export on a pre-computed logistic result file
+- The ROC curve of a stored logistic result, and the graph sheet made from it
 """
 
 from pathlib import Path
 import json
 import os
 import tempfile
-import xml.etree.ElementTree as ET
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -162,7 +161,7 @@ with sync_playwright() as pw:
     click("Simulate table")
     expect(page.get_by_role("heading", name="Simulated nestedSamples")).to_be_visible()
 
-    # 5. RocPlot interactive SVG figure + SVG export via cached logistic result project
+    # 5. ROC curve from a stored logistic result
     roc_project = {
         "fileVersion": 2,
         "document": {
@@ -277,10 +276,8 @@ with sync_playwright() as pw:
         roc_svg = page.get_by_role("img", name="ROC curve")
         expect(roc_svg).to_be_visible()
         expect(roc_svg).to_contain_text("AUC = 0.9125")
-        with page.expect_download() as export:
-            click("SVG")
-        root = ET.parse(export.value.path()).getroot()
-        assert root.tag == "{http://www.w3.org/2000/svg}svg"
+        click("Make this a graph")
+        expect(page.locator("svg.graphSvg")).to_contain_text("AUC = 0.9125")
     finally:
         Path(roc_path).unlink(missing_ok=True)
 

@@ -29,6 +29,7 @@ import type {
   SeriesStyle,
   SignificanceBracketSpec,
   Drawing,
+  Guide,
   DrawingKind,
   TableDerivation,
   TableSchema,
@@ -67,6 +68,7 @@ export type {
   SeriesStyle,
   SignificanceBracketSpec,
   Drawing,
+  Guide,
   DrawingKind,
   TableDerivation,
   TableSchema as Schema,
@@ -170,6 +172,7 @@ export type GraphCurveData = {
   seriesTitle: string;
   status: NodeStatus;
   stale: boolean;
+  dashed?: boolean;
   points: GraphCurvePoint[];
 };
 
@@ -192,6 +195,8 @@ export type ResolvedSignificanceBracket = {
   id: string;
   groupA: number;
   groupB: number;
+  seriesA?: string | null;
+  seriesB?: string | null;
   label: string;
   pValue?: number | null;
   yOffsetPt: number;
@@ -208,6 +213,11 @@ export type AvailableResultComparison = {
   pValue?: number | null;
   groupA?: string | null;
   groupB?: string | null;
+  /** Table row and data set of each side, for tables with several data sets in a row. */
+  rowA?: number | null;
+  rowB?: number | null;
+  dataSetA?: string | null;
+  dataSetB?: string | null;
 };
 
 export type AvailableResultEntry = {
@@ -230,10 +240,20 @@ export type GraphDataPayload = {
   inputs: Input[];
   sourceId: string;
   sourceTitle: string;
-  schemaKind: Kind;
+  /** "result" where the graph draws the numbers of an analysis. */
+  schemaKind: GraphKind;
+  /** The figure a result makes, such as "Volcano plot", and other ways to look at it. */
+  figure?: string;
+  views?: { id: string; title: string }[];
+  guides?: Omit<Guide, "id">[];
+  binWidth?: number | null;
+  /** Why there is nothing to draw yet. */
+  notice?: string;
   variables?: NamedColumn[];
   xScaleKind?: XScale | null;
   categories: string[];
+  /** Table row behind each category. Empty where data sets are the categories. */
+  categoryRows?: number[];
   series: GraphSeriesData[];
   curves: GraphCurveData[];
   resolvedHooks: ResolvedScalarHook[];
@@ -264,6 +284,7 @@ export type Band = NamedColumn & {
   layout?: ValueLayout;
 };
 export type Kind = TableSchema["kind"];
+export type GraphKind = Kind | "result";
 export const kinds = {
   xy: "XY",
   column: "Column",

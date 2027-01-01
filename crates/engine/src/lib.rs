@@ -9,6 +9,7 @@ mod prism;
 mod prism_analyses;
 mod pzfx;
 mod pzfx_write;
+mod result_plots;
 pub mod scheduler;
 mod sheets;
 mod wrangle;
@@ -157,6 +158,9 @@ enum Command {
         plot_type: Option<PlotType>,
         #[serde(default)]
         result_id: Option<String>,
+        /// Which view of a result to draw.
+        #[serde(default)]
+        view: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     UpdateGraph {
@@ -170,6 +174,12 @@ enum Command {
     },
     GetGraphData {
         id: String,
+    },
+    /// The graph that suits a result, drawn on the results page.
+    GetFigure {
+        id: String,
+        #[serde(default)]
+        view: Option<String>,
     },
     RemoveFormula {
         id: String,
@@ -555,7 +565,36 @@ fn status_str(status: Status) -> &'static str {
     }
 }
 
+/// Checks that a graph can draw its source.
+fn graph_source_fits(source: &DagNode, def: &GraphDefinition) -> Fallible<()> {
+    match &source.payload {
+        Payload::Data { table } => def.validate_axes_for(&table.schema),
+        Payload::Result { .. } if def.variable_axes.is_none() => Ok(()),
+        _ => Err(format!("A graph cannot draw “{}”. It needs a data table or a result.", source.title)),
+    }
+}
+
 impl Snapshot {
+    /// The operation, results and tab behind a results sheet.
+    fn result_tab<'a>(&'a self, id: &'a str) -> Option<(&'a str, &'a AnalysisCache, &'a str)> {
+        let node = self.doc.nodes.iter().find(|n| n.id == id)?;
+        let Payload::Result { tab } = &node.payload else {
+            return None;
+        };
+        let analysis = self.analysis_id_for_node(id)?;
+        let Payload::Analysis { definition } = &self.doc.nodes.iter().find(|n| n.id == analysis)?.payload else {
+            return None;
+        };
+        Some((
+            self.definitions.get(definition)?.operation.as_str(),
+            self.caches.get(analysis)?,
+            tab,
+        ))
+    }
+    fn result_figure(&self, id: &str, view: Option<&str>) -> Option<result_plots::Figure> {
+        let (operation, cache, tab) = self.result_tab(id)?;
+        result_plots::figure(operation, cache, tab, view)
+    }
     fn table(&self, id: &str) -> Fallible<&DataTable> {
         self.doc
             .nodes
@@ -964,21 +1003,12 @@ impl Snapshot {
                             .ok_or_else(|| {
                                 format!("Graph '{}' missing required 'points' input slot.", n.id)
                             })?;
-                    if let Some(source) = doc.nodes.iter().find(|cand| cand.id == pts_input.source)
-                    {
-                        def.validate_axes_for(&source.table()?.schema)?;
-                    }
-                    let src_is_data = data_schemas.contains_key(&pts_input.source)
-                        || doc.nodes.iter().any(|cand| {
-                            cand.id == pts_input.source
-                                && matches!(cand.payload, Payload::Data { .. })
-                        });
-                    if !src_is_data {
-                        return Err(format!(
-                            "Graph '{}' points input '{}' must reference a Data table.",
-                            n.id, pts_input.source
-                        ));
-                    }
+                    let source = doc
+                        .nodes
+                        .iter()
+                        .find(|cand| cand.id == pts_input.source)
+                        .ok_or_else(|| format!("Graph '{}' has lost its data.", n.id))?;
+                    graph_source_fits(source, def)?;
                 }
                 Payload::Info { .. } | Payload::Layout { .. } => {
                     if file_version < 4 || sheets::links(&doc.nodes, &n.payload)? != n.inputs {
@@ -1292,6 +1322,14 @@ impl Session {
             }
             Command::GetResult { ref id } => return self.result_payload(id),
             Command::GetGraphData { ref id } => return self.graph_payload(id),
+            Command::GetFigure { ref id, ref view } => {
+                let snap = &self.active;
+                let cache = snap.analysis_id_for_node(id).and_then(|a| snap.caches.get(a));
+                let figure = snap.result_figure(id, view.as_deref());
+                return Ok(json!({
+                    "figure": figure.zip(cache).map(|(f, c)| result_plots::preview(&f, id, c, view.as_deref())),
+                }));
+            }
             Command::RerunAnalysis { ref id } => {
                 let analysis_id = self
                     .active
@@ -1563,6 +1601,7 @@ impl Session {
                         source,
                         plot_type,
                         result_id,
+                        view,
                     } => {
                         let src_node = next
                             .doc
@@ -1570,17 +1609,44 @@ impl Session {
                             .iter()
                             .find(|n| n.id == source)
                             .ok_or("Unknown source data table.")?;
-                        let src_schema = src_node.table()?.schema.clone();
+                        let figure = match &src_node.payload {
+                            Payload::Result { .. } => Some(
+                                next.result_figure(&source, view.as_deref())
+                                    .ok_or("These results have no graph of their own.")?,
+                            ),
+                            _ => None,
+                        };
                         let src_title = src_node.title.clone();
                         let graph_title = match title {
                             Some(t) if !t.trim().is_empty() => name(t)?,
-                            _ => format!("Graph of {src_title}"),
+                            _ => match &figure {
+                                // Results can carry the name of their figure already.
+                                Some(f) if src_title.starts_with(f.name) => src_title.clone(),
+                                Some(f) => format!("{} of {src_title}", f.name).chars().take(100).collect(),
+                                None => format!("Graph of {src_title}"),
+                            },
                         };
                         let mut inputs = vec![Input {
                             slot: "points".into(),
                             source: source.clone(),
                             output: vec![],
                         }];
+                        // The number on a figure can sit on another tab of the same analysis.
+                        if let Some((_, tab, key)) = figure.as_ref().and_then(|f| f.value) {
+                            let sheet = next.analysis_id_for_node(&source).and_then(|a| {
+                                next.doc.nodes.iter().find(|n| {
+                                    matches!(&n.payload, Payload::Result { tab: t } if t == tab)
+                                        && n.inputs.iter().any(|i| i.source == a)
+                                })
+                            });
+                            if let Some(sheet) = sheet {
+                                inputs.push(Input {
+                                    slot: "hook_value".into(),
+                                    source: sheet.id.clone(),
+                                    output: vec!["scalars".into(), key.into()],
+                                });
+                            }
+                        }
                         if let Some(rid) = result_id {
                             let rnode = next
                                 .doc
@@ -1606,14 +1672,17 @@ impl Session {
                             }
                         };
                         let def_id = format!("gdef-{graph_id}");
-                        let def = GraphDefinition::default_for_schema(
-                            def_id.clone(),
-                            graph_title.clone(),
-                            &src_schema,
-                            plot_type,
-                        );
+                        let def = match &figure {
+                            Some(f) => f.definition(def_id.clone(), f.name.into(), view.as_deref()),
+                            None => GraphDefinition::default_for_schema(
+                                def_id.clone(),
+                                graph_title.clone(),
+                                &src_node.table()?.schema,
+                                plot_type,
+                            ),
+                        };
                         def.validate()?;
-                        def.validate_axes_for(&src_schema)?;
+                        graph_source_fits(src_node, &def)?;
                         next.graph_definitions.insert(def_id.clone(), def);
                         next.doc.nodes.push(DagNode {
                             id: graph_id.clone(),
@@ -1680,13 +1749,11 @@ impl Session {
                                 .iter()
                                 .find(|i| i.slot == "points")
                                 .ok_or("Graph must retain its 'points' data table input.")?;
-                            if !next
-                                .doc
-                                .nodes
-                                .iter()
-                                .any(|n| n.id == pts.source && matches!(n.payload, Payload::Data { .. }))
-                            {
-                                return Err("Graph 'points' slot must reference a data table.".into());
+                            if !next.doc.nodes.iter().any(|n| {
+                                n.id == pts.source
+                                    && matches!(n.payload, Payload::Data { .. } | Payload::Result { .. })
+                            }) {
+                                return Err("A graph needs a data table or a result.".into());
                             }
                             for inp in &new_inputs {
                                 if inp.slot != "points"
@@ -1723,8 +1790,13 @@ impl Session {
                             .find(|i| i.slot == "points")
                             .ok_or("Missing graph source.")?
                             .source;
-                        next.graph_definitions[&def_id]
-                            .validate_axes_for(&next.table(source)?.schema)?;
+                        let source = next
+                            .doc
+                            .nodes
+                            .iter()
+                            .find(|n| n.id == *source)
+                            .ok_or("Missing graph source.")?;
+                        graph_source_fits(source, &next.graph_definitions[&def_id])?;
                         changed = Some(vec![id]);
                     }
                     Command::RemoveFormula { id, column } => {

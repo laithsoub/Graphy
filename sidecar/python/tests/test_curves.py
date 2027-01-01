@@ -83,7 +83,9 @@ def test_every_equation_recovers_a_known_curve(key, scale):
 def test_the_catalog_and_these_checks_cover_the_same_equations():
     older = {"fourPL", "fivePL", "michaelisMenten", "associationZero", "onePhaseDecay", "decayZero", "oneSiteBinding",
              "oneSiteTotal", "gaussianPeak", "lorentzianPeak", "quadratic"}
-    assert set(CATALOG) == older | set(TRUTH)
+    # test_set_constants.py covers the equations that need values besides the table.
+    with_constants = {key for key, spec in CATALOG.items() if spec.perSet or spec.needs}
+    assert set(CATALOG) == older | set(TRUTH) | with_constants
 
 
 def test_bands_equal_the_textbook_line_bands():

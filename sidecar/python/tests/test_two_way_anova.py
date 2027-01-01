@@ -97,7 +97,7 @@ def test_toothgrowth_two_way_anova_and_simultaneous_mc_exact_reference():
     assert a["residual"]["ss"] == pytest.approx(712.106000, rel=1e-6)
 
     # Within-rows comparison: OJ vs VC is significant at 0.5 & 1.0 mg, not at 2.0 mg (diff = -0.08)
-    comps = tabs[1]["scalars"]["comparisons"]
+    comps = list(tabs[1]["scalars"]["comparisons"].values())
     assert len(comps) == 3
     assert comps[0]["meanDiff"] == pytest.approx(5.25, rel=1e-5)
     assert comps[0]["adjustedP"] < 0.01

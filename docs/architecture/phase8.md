@@ -1,4 +1,4 @@
-# Phase 8 · Curve fitting in Graphy 0.9.0
+# Phase 8 · Curve fitting in Graphy 0.10.0
 
 ## Fit a curve
 
@@ -107,3 +107,9 @@ A robust fit reports no standard errors, confidence intervals, R², sums of squa
 Fits use least squares unless the robust method is selected. The Lorentzian peak is an equation for the shape of the curve and is unrelated to the robust Lorentzian method. Confidence and prediction bands around the curve remain open. [profile.py](../../sidecar/python/src/graphy_worker/stats/profile.py) finds the profile limits. Fits give the same answer whichever concentration unit X uses. Graphy omits standard errors and intervals when a parameter stops at one of its limits, because the approximation does not hold there. Review the convergence and ambiguity flags before interpreting the estimates. Closely spaced X values, a narrow observed range and strongly correlated parameters can lead to poorly determined estimates. Use distinct series titles because existing curve and residual rows identify series by title.
 
 The reference suite in [test_equations.py](../../sidecar/python/tests/test_equations.py) checks dispatch, aliases, parameter recovery, domain errors, fixed values, exclusion handling, 5PL behavior at extreme S and a comparison with shared K. The Rust test `phase8_misra_fit_reopens_with_linked_curve` checks the real Python worker, published results and all 150 linked predictions after reopening. [The desktop test](../../tests/desktop/phase8_ui.py) checks settings, validation, curve rendering, residuals and SVG export.
+
+## Equations with a number for each data set
+
+Competitive, noncompetitive, uncompetitive and mixed inhibition need the inhibitor concentration of each curve. Gaddum/Schild needs the antagonist concentration, and association kinetics the ligand concentration. Graphy reads these from names such as `10 µM inhibitor` and asks for any it cannot read. All parameters are shared between the curves unless you untick one. The Morrison and one-site Ki equations need constants of the experiment, such as the enzyme concentration, instead.
+
+The tests in [test_set_constants.py](../../sidecar/python/tests/test_set_constants.py) recover known parameters and compare estimates and standard errors with an independent SciPy fit.

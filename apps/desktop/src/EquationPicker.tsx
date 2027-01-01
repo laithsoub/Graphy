@@ -1,7 +1,13 @@
 import catalog from "../../../sidecar/python/src/graphy_worker/stats/equations.json" with { type: "json" };
 
 type Model = keyof typeof catalog;
-type Equation = (typeof catalog)[Model];
+type Constant = { name: string; label: string; above?: boolean };
+type Equation = (typeof catalog)[Model] & {
+  /** A value that differs between data sets, such as an inhibitor concentration. */
+  perSet?: Constant;
+  /** Values typed in for the whole experiment. */
+  needs?: Constant[];
+};
 const entries = Object.entries(catalog) as [Model, Equation][];
 const groups = [...new Set(entries.map(([, item]) => item.group))];
 
@@ -14,28 +20,30 @@ export function modelId(key: string): Model | "custom" {
   );
 }
 
+const LOGGED = ["EC50", "IC50", "Ki"];
 export function equationFor(key: string, scale: string) {
   const id = modelId(key);
   if (id === "custom") return null;
-  const item = catalog[id];
+  const item: Equation = catalog[id];
   const log = scale === "log" && !!item.logFormula;
-  const adjust = (p: string) => (log && ["EC50", "IC50"].includes(p) ? "Log" + p : p);
+  const adjust = (p: string) => (log && LOGGED.includes(p) ? "Log" + p : p);
   return {
     ...item,
     formula: log ? item.logFormula : item.formula,
     names: item.parameters.map(adjust),
-    positive: item.positive.filter((p) => !log || !["EC50", "IC50"].includes(p)),
+    positive: item.positive.filter((p) => !log || !LOGGED.includes(p)),
     nonnegative: item.nonnegative && !log,
   };
 }
 
-export function EquationOptions({ custom = false }: { custom?: boolean }) {
+/** `constants` adds the equations that need values besides the table. */
+export function EquationOptions({ custom = false, constants = false }: { custom?: boolean; constants?: boolean }) {
   return (
     <>
       {groups.map((group) => (
         <optgroup key={group} label={group}>
           {entries
-            .filter(([, item]) => item.group === group)
+            .filter(([, item]) => item.group === group && (constants || !(item.perSet || item.needs)))
             .map(([id, item]) => (
               <option key={id} value={id}>
                 {item.label}
@@ -44,6 +52,84 @@ export function EquationOptions({ custom = false }: { custom?: boolean }) {
         </optgroup>
       ))}
       {custom && <option value="custom">My own equation</option>}
+    </>
+  );
+}
+
+export type ConstantDraft = Record<string, string | number>;
+type Named = { id: string; title: string };
+
+/** Values written in the titles, as in “5 µM”, when every data set has exactly one. */
+export function valuesFromTitles(sets: Named[]): ConstantDraft {
+  const found = sets.map((s) => {
+    if (/^\s*(control|vehicle|none|no\b|untreated|without|buffer)/i.test(s.title)) return 0;
+    const numbers = s.title.replace(/−/g, "-").match(/\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi) ?? [];
+    return numbers.length === 1 ? Number(numbers[0]) : null;
+  });
+  return found.every((v) => v !== null) ? Object.fromEntries(sets.map((s, i) => [s.id, found[i]!])) : {};
+}
+
+const blank = (v: unknown) => v == null || v === "";
+export function constantsProblem(item: Selected | null, sets: Named[], each: ConstantDraft, all: ConstantDraft) {
+  for (const need of item?.needs ?? []) {
+    const v = all[need.name];
+    if (blank(v) || !Number.isFinite(Number(v))) return `Enter “${need.label}”`;
+    if (Number(v) < 0 || (need.above && Number(v) === 0))
+      return `“${need.label}” must be ${need.above ? "above zero" : "zero or more"}`;
+  }
+  if (!item?.perSet) return;
+  if (sets.length < 2) return "This equation needs at least two data sets";
+  const open = sets.find((s) => blank(each[s.id]) || !(Number(each[s.id]) >= 0));
+  if (open) return `Enter the ${item.perSet.label.toLowerCase()} of “${open.title}”`;
+  if (new Set(sets.map((s) => Number(each[s.id]))).size < 2)
+    return `The data sets need different values of “${item.perSet.label}”`;
+}
+
+export function ConstantFields({
+  item,
+  sets,
+  each,
+  all,
+  change,
+}: {
+  item: Selected;
+  sets: Named[];
+  each: ConstantDraft;
+  all: ConstantDraft;
+  change: (patch: { setValues?: ConstantDraft; constants?: ConstantDraft }) => void;
+}) {
+  const field = (key: string, label: string, value: unknown, store: (v: string) => void) => (
+    <label key={key}>
+      {label}
+      <input
+        type="number"
+        step="any"
+        min={0}
+        value={blank(value) ? "" : String(value)}
+        onChange={(e) => store(e.target.value)}
+      />
+    </label>
+  );
+  return (
+    <>
+      {item.needs && (
+        <fieldset>
+          <legend>Known values</legend>
+          <p>These are not fitted. Use one unit for all concentrations.</p>
+          <div className="parameterGrid">
+            {item.needs.map((n) => field(n.name, n.label, all[n.name], (v) => change({ constants: { ...all, [n.name]: v } })))}
+          </div>
+        </fieldset>
+      )}
+      {item.perSet && (
+        <fieldset>
+          <legend>{item.perSet.label}</legend>
+          <p>One value for each data set. Enter 0 where there was none.{item.logFormula ? " Use molar units if X is the log of molar concentrations." : ""}</p>
+          <div className="parameterGrid">
+            {sets.map((s) => field(s.id, s.title, each[s.id], (v) => change({ setValues: { ...each, [s.id]: v } })))}
+          </div>
+        </fieldset>
+      )}
     </>
   );
 }

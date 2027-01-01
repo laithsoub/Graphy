@@ -115,12 +115,17 @@ export function GraphView({
     nextDef: GraphDefinition,
     nextInputs?: Input[],
   ): Promise<boolean> => {
-    return change({
+    // Shown at once, so that a quick second change builds on the first instead of undoing it.
+    const before = data;
+    setData((d) => d && { ...d, definition: nextDef });
+    const saved = await change({
       op: "updateGraph",
       id: node.id,
       definition: nextDef,
       ...(nextInputs ? { inputs: nextInputs } : {}),
     });
+    if (!saved) setData(before);
+    return saved;
   };
 
   const setDrawings = (next: Drawing[]) =>
@@ -143,6 +148,9 @@ export function GraphView({
         { ...def, scalarHooks: def.scalarHooks.filter((h) => h !== gone) },
         data.inputs.filter((i) => i.slot !== gone?.slot),
       );
+    } else if (selectedObj.kind === "guide") {
+      if (selectedObj.guideId) void handleUpdate({ ...def, guides: def.guides?.filter((g) => g.id !== selectedObj.guideId) });
+      else void handleUpdate({ ...def, showGuides: false });
     } else if (selectedObj.kind === "title") void handleUpdate({ ...def, title: "" });
     else if (selectedObj.kind === "legend") void handleUpdate({ ...def, showLegend: false });
     else return false;
@@ -316,6 +324,9 @@ export function GraphView({
     out: () => setZoom((z) => Math.max(5, z - 15)),
     actual: () => setZoom(100),
   });
+  // A point of a result leads to its results sheet. One of a table leads to its cell.
+  const jump = (ref: RowRef) =>
+    data?.schemaKind === "result" ? onSelectNode(data.sourceId) : onJumpToCell(ref.tableId, ref.row, ref.col);
   const exportSvg = () => {
     if (!scene) return;
     const svg = sceneToSvgString(scene);
@@ -551,11 +562,7 @@ export function GraphView({
                         onDoubleClick: rowRef
                           ? (e: React.MouseEvent) => {
                               e.stopPropagation();
-                              onJumpToCell(
-                                rowRef.tableId,
-                                rowRef.row,
-                                rowRef.col,
-                              );
+                              jump(rowRef);
                             }
                           : undefined,
                         onMouseEnter: rowRef
@@ -634,30 +641,31 @@ export function GraphView({
                   <button
                     type="button"
                     className="jumpBtn"
-                    onClick={() =>
-                      onJumpToCell(
-                        selectedObj.rowRef!.tableId,
-                        selectedObj.rowRef!.row,
-                        selectedObj.rowRef!.col,
-                      )
-                    }
+                    onClick={() => jump(selectedObj.rowRef!)}
                   >
                     <Crosshair />
-                    Jump to cell (Row {selectedObj.rowRef.row + 1}, Col{" "}
-                    {selectedObj.rowRef.col + 1})
+                    {data?.schemaKind === "result"
+                      ? "Open the results"
+                      : `Jump to cell (Row ${selectedObj.rowRef.row + 1}, Col ${selectedObj.rowRef.col + 1})`}
                   </button>
                 </div>
               ) : hoveredRef ? (
                 <span>
-                  {hoveredRef.seriesTitle} · Row {hoveredRef.row + 1} ·{" "}
-                  {hoveredRef.xLabel} → <strong>{hoveredRef.yValue}</strong>{" "}
-                  {hoveredRef.excluded ? "(Excluded) · " : "· "}
-                  Double-click point to jump to data row
+                  {data?.schemaKind === "result" ? (
+                    scene?.objects.find((o) => o.rowRef === hoveredRef)?.label
+                  ) : (
+                    <>
+                      {hoveredRef.seriesTitle} · Row {hoveredRef.row + 1} ·{" "}
+                      {hoveredRef.xLabel} → <strong>{hoveredRef.yValue}</strong>{" "}
+                      {hoveredRef.excluded ? "(Excluded) · " : "· "}
+                      Double-click point to jump to data row
+                    </>
+                  )}
                 </span>
               ) : selectedObj ? (
                 <span>
                   {selectedObj.label}
-                  {["drawing", "bracket", "hook", "title", "legend"].includes(selectedObj.kind) &&
+                  {["drawing", "bracket", "hook", "title", "legend", "guide"].includes(selectedObj.kind) &&
                     " · Delete removes it"}
                 </span>
               ) : (

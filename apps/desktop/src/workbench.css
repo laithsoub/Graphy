@@ -618,8 +618,11 @@ main:has(.shade) .feedbackTrigger {
   .ribbon .quick { display: none; }
   .ribbon [aria-label="Show tools"] .small span { display: none; }
 }
-@media (max-width: 1385px) {
+@media (max-width: 1540px) {
   .ribbon #graphFormatting [aria-label="Draw tools"] .small span { display: none; }
+}
+@media (max-width: 1400px) {
+  .ribbon:has(#graphFormatting) [aria-label="Send tools"] .small span { display: none; }
 }
 @media (max-width: 1240px) {
   .ribbon :is([aria-label="Clipboard tools"], [aria-label="Cells tools"], [aria-label="Show tools"]) .small span { display: none; }

@@ -1,7 +1,6 @@
 """Exercise the equation catalog, persisted constraints, linked fit and residual export."""
 
 import os
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
@@ -21,7 +20,7 @@ with sync_playwright() as pw:
         click("Skip")
     click("Nonlinear regression")
     picker = page.get_by_role("combobox", name="Equation", exact=True)
-    expect(picker.locator("optgroup option")).to_have_count(48)
+    expect(picker.locator("optgroup option")).to_have_count(56)
     picker.select_option("fivePL")
     page.get_by_label("X values are").select_option("log")
     expect(page.locator(".fitEquation")).to_contain_text("LogEC50")
@@ -90,16 +89,12 @@ with sync_playwright() as pw:
     page.locator(".resultTabs").get_by_role("button", name="Residuals").click()
     plot = page.get_by_role("img", name="Residual plot")
     expect(plot.locator("circle")).to_have_count(14)
-    page.get_by_label("Residual horizontal axis").select_option("4")
+    page.get_by_label("What to draw").select_option("fitted")
     expect(plot).to_contain_text("Fitted Y")
-    with page.expect_download() as downloaded:
-        click("SVG")
-    svg = downloaded.value.path().read_text()
-    assert (
-        ET.fromstring(svg).tag.endswith("svg")
-        and "Fitted Y" in svg
-        and "NaN" not in svg
-    )
+    click("Make this a graph")
+    graph = page.locator("svg.graphSvg")
+    expect(graph).to_contain_text("Fitted Y")
+    assert "NaN" not in graph.inner_html()
     assert not errors, errors
     browser.close()
     print("Phase 8 UI passed")

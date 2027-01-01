@@ -11,6 +11,8 @@ export type Tool = {
   cls?: string;
   hint?: string;
   on?: boolean;
+  /** Opens a panel below the tool instead of running at once. */
+  panel?: (close: () => void) => ReactNode;
 };
 export function tool(
   label: string,
@@ -68,9 +70,15 @@ export const Stack = ({ children }: { children: ReactNode }) => <div className="
 export function stacks(tools: Tool[]) {
   return Array.from({ length: Math.ceil(tools.length / 3) }, (_, i) => (
     <Stack key={i}>
-      {tools.slice(i * 3, i * 3 + 3).map((t) => (
-        <Small key={t.label} t={t} />
-      ))}
+      {tools.slice(i * 3, i * 3 + 3).map((t) =>
+        t.panel ? (
+          <Pop key={t.label} t={t}>
+            {t.panel}
+          </Pop>
+        ) : (
+          <Small key={t.label} t={t} />
+        ),
+      )}
     </Stack>
   ));
 }

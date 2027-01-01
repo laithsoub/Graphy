@@ -1,12 +1,26 @@
 # Graphy handover
 
-Updated 31 December 2026 · Windows x64 only · 0.9.0 · Toolbar, drawing and Office objects
+Updated 1 January 2027 · Windows x64 only · 0.10.0 · Graphs of results
 
 ## Start here
 
 Work in [laithsoub/Graphy](https://github.com/laithsoub/Graphy) on `main`. Read this file, [README.md](README.md), [the worker protocol](docs/architecture/worker.md) and [the acceptance checks](docs/architecture/review.md) before changing code. The Windows-only instruction supersedes the original two-platform plan. Do not start another platform build. The WebAssembly target is a browser test harness for the same Rust engine.
 
 Graphy is an offline scientific workspace for schema-constrained experiments. The long-term goal is functional parity with Prism 10. Every project connects Data Tables, Info Sheets, Results, Graphs and Layouts through a directed acyclic graph. Keep selection, focus, scroll, zoom and dialogs out of the serialized project. Preserve the staged delivery order. Finish and verify one working workflow before starting the next.
+
+## Checkpoint · Graphs of results · 0.10.0
+
+**Graphs of results.** A Graph node's `points` input can now be a Result. [result_plots.rs](crates/engine/src/result_plots.rs) turns a stored results tab into a figure, always by column key. `getFigure` serves the same figure to the results page, so the preview and the graph cannot differ. `createGraph` with a result as its source makes the sheet. Add a figure by adding a match arm there, and a case in `phase7_live_worker_roundtrip`. The payload has `schemaKind: "result"`. The previews it replaced were separate drawings, and the volcano plot among them read the wrong columns.
+
+**Graph options.** `rightAxis` on a data set, `guides` (reference lines), `pointLabels` and the `forest` plot type ([forest.ts](apps/desktop/src/graphs/forest.ts)). Brackets can join two data sets within one row through `seriesA` and `seriesB`, which is how P values land on Grouped graphs.
+
+**Equations.** `perSet` and `needs` in [equations.json](sidecar/python/src/graphy_worker/stats/equations.json) describe a constant for each data set or for the whole fit.
+
+**Editing.** Text and number fields commit once, on Enter or on leaving the field ([Fields.tsx](apps/desktop/src/Fields.tsx)). A change to a graph shows at once. Two quick changes used to overwrite each other.
+
+**Known gaps against Prism.** Principal component regression, three-way tables, graphs that Prism itself can edit, and a custom equation with a constant for each data set.
+
+**Verification.** `tests/desktop/result_graphs_ui.py` covers this release. The built app ran every analysis of the three sample tables and made a graph of every figure. Nothing was tested in PowerPoint, Word or Prism.
 
 ## Checkpoint · Toolbar, drawing and Office objects · 0.9.0
 
@@ -21,8 +35,6 @@ Graphy is an offline scientific workspace for schema-constrained experiments. Th
 **Tables.** Rows, data sets, find and replace are engine commands ([edit_table.rs](crates/engine/src/edit_table.rs)). Exclusions and row IDs move with their values.
 
 **Analyses.** 47 operations and 48 equations. [curves.py](sidecar/python/src/graphy_worker/stats/curves.py) has interpolation, Deming, correlation, smoothing, simple logistic and McNemar.
-
-**Known gaps against Prism.** Equations that need a constant for each data set (competitive inhibition, Gaddum/Schild), principal component regression, three-way tables, editable Prism graphs, volcano and forest plots, a second Y axis, and P values placed by themselves on Grouped graphs.
 
 **Verification.** See the commit. The Office objects ran against a test document on Windows, not in PowerPoint or Word.
 

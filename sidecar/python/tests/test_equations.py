@@ -37,7 +37,7 @@ def test_catalog_dispatch(key):
     assert set(spec.positive).issubset(spec.parameters)
     for name in (key, *spec.aliases):
         for scale in ("log", "linear") if spec.logFormula else ("linear",):
-            model = build_model_definition(dict(model=name, xScale=scale))
+            model = build_model_definition(dict(model=name, xScale=scale, constants={n["name"]: 1 for n in spec.needs}))
             assert model.param_names == spec.names(scale)
             assert set(model.default_bounds) == set(spec.positive).intersection(
                 model.param_names

@@ -261,7 +261,7 @@ fn collect_scalar_paths(prefix: &mut Vec<String>, val: &Json, out: &mut Vec<(Vec
     }
 }
 
-fn format_scalar_value(val: &Json, precision: u8) -> String {
+pub(crate) fn format_scalar_value(val: &Json, precision: u8) -> String {
     match val {
         Json::Number(n) => {
             if let Some(i) = n.as_i64() {
@@ -310,10 +310,24 @@ pub fn resolve_graph_payload(
         .iter()
         .find(|n| n.id == points_input.source)
         .ok_or("Graph source table not found.")?;
-    let table = src_node.table()?;
-    let store = stores
-        .get(&src_node.id)
-        .ok_or("Graph source table storage missing.")?;
+    // A result has no table of its own. Its figure takes the place of these at the end.
+    let figure = match &src_node.payload {
+        Payload::Result { tab } => Some(result_figure(src_node, tab, def, nodes, definitions, caches, scheduler)?),
+        _ => None,
+    };
+    let (no_table, no_store);
+    let (table, store) = if figure.is_some() {
+        no_store = Store::default();
+        no_table = DataTable {
+            storage_id: String::new(),
+            row_count: 0,
+            schema: TableSchema::Column { columns: vec![] },
+            derivation: None,
+        };
+        (&no_table, &no_store)
+    } else {
+        (src_node.table()?, stores.get(&src_node.id).ok_or("Graph source table storage missing.")?)
+    };
     let row_index = row_indices
         .get(&src_node.id)
         .cloned()
@@ -326,6 +340,7 @@ pub fn resolve_graph_payload(
         .collect();
 
     let mut categories: Vec<String> = Vec::new();
+    let mut category_rows: Vec<usize> = Vec::new();
     let mut series_json: Vec<Json> = Vec::new();
 
     let mut variables = Vec::new();
@@ -405,14 +420,14 @@ pub fn resolve_graph_payload(
         TableSchema::Grouped { groups, .. }
         | TableSchema::Contingency { groups, .. }
         | TableSchema::PartsOfWhole { groups, .. } => {
-            for (idx, &r) in active_rows.iter().enumerate() {
+            for &r in &active_rows {
                 let lbl = match store.get(r, 0).value {
                     Some(Value::Text(s)) if !s.trim().is_empty() => s,
                     _ => format!("Row {}", r + 1),
                 };
                 categories.push(lbl);
-                let _ = idx;
             }
+            category_rows.clone_from(&active_rows);
             let mut phys_col = 1usize;
             for g in groups {
                 let reps = g.width();
@@ -779,7 +794,13 @@ pub fn resolve_graph_payload(
 
     // Resolve significance brackets (manual OR dynamically bound to a linked Result node)
     let mut resolved_brackets = Vec::new();
+    // Linked brackets follow their rows when rows are added or removed above them.
+    let category_of = |rec: &Json, key: &str| {
+        let row = rec.get(key)?.as_u64()? as usize;
+        category_rows.iter().position(|&r| r == row)
+    };
     for br in &def.brackets {
+        let (mut group_a, mut group_b) = (br.group_a, br.group_b);
         let mut label = br.label.clone();
         let mut p_val: Option<f64> = None;
         let mut stale = false;
@@ -799,6 +820,11 @@ pub fn resolve_graph_payload(
                             .and_then(|c| c.as_object())
                             .and_then(|m| m.get(key))
                             .or_else(|| tab.scalars.get(key));
+                        if let Some((a, b)) =
+                            rec.and_then(|r| Some((category_of(r, "rowA")?, category_of(r, "rowB")?)))
+                        {
+                            (group_a, group_b) = (a, b);
+                        }
                         if let Some(obj) = rec.and_then(Json::as_object) {
                             if let Some(stars) = obj.get("stars").and_then(Json::as_str) {
                                 label = stars.to_owned();
@@ -814,8 +840,10 @@ pub fn resolve_graph_payload(
         }
         resolved_brackets.push(json!({
             "id": br.id,
-            "groupA": br.group_a,
-            "groupB": br.group_b,
+            "groupA": group_a,
+            "groupB": group_b,
+            "seriesA": br.series_a,
+            "seriesB": br.series_b,
             "label": label,
             "pValue": p_val,
             "yOffsetPt": br.y_offset_pt,
@@ -854,6 +882,10 @@ pub fn resolve_graph_payload(
                                     "pValue": cv.get("adjustedP").or_else(|| cv.get("pValue")),
                                     "groupA": cv.get("groupA"),
                                     "groupB": cv.get("groupB"),
+                                    "rowA": cv.get("rowA"),
+                                    "rowB": cv.get("rowB"),
+                                    "dataSetA": cv.get("dataSetA"),
+                                    "dataSetB": cv.get("dataSetB"),
                                 }));
                             }
                         }
@@ -894,7 +926,7 @@ pub fn resolve_graph_payload(
     };
     let graph_status = scheduler.status(&graph_node.id).unwrap_or(Status::Clean);
 
-    Ok(json!({
+    let mut payload = json!({
         "graphId": graph_node.id,
         "title": graph_node.title,
         "status": status_name(graph_status),
@@ -906,10 +938,57 @@ pub fn resolve_graph_payload(
         "variables": variables,
         "xScaleKind": x_scale_kind,
         "categories": categories,
+        "categoryRows": category_rows,
         "series": series_json,
         "curves": curves,
         "resolvedHooks": resolved_hooks,
         "resolvedBrackets": resolved_brackets,
         "availableResults": available_results,
-    }))
+    });
+    if let (Some(payload), Some(Json::Object(figure))) = (payload.as_object_mut(), figure) {
+        payload.extend(figure);
+    }
+    Ok(payload)
+}
+
+/// What a result draws. It follows the result when that is calculated again.
+fn result_figure(
+    source: &DagNode,
+    tab: &str,
+    def: &GraphDefinition,
+    nodes: &[DagNode],
+    definitions: &BTreeMap<String, AnalysisDefinition>,
+    caches: &BTreeMap<String, AnalysisCache>,
+    scheduler: &Scheduler,
+) -> Fallible<Json> {
+    let analysis = source
+        .inputs
+        .iter()
+        .find(|i| i.slot == "analysis")
+        .and_then(|i| nodes.iter().find(|n| n.id == i.source))
+        .ok_or("This result has no analysis.")?;
+    let operation = match &analysis.payload {
+        Payload::Analysis { definition } => definitions.get(definition).map_or("", |d| d.operation.as_str()),
+        _ => "",
+    };
+    let status = scheduler.status(&analysis.id).unwrap_or(Status::Dirty);
+    let Some(figure) = caches
+        .get(&analysis.id)
+        .and_then(|c| crate::result_plots::figure(operation, c, tab, def.result_view.as_deref()))
+    else {
+        return Ok(json!({
+            "schemaKind": "result",
+            "notice": match status {
+                Status::Failed | Status::Blocked => "The analysis could not finish. Open its results to see why.",
+                Status::Clean => "These results hold nothing to draw.",
+                _ => "Waiting for the results…",
+            },
+        }));
+    };
+    let mut payload = figure.payload();
+    for c in payload["curves"].as_array_mut().into_iter().flatten() {
+        c["stale"] = json!(status != Status::Clean);
+        c["resultNodeId"] = json!(source.id);
+    }
+    Ok(payload)
 }

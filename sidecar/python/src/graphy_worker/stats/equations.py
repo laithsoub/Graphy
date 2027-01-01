@@ -20,10 +20,14 @@ class Equation:
     nonnegative: bool
     logFormula: str | None
     aliases: tuple[str, ...]
+    # A value that differs between data sets, such as an inhibitor concentration.
+    perSet: dict | None = None
+    # Values that hold for the whole experiment and are typed in, not fitted.
+    needs: tuple[dict, ...] = ()
 
     def names(self, scale: str) -> tuple[str, ...]:
         if scale == "log" and self.logFormula:
-            return tuple("Log" + p if p in ("EC50", "IC50") else p for p in self.parameters)
+            return tuple("Log" + p if p in ("EC50", "IC50", "Ki") else p for p in self.parameters)
         return self.parameters
 
 
@@ -123,7 +127,45 @@ def _log_x(x):
         return np.log10(x)
 
 
+def _schild(x, p):
+    shift = 1 + np.power(p["B"] * np.power(10.0, p["pA2"]), p["SchildSlope"]) if p["B"] > 0 else 1.0
+    if "LogEC50" in p:
+        z = np.log(10.0) * (x - p["LogEC50"] - np.log10(shift)) * p["HillSlope"]
+        share = special.expit(np.clip(z, -700, 700))
+    else:
+        share = _hill(x, p["EC50"] * shift, p["HillSlope"])
+    return p["Bottom"] + (p["Top"] - p["Bottom"]) * share
+
+
+def _ki(x, p):
+    shift = 1 + p["Hot"] / p["Kd"]
+    bound = special.expit(np.log(10.0) * (x - p["LogKi"]) - np.log(shift)) if "LogKi" in p else x / (p["Ki"] * shift + x)
+    return p["Top"] - (p["Top"] - p["Bottom"]) * bound
+
+
+def _morrison(x, p):
+    q = p["Ki"] * (1 + p["S"] / p["Km"])
+    total = p["Et"] + x + q
+    # Written this way, the small difference of large numbers does not lose its digits.
+    bound = 2 * x / (total + np.sqrt(np.maximum(total * total - 4 * p["Et"] * x, 0.0)))
+    return p["V0"] * (1 - bound)
+
+
+def _ligand_association(x, p):
+    return -p["Bmax"] * p["L"] / (p["L"] + p["Koff"] / p["Kon"]) * np.expm1(-(p["Kon"] * p["L"] + p["Koff"]) * x)
+
+
 CURVES = {
+    "competitiveInhibition": lambda x, p: p["Vmax"] * x / (p["Km"] * (1 + p["I"] / p["Ki"]) + x),
+    "noncompetitiveInhibition": lambda x, p: p["Vmax"] / (1 + p["I"] / p["Ki"]) * x / (p["Km"] + x),
+    "uncompetitiveInhibition": lambda x, p: p["Vmax"] * x / (p["Km"] + x * (1 + p["I"] / p["AlphaKi"])),
+    "mixedInhibition": lambda x, p: p["Vmax"] * x / (
+        p["Km"] * (1 + p["I"] / p["Ki"]) + x * (1 + p["I"] / (p["Alpha"] * p["Ki"]))
+    ),
+    "schild": _schild,
+    "oneSiteKi": _ki,
+    "morrison": _morrison,
+    "associationKinetics": _ligand_association,
     "associationZero": _association,
     "onePhaseDecay": _decay,
     "decayZero": _decay,
@@ -195,6 +237,13 @@ def _guess(key, x, y, start, scale):
             return dict(place, HillSlope=1.0 if rising else -1.0)
         flip = rising == (key == "threePLInhibition")
         return dict(Bottom=high if flip else low, Top=low if flip else high, **place)
+    if key == "oneSiteKi":
+        # Here the shift by the labeled ligand is unknown. The first fit steps make up for it.
+        falling = left >= right
+        place = {"LogKi": half} if scale == "log" else {"Ki": half if half > 0 else span / 10}
+        return dict(Bottom=low if falling else high, Top=high if falling else low, **place)
+    if key == "morrison":
+        return dict(V0=left, Ki=half if half > 0 else span / 10)
     positive = x[x > 0]
     near, far = np.quantile(positive, [0.25, 0.75])
     if key == "biphasic":
@@ -301,6 +350,83 @@ def _guess(key, x, y, start, scale):
             return dict(Baseline=float(coef[2]), **wave)
         return dict(wave, Amplitude=1.5 * wave["Amplitude"], K=1 / span) if key == "dampedSine" else wave
     raise InvalidInputError(f"No starting values for {key}.")
+
+
+def constants_for(key: str, options: dict) -> dict[str, float]:
+    """The typed-in values an equation needs, checked."""
+    given = options.get("constants") or {}
+    out = {}
+    for item in CATALOG[key].needs:
+        value = given.get(item["name"])
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value):
+            raise InvalidInputError(f"Enter “{item['label']}”.", {"field": "constants", "reason": "missingSetting"})
+        if value < 0 or (item.get("above") and value == 0):
+            raise InvalidInputError(f"“{item['label']}” must be {'above zero' if item.get('above') else 'zero or more'}.", {"field": "constants"})
+        out[item["name"]] = float(value)
+    return out
+
+
+def set_values(key: str, options: dict, series) -> dict[str, float]:
+    """The constant of each data set, checked."""
+    item = CATALOG[key].perSet
+    given = options.get("setValues") or {}
+    out = {}
+    for s in series:
+        value = given.get(s.id)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0:
+            raise InvalidInputError(
+                f"{item['label']} of {s.title}: enter a number of zero or more.", {"field": "setValues", "reason": "missingSetting"}
+            )
+        out[s.id] = float(value)
+    if len(set(out.values())) < 2:
+        raise InvalidInputError(
+            f"{CATALOG[key].label} needs data sets with different values of “{item['label']}”.", {"field": "setValues"}
+        )
+    return out
+
+
+def starting_sets(key: str, series, values: dict[str, float], scale: str) -> list[dict[str, float]]:
+    """Several starting points for an equation with a constant per data set."""
+    spec = CATALOG[key]
+    for s in series:
+        if spec.nonnegative and scale != "log" and np.any(s.x < 0):
+            raise InvalidInputError(f"{spec.label} requires X ≥ 0.")
+    used = np.array([values[s.id] for s in series if values[s.id] > 0])
+    middle = float(np.exp(np.log(used).mean()))
+    first = min(series, key=lambda s: values[s.id])
+    x = np.concatenate([s.x for s in series])
+    y = np.concatenate([s.y for s in series])
+    if np.ptp(x) <= 0:
+        raise InvalidInputError(f"{spec.label} requires more than one distinct X value.")
+    if key == "associationKinetics":
+        top = max(series, key=lambda s: values[s.id])
+        plateau = float(y[np.argmax(np.abs(y))])
+        rate = starting_values("associationZero", top.x, top.y)["K"]
+        return [
+            dict(Kon=rate * (1 - part) / values[top.id], Koff=rate * part, Bmax=plateau * boost)
+            for part in (0.1, 0.5, 0.9)
+            for boost in (1.0, 2.0)
+        ]
+    if key == "schild":
+        rising = float(np.mean(first.y[first.x == first.x.max()])) >= float(np.mean(first.y[first.x == first.x.min()]))
+        low, high = float(y.min()), float(y.max())
+        half = float(first.x[np.argmin(np.abs(first.y - (low + high) / 2))])
+        name = "LogEC50" if scale == "log" else "EC50"
+        if scale != "log" and half <= 0:
+            half = float(np.ptp(x)) / 10
+        return [
+            {"Bottom": low, "Top": high, name: half, "HillSlope": 1.0 if rising else -1.0,
+             "pA2": -float(np.log10(middle)) + shift, "SchildSlope": 1.0}
+            for shift in (0.0, 1.0, 2.0, -1.0)
+        ]
+    half = float(first.x[np.argmin(np.abs(first.y - first.y.max() / 2))]) or float(np.ptp(x)) / 10
+    vmax = 1.2 * float(y[np.argmax(np.abs(y))])
+    name = "AlphaKi" if key == "uncompetitiveInhibition" else "Ki"
+    return [
+        {"Vmax": vmax, "Km": half, name: middle * factor, **({"Alpha": alpha} if key == "mixedInhibition" else {})}
+        for factor in (1.0, 0.1, 10.0)
+        for alpha in ((1.0, 10.0) if key == "mixedInhibition" else (1.0,))
+    ]
 
 
 def starting_values(key: str, x: np.ndarray, y: np.ndarray, scale: str = "linear") -> dict[str, float]:

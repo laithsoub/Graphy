@@ -216,7 +216,7 @@ export function SettingsModal({ onClose, notify }: Props) {
 
         <div className="versionBanner">
           <div>
-            <strong>Graphy {settings?.currentVersion ?? "0.9.0"}</strong>
+            <strong>Graphy {settings?.currentVersion ?? "0.10.0"}</strong>
             <span>
               {" "}
               {settings?.runNumber && (

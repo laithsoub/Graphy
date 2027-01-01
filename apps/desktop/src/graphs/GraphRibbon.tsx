@@ -16,8 +16,10 @@ import {
   Maximize,
   Minus,
   Palette,
+  PanelRight,
   Pencil,
   Ruler,
+  SeparatorHorizontal,
   Sparkles,
   Square,
   Type,
@@ -33,7 +35,10 @@ import type {
 import { sendCommand as emit } from "../commands";
 import { Big, Group, Pop, Small, Stack, stacks, tool } from "../Ribbon";
 import { colored, KINDS, PLOTS, plotsFor, SCHEMES } from "./drawings";
-import { seriesStyle } from "./GraphInspector";
+import { onRightAxis, seriesStyle } from "./GraphInspector";
+import { canSplitAxes, guideAxes, rightSeries } from "./scene";
+import { GuideForm } from "./GuideForm";
+import { SlideField } from "../Fields";
 import { PlotPicker } from "./PlotPicker";
 
 type Props = {
@@ -80,18 +85,21 @@ export function GraphRibbon({ data, ready, selected, pen, fit, change }: Props) 
   const kind = data.schemaKind;
   const xy = kind === "xy",
     survival = kind === "survival",
-    variables = kind === "multipleVariables";
+    variables = kind === "multipleVariables",
+    result = kind === "result";
+  const forest = def.plotType === "forest";
   const round = def.plotType === "pie" || def.plotType === "donut";
   const map = def.plotType === "heatMap";
   const plain = round || map;
   const types = plotsFor(kind, def.plotType);
   const act = (run: () => unknown) => (ready ? run : undefined);
   const toggle = (patch: Partial<GraphDefinition>) => act(() => update(patch));
-  const errors = !survival && !variables && !plain && !["stackedBar", "beforeAfter"].includes(def.plotType);
+  const errors = !survival && !variables && !result && !plain && !["stackedBar", "beforeAfter"].includes(def.plotType);
 
+  const lines = guideAxes(data, def);
   const show = [
     tool(map ? "Color scale" : "Legend", List, toggle({ showLegend: !def.showLegend }), { on: def.showLegend }),
-    ...(!variables && !round
+    ...(!variables && !round && !forest && !data.binWidth
       ? [
           tool(survival ? "Censor ticks" : map ? "Values" : "Data points", ChartScatter, toggle({ showPoints: !def.showPoints }), {
             on: def.showPoints,
@@ -111,13 +119,43 @@ export function GraphRibbon({ data, ready, selected, pen, fit, change }: Props) 
           tool(
             "Grid lines",
             Grid2X2,
-            toggle({ yAxis: { ...def.yAxis, showGrid: !def.yAxis.showGrid } }),
-            { on: def.yAxis.showGrid },
+            result && forest
+              ? toggle({ xAxis: { ...def.xAxis, showGrid: !def.xAxis.showGrid } })
+              : toggle({ yAxis: { ...def.yAxis, showGrid: !def.yAxis.showGrid } }),
+            { on: result && forest ? def.xAxis.showGrid : def.yAxis.showGrid },
           ),
-          tool("Axes…", Ruler, () => emit("axes"), { hint: "Range, logarithmic scale, breaks and titles" }),
+          ...(canSplitAxes(data, def) && style
+            ? [
+                tool(
+                  "Right Y axis",
+                  PanelRight,
+                  style.rightAxis || rightSeries(data, def).length + 1 < data.series.length
+                    ? act(() => update(onRightAxis(data, def, series.id, !style.rightAxis)))
+                    : undefined,
+                  { on: !!style.rightAxis, short: "Right axis", hint: `Gives “${series.title}” its own axis on the right.` },
+                ),
+              ]
+            : []),
+          tool("Axes…", Ruler, () => emit("axes"), { hint: "Titles, range, logarithmic scale and breaks" }),
         ]
       : []),
-    tool("Titles…", Pencil, () => emit("plot"), { hint: "Graph title and size" }),
+    ...(lines.length
+      ? [
+          tool("Reference line", SeparatorHorizontal, act(() => {}), {
+            short: "Line at…",
+            hint: "A straight line at a value, such as a limit or zero.",
+            panel: (close) => (
+              <GuideForm
+                axes={lines}
+                add={(g) => {
+                  close();
+                  update({ guides: [...(def.guides ?? []), g] });
+                }}
+              />
+            ),
+          }),
+        ]
+      : [tool("Titles…", Pencil, () => emit("plot"), { hint: "Graph title and size" })]),
   ];
   return (
     <>
@@ -213,13 +251,13 @@ export function GraphRibbon({ data, ready, selected, pen, fit, change }: Props) 
               ))}
             </select>
             <div>
-              <input
+              <SlideField
                 type="color"
                 aria-label="Symbol color"
                 title="Color"
                 disabled={!ready}
                 value={style.color}
-                onChange={(e) => updateSeries({ color: e.target.value })}
+                settle={(color) => updateSeries({ color })}
               />
               <select
                 aria-label="Symbol shape"
@@ -257,7 +295,7 @@ export function GraphRibbon({ data, ready, selected, pen, fit, change }: Props) 
               <select
                 aria-label="Data line width"
                 title="Line width (pt)"
-                disabled={!ready || !(xy || survival)}
+                disabled={!ready || !(xy || survival || result || forest)}
                 value={style.lineWidthPt}
                 onChange={(e) => updateSeries({ lineWidthPt: Number(e.target.value) })}
               >
@@ -310,19 +348,23 @@ export function GraphRibbon({ data, ready, selected, pen, fit, change }: Props) 
         )}
       </Group>
       <Group title="Statistics">
-        <Big
-          t={tool("Add P values", Sparkles, act(() => emit("pValues")), {
-            short: "P values",
-            hint: "Adds brackets from the comparisons run on this table.",
-          })}
-        />
-        <Stack>
-          <Small
-            t={tool("Show P values as numbers", Hash, def.brackets.some((b) => b.resultSlot) ? toggle({ pValueLabels: !def.pValueLabels }) : undefined, {
-              short: "As numbers",
-              on: !!def.pValueLabels,
+        {!result && !forest && (
+          <Big
+            t={tool("Add P values", Sparkles, act(() => emit("pValues")), {
+              short: "P values",
+              hint: "Adds brackets from the comparisons run on this table.",
             })}
           />
+        )}
+        <Stack>
+          {!result && !forest && (
+            <Small
+              t={tool("Show P values as numbers", Hash, def.brackets.some((b) => b.resultSlot) ? toggle({ pValueLabels: !def.pValueLabels }) : undefined, {
+                short: "As numbers",
+                on: !!def.pValueLabels,
+              })}
+            />
+          )}
           <Small t={tool("Show a result on the graph", Link2, () => emit("annotations"), { short: "Result…" })} />
           <Small t={tool("Format data sets", Axis3D, () => emit("series"), { short: "Data sets…" })} />
         </Stack>

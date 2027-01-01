@@ -135,8 +135,8 @@ def test_two_way_anova_summary_matches_raw_toothgrowth_exact(layout: str):
     assert a_sum["residual"]["ss"] == pytest.approx(a_raw["residual"]["ss"], rel=1e-10, abs=1e-12)
     assert a_sum["residual"]["df"] == a_raw["residual"]["df"]
 
-    mc_raw = raw_tabs[1]["scalars"]["comparisons"]
-    mc_sum = sum_tabs[1]["scalars"]["comparisons"]
+    mc_raw = list(raw_tabs[1]["scalars"]["comparisons"].values())
+    mc_sum = list(sum_tabs[1]["scalars"]["comparisons"].values())
     assert len(mc_sum) == len(mc_raw)
     for r_rec, s_rec in zip(mc_raw, mc_sum):
         assert s_rec["meanDiff"] == pytest.approx(r_rec["meanDiff"], rel=1e-10, abs=1e-12)

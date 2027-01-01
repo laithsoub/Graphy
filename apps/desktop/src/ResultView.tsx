@@ -1,4 +1,4 @@
-import { ExplorationPlot } from "./ExplorationPlot";
+import { ResultFigure } from "./ResultFigure";
 import { saveText } from "./bridge";
 import { useSheetCommands } from "./commands";
 import { useEffect, useState } from "react";
@@ -12,11 +12,10 @@ import {
   ShieldCheck,
   XCircle,
 } from "lucide-react";
-import { PcaPlot } from "./PcaPlot";
-import { RocPlot } from "./RocPlot";
 import { native, rpc, copyText } from "./bridge";
 import {
   isResultNode,
+  type GraphDataPayload,
   type ResultNode,
   type ResultQuery,
   type ResultTable,
@@ -28,7 +27,8 @@ type Props = {
   session: Session;
   onSelectNode: (id: string) => void;
   onConfigure: (query: ResultQuery) => void;
-  onCreateGraph?: (sourceId: string, resultId: string) => void;
+  /** Graphs the table with this result on it, or the result itself. */
+  onCreateGraph?: (source: string, options: { resultId?: string; view?: string }) => void;
   onRerun: (analysisId: string) => void;
   notify: (msg: string) => void;
 };
@@ -112,6 +112,22 @@ export function ResultView({
     };
   }, [refreshKey]);
 
+  // The picture of this result, if it has one.
+  const [figure, setFigure] = useState<GraphDataPayload | null>(null);
+  const [view, setView] = useState<string>();
+  const ready = !!query?.cache;
+  useEffect(() => {
+    if (!ready) return;
+    let live = true;
+    rpc<{ figure: GraphDataPayload | null }>({ op: "getFigure", id: node.id, view })
+      .then((res) => live && setFigure(res.figure))
+      .catch(() => live && setFigure(null));
+    return () => {
+      live = false;
+    };
+  }, [refreshKey, ready, view]);
+  const keep = () => onCreateGraph?.(node.id, { view });
+
   const analysisId =
     query?.analysisId ??
     node.inputs.find((i) => i.slot === "analysis")?.source ??
@@ -149,8 +165,11 @@ export function ResultView({
     previousTab: () => stepTab(-1),
     configure: () => query && onConfigure(query),
     rerun: () => analysisId && onRerun(analysisId),
-    resultGraph: () =>
-      query?.sourceId && onCreateGraph?.(query.sourceId, node.id),
+    resultGraph: () => {
+      // Comparisons belong on the graph of the data. Their forest plot has its own button.
+      if (figure && !/comparisons/i.test(node.payload.tab)) keep();
+      else if (query?.sourceId) onCreateGraph?.(query.sourceId, { resultId: node.id });
+    },
     saveResult: () => {
       const tables = query?.cache?.tabs.flatMap((t) => t.tables) ?? [];
       if (!tables.length || query?.stale) {
@@ -296,35 +315,14 @@ export function ResultView({
             </div>
           )}
 
-          {query?.cache && activeTab && (
-            <ExplorationPlot
-              key={node.id}
-              cache={query.cache}
-              tab={activeTab.id}
-              operation={query.definition.operation}
-              stale={!!query.stale || status !== "clean"}
+          {figure && activeTab && (
+            <ResultFigure
+              data={figure}
+              view={view}
+              pick={setView}
+              keep={query?.stale || status !== "clean" ? undefined : keep}
             />
           )}
-          {query?.definition.operation === "variables.pca" &&
-            query.cache &&
-            activeTab && (
-              <PcaPlot
-                key={node.id + ":" + query.cache.provenance.inputFingerprint}
-                cache={query.cache}
-                tab={activeTab.id}
-              />
-            )}
-          {((query?.definition.operation === "variables.logistic" &&
-            activeTab?.id === "roc") ||
-            (query?.definition.operation === "column.roc" &&
-              activeTab?.id === "curve")) &&
-            query.cache && (
-              <RocPlot
-                key={node.id + ":" + query.cache.provenance.inputFingerprint}
-                cache={query.cache}
-                operation={query.definition.operation}
-              />
-            )}
           {activeTab ? (
             activeTab.tables.length > 0 ? (
               activeTab.tables.map((tbl) => (

@@ -1,4 +1,4 @@
-import type { Kind, PlotType } from "../model";
+import type { GraphKind, PlotType } from "../model";
 import { PLOTS, plotsFor } from "./drawings";
 
 const bar = (x: number, y: number, h: number, o = 1) => <rect key={`${x},${y}`} x={x} y={y} width={5} height={h} opacity={o} />;
@@ -26,6 +26,13 @@ const pictures: Record<PlotType, React.ReactNode> = {
     </g>
   ),
   heatMap: [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => <rect key={`${r}${c}`} x={5 + c * 8} y={3 + r * 7.5} width={7} height={6.5} opacity={[0.2, 0.5, 1, 0.7, 0.3, 0.6, 1, 0.8, 0.25][r * 3 + c]} />)),
+  forest: (
+    <g fill="none" stroke="currentColor" strokeWidth={1.4}>
+      <path d="M13,2 V25" strokeDasharray="2 2" opacity={0.5} />
+      <path d="M8,6 H24 M4,13 H18 M14,20 H28" />
+      {[[16, 6], [11, 13], [21, 20]].map(([x, y]) => <rect key={y} x={x - 2} y={y - 2} width={4} height={4} fill="currentColor" stroke="none" />)}
+    </g>
+  ),
   pie: (
     <g>
       <path d="M16,13.5 L16,3 A10.5,10.5 0 0,1 25,18.8 Z" />
@@ -41,7 +48,7 @@ const pictures: Record<PlotType, React.ReactNode> = {
 };
 
 /** Graph types that suit a table, shown as pictures. */
-export function PlotPicker({ kind, current, pick }: { kind: Kind; current?: PlotType; pick: (type: PlotType) => void }) {
+export function PlotPicker({ kind, current, pick }: { kind: GraphKind; current?: PlotType; pick: (type: PlotType) => void }) {
   return (
     <div className="plotPicker" role="group" aria-label="Graph types">
       {plotsFor(kind, current).map((type) => (

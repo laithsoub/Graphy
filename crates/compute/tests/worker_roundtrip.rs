@@ -1240,6 +1240,62 @@ fn phase7_live_worker_roundtrip() {
                 .dispatch(json!({"op":"getResult","id":analysis["id"]}))
                 .unwrap();
             assert_eq!(restored["cache"]["tabs"][0]["id"], expected[0].0);
+            let sheet = state["document"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["payload"]["kind"] == "result" && n["inputs"][0]["source"] == analysis["id"])
+                .unwrap()["id"]
+                .clone();
+            let figure = s.dispatch(json!({"op":"getFigure","id":sheet})).unwrap()["figure"].clone();
+            let wanted = match op {
+                "column.frequency" => "Histogram",
+                "column.qq" => "Normal Q–Q plot",
+                "column.agreement" => "Bland–Altman plot",
+                "variables.parallel" => "Parallel analysis",
+                "xy.calculus" => "Smoothed curve",
+                "grouped.screen" => "Volcano plot",
+                _ => "",
+            };
+            assert_eq!(figure["figure"].as_str().unwrap_or(""), wanted, "{op}");
+            let graph = json!({"op":"createGraph","source":sheet});
+            if wanted.is_empty() {
+                assert!(s.dispatch(graph).is_err(), "{op} has no graph of its own");
+                continue;
+            }
+            // The graph sheet draws what the results page showed, and survives saving.
+            let state = s.dispatch(graph).unwrap();
+            let gid = state["document"]["nodes"].as_array().unwrap().last().unwrap()["id"].clone();
+            let text = s.dispatch(json!({"op":"save"})).unwrap();
+            s.dispatch(json!({"op":"open","text":text})).unwrap();
+            let drawn = s.dispatch(json!({"op":"getGraphData","id":gid})).unwrap();
+            assert_eq!(drawn["schemaKind"], "result");
+            assert_eq!(drawn["sourceId"], sheet);
+            for key in ["series", "guides", "categories", "binWidth"] {
+                assert_eq!(drawn[key], figure[key], "{op} {key}");
+            }
+            // What PowerPoint or Word keeps with the picture is enough to draw it again.
+            let kept = s.dispatch(json!({"op":"saveFamily","id":gid})).unwrap();
+            let mut office = Session::default();
+            office.dispatch(json!({"op":"open","text":kept})).unwrap();
+            let again = office.dispatch(json!({"op":"getGraphData","id":gid})).unwrap();
+            assert_eq!(again["series"], drawn["series"], "{op}");
+            // The data cannot go while its graph stays, and a copy brings its own results along.
+            assert!(s.dispatch(json!({"op":"delete","id":sheet,"cascade":false})).is_err());
+            let copied = s
+                .dispatch(json!({"op":"duplicateFamily","source":"t1","clearData":false}))
+                .unwrap();
+            let twin = copied["document"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rfind(|n| n["payload"]["kind"] == "graph")
+                .unwrap()
+                .clone();
+            assert_ne!(twin["inputs"][0]["source"], sheet);
+            let waiting = s.dispatch(json!({"op":"getGraphData","id":twin["id"]})).unwrap();
+            assert_eq!(waiting["notice"], "Waiting for the results…");
+            s.dispatch(json!({"op":"open","text":saved})).unwrap();
         }
     }
     worker.shutdown();

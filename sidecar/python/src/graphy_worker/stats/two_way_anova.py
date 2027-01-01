@@ -428,6 +428,13 @@ def run_grouped_two_way_anova(
         scalars, tables, estimate = _run_repeated(obs, R, C, options, model_kind == "reml", interaction, ctx)
     ctx.report_progress(0.6)
     records, mc_table, skipped = _compare(families, method, family, alpha, estimate)
+    table_rows = {o.row_idx: o.table_row - 1 for o in obs}
+    for record in records:
+        for side in "AB":
+            # Where the compared mean stands in the table. A mean over rows or data sets has no single place.
+            r, c = map(int, record[f"group{side}"].split("/"))
+            record[f"row{side}"] = table_rows.get(r)
+            record[f"dataSet{side}"] = col_meta[c][0] if c >= 0 else None
     if skipped:
         ctx.warn("comparisonsSkipped", f"{skipped} comparison(s) were left out because they have too few values.")
     ctx.report_progress(1.0)
@@ -436,7 +443,7 @@ def run_grouped_two_way_anova(
         {
             "id": "multipleComparisons",
             "title": "Multiple comparisons",
-            "scalars": clean_scalars({"method": method, "family": family, "comparisons": records}),
+            "scalars": clean_scalars({"method": method, "family": family, "comparisons": {f"{r['groupA']}_vs_{r['groupB']}": r for r in records}}),
             "tables": [mc_table],
         },
         {"id": "cellMeans", "title": "Cell summaries", "scalars": {}, "tables": [cell_table]},

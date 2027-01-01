@@ -13,7 +13,7 @@ from scipy import optimize, special, stats as sp_stats
 from ..errors import InvalidInputError, NumericalFailureError
 from ..protocol import encode_result_table_arrow, sanitize_float
 from .common import AnalysisContext, clean_scalars, make_table
-from .equations import ALIASES, CATALOG, CURVES, starting_values
+from .equations import ALIASES, CATALOG, CURVES, constants_for, set_values, starting_sets, starting_values
 from .expression import compile_custom_equation
 from .linear_regression import (
     XySeriesData,
@@ -31,6 +31,10 @@ class ModelDefinition:
     evaluate: Callable[[np.ndarray, dict[str, float]], np.ndarray]
     initial_guess: Callable[[np.ndarray, np.ndarray], dict[str, float]]
     default_bounds: dict[str, tuple[float, float]]
+    # For an equation with a constant that differs between data sets.
+    per_set: str | None = None
+    set_values: Callable[[list], dict[str, float]] | None = None
+    set_guesses: Callable[[list, dict[str, float]], list[dict[str, float]]] | None = None
 
 
 def _eval_4pl_log(x: np.ndarray, p: dict[str, float]) -> np.ndarray:
@@ -165,7 +169,15 @@ def build_model_definition(options: dict[str, Any]) -> ModelDefinition:
                                    lambda x, y: guess(x, y, log), bounds)
         if model == "michaelisMenten":
             return ModelDefinition("Michaelis–Menten", names, _eval_mm, _guess_mm, bounds)
-        return ModelDefinition(spec.label, names, CURVES[model],
+        curve = CURVES[model]
+        known = constants_for(model, options)
+        if spec.perSet:
+            return ModelDefinition(
+                spec.label, names, curve, lambda x, y: {}, bounds, spec.perSet["name"],
+                lambda series: set_values(model, options, series),
+                lambda series, values: starting_sets(model, series, values, x_scale),
+            )
+        return ModelDefinition(spec.label, names, (lambda x, p: curve(x, {**p, **known})) if known else curve,
                                lambda x, y: starting_values(model, x, y, x_scale), bounds)
 
     if model == "custom":
@@ -734,8 +746,9 @@ def fit_global_shared(
     free_local = [p for p in model.param_names if p not in shared_set and p not in fixed]
 
     all_x = np.concatenate([s.x for s in series_list])
-    all_y = np.concatenate([s.y for s in series_list])
-    global_guess = model.initial_guess(all_x, all_y)
+    values = model.set_values(series_list) if model.per_set else {}
+    guesses = model.set_guesses(series_list, values) if model.per_set else None
+    global_guess = guesses[0] if guesses else model.initial_guess(all_x, np.concatenate([s.y for s in series_list]))
 
     x0: list[float] = []
     lb: list[float] = []
@@ -762,7 +775,7 @@ def fit_global_shared(
     for p in free_shared:
         _append_param(p, global_guess)
     for s in series_list:
-        local_guess = model.initial_guess(s.x, s.y)
+        local_guess = global_guess if guesses else model.initial_guess(s.x, s.y)
         for p in free_local:
             _append_param(p, local_guess)
 
@@ -786,8 +799,10 @@ def fit_global_shared(
         shared_vals = {p: float(theta[i]) for i, p in enumerate(free_shared)}
         out = []
         offset = len(free_shared)
-        for _ in series_list:
+        for s in series_list:
             pm = dict(fixed)
+            if model.per_set:
+                pm[model.per_set] = values[s.id]
             pm.update(shared_vals)
             for j, p in enumerate(free_local):
                 pm[p] = float(theta[offset + j])
@@ -809,11 +824,26 @@ def fit_global_shared(
 
     size = float(np.linalg.norm(np.concatenate([w * s.y for s, w in zip(series_list, w_list)])))
     start, lower, upper = (np.asarray(v, dtype=np.float64) for v in (x0, lb, ub))
+    starts = [start]
+    for guess in (guesses or [])[1:]:
+        order = free_shared + free_local * len(series_list)
+        tried = [constraints.get(p, {}).get("initial") for p in order]
+        other = [guess[p] if t is None else float(t) for p, t in zip(order, tried)]
+        starts.append(np.clip(other, lower, upper))
     robust = is_robust(options)
     if robust:
-        res = _solve_robust(_residuals, [start], lower, upper, max_nfev, size, ctx)
+        res = _solve_robust(_residuals, starts, lower, upper, max_nfev, size, ctx)
     else:
-        res = _solve(_residuals, start, lower, upper, max_nfev, size)
+        res = None
+        for first in starts:
+            try:
+                found = _solve(_residuals, first, lower, upper, max_nfev, size)
+            except (ValueError, np.linalg.LinAlgError):
+                if len(starts) == 1:
+                    raise
+                continue
+            if res is None or found.cost < res.cost - 1e-10 * size * size:
+                res = found
     if res is None or not res.success or not np.all(np.isfinite(res.x)):
         raise NumericalFailureError("Global shared-parameter fit failed to converge.")
 
@@ -823,7 +853,7 @@ def fit_global_shared(
         spans = [slice(int(end) - s.x.size, int(end)) for s, end in zip(series_list, ends)]
         res, limits = profile_fit(
             _residuals, res, lambda theta: _solve(_residuals, theta, lower, upper, max_nfev, size),
-            lower, upper, alpha, ctx.check_cancelled, starts=[start],
+            lower, upper, alpha, ctx.check_cancelled, starts=starts,
             rows=[slice(0, total_n)] * len(free_shared) + [span for span in spans for _ in free_local],
             progress=lambda part: ctx.report_progress(0.95 * part),
         )
@@ -978,6 +1008,12 @@ def run_xy_nonlinear_regression(
     shared = options.get("sharedParameters", [])
     if not isinstance(shared, list):
         raise InvalidInputError("sharedParameters must be a list.")
+    if model.per_set:
+        if len(active) < 2:
+            raise InvalidInputError(f"{model.name} needs at least two data sets.")
+        # One data set alone cannot tell the constant's effect from the other parameters.
+        held = options.get("constraints") or {}
+        shared = shared or [p for p in model.param_names if (held.get(p) or {}).get("fixed") is None]
     joint = None
     if shared:
         if len(active) < 2:

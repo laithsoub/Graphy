@@ -202,6 +202,7 @@
     {"key": "equation", "type": "text", "label": "Formula Y(X)", "when": {"model": ["custom"]}},
     {"key": "parameters", "type": "list", "label": "Parameters", "when": {"model": ["custom"]}},
     {"key": "constants", "type": "object", "label": "Constants", "optional": true, "hidden": true},
+    {"key": "setValues", "type": "object", "label": "Value for each data set", "optional": true, "hidden": true},
     {"key": "constraints", "type": "object", "label": "Starting values and constraints", "optional": true, "hidden": true},
     {"key": "sharedParameters", "type": "list", "label": "Shared parameters", "optional": true, "hidden": true},
     {"key": "series", "type": "list", "label": "Series", "optional": true, "hidden": true},

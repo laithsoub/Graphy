@@ -16,6 +16,7 @@ import type {
   SeriesStyle,
 } from "../model";
 import { draw, heatMap, SCHEMES } from "./drawings.ts";
+import { forest } from "./forest.ts";
 
 export type RowRef = {
   tableId: string;
@@ -32,12 +33,14 @@ export type ObjectKind =
   | "title"
   | "xAxis"
   | "yAxis"
+  | "rightAxis"
   | "legend"
   | "series"
   | "point"
   | "curve"
   | "hook"
   | "bracket"
+  | "guide"
   | "drawing";
 
 export type BBox = {
@@ -147,6 +150,7 @@ export type SelectableObject = {
   hookId?: string;
   bracketId?: string;
   drawingId?: string;
+  guideId?: string;
   rowRef?: RowRef;
 };
 
@@ -197,6 +201,8 @@ function niceStep(span: number, targetTicks: number): number {
   return nice * Math.pow(10, exp);
 }
 
+const raised = (power: number) =>
+  String(power).replace(/./g, (c) => "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"["-0123456789".indexOf(c)]);
 export function formatTickValue(
   v: number,
   scale: AxisScale,
@@ -217,16 +223,17 @@ export function formatTickValue(
     if (Math.abs(p - Math.round(p)) < 1e-6) {
       const rp = Math.round(p);
       if (rp >= -3 && rp <= 4) return String(Number(Math.pow(10, rp).toPrecision(6)));
-      return `1e${rp}`;
+      return "10" + raised(rp);
     }
   }
-  if (abs >= 1e5 || (abs > 0 && abs < 1e-3)) {
-    return v.toExponential(1);
+  if (abs >= 1e7 || abs < 1e-4) {
+    const [digits, power] = Number(v.toPrecision(5)).toExponential().split("e");
+    return `${digits}×10${raised(Number(power))}`;
   }
   return Number(v.toPrecision(5)).toString();
 }
 
-type AxisMapper = {
+export type AxisMapper = {
   scale: AxisScale;
   domainMin: number;
   domainMax: number;
@@ -237,7 +244,7 @@ type AxisMapper = {
   ticks: { value: number; pos: number; label: string; minor?: boolean }[];
 };
 
-function createAxisMapper(
+export function createAxisMapper(
   domainMin: number,
   domainMax: number,
   pixelStart: number,
@@ -442,11 +449,15 @@ export function pText(p: number) {
 }
 const BRACKET_ROW = 20;
 /** Height a stack of brackets needs when overlapping ones sit on separate levels. */
-function bracketLift(brackets: ResolvedSignificanceBracket[]) {
+function bracketLift(data: GraphDataPayload) {
+  const width = Math.max(1, data.series.length);
+  const at = (group: number, id?: string | null) =>
+    group * width + Math.max(0, data.series.findIndex((s) => s.id === id));
   const levels: [number, number][][] = [];
   let most = 0;
-  for (const b of brackets) {
-    const [from, to] = [Math.min(b.groupA, b.groupB), Math.max(b.groupA, b.groupB)];
+  for (const b of data.resolvedBrackets ?? []) {
+    const ends = [at(b.groupA, b.seriesA), at(b.groupB, b.seriesB)];
+    const [from, to] = [Math.min(...ends), Math.max(...ends)];
     let level = levels.findIndex((taken) => taken.every(([x, y]) => to <= x || from >= y));
     if (level < 0) level = levels.push([]) - 1;
     levels[level].push([from, to]);
@@ -454,10 +465,24 @@ function bracketLift(brackets: ResolvedSignificanceBracket[]) {
   }
   return most;
 }
+const plainAxis: AxisSpec = { title: "", scale: "linear", min: null, max: null, breaks: [], showGrid: false };
+/** Data sets drawn against the right axis. One must stay on the left. */
+export function rightSeries(data: GraphDataPayload, def: GraphDefinition) {
+  if (!canSplitAxes(data, def)) return [];
+  const right = data.series.filter((s) => def.seriesStyles[s.id]?.rightAxis);
+  return right.length < data.series.length ? right : [];
+}
+export function canSplitAxes(data: GraphDataPayload, def: GraphDefinition) {
+  return (
+    data.series.length > 1 &&
+    ["xy", "column", "grouped"].includes(data.schemaKind) &&
+    !["pie", "donut", "heatMap", "stackedBar"].includes(def.plotType)
+  );
+}
 const bracketLabel = (br: ResolvedSignificanceBracket, def: GraphDefinition) =>
   def.pValueLabels && br.resultSlot && br.pValue != null ? pText(br.pValue) : br.label;
 
-function errorDelta(summary: GroupSummary, mode: ErrorBarMode): [number, number] | null {
+export function errorDelta(summary: GroupSummary, mode: ErrorBarMode): [number, number] | null {
   if (mode === "none") return null;
   if (
     typeof summary.errorLow === "number" &&
@@ -475,7 +500,7 @@ function errorDelta(summary: GroupSummary, mode: ErrorBarMode): [number, number]
   return null;
 }
 
-function seriesStyleFor(
+export function seriesStyleFor(
   def: GraphDefinition,
   seriesId: string,
   index: number,
@@ -492,7 +517,7 @@ function seriesStyleFor(
   };
 }
 
-function addMarker(
+export function addMarker(
   primitives: VectorPrimitive[],
   cx: number,
   cy: number,
@@ -636,11 +661,38 @@ export function buildVectorScene(
   data: GraphDataPayload,
   def: GraphDefinition = data.definition,
 ): VectorScene {
-  const scene = def.plotType === "heatMap" ? heatMap(data, def) : plotScene(data, def);
+  const scene =
+    def.plotType === "heatMap" ? heatMap(data, def) : def.plotType === "forest" ? forest(data, def) : plotScene(data, def);
+  if (data.notice)
+    scene.primitives.push({
+      kind: "text",
+      x: scene.widthPt / 2,
+      y: scene.heightPt / 2,
+      text: data.notice,
+      fontFamily: def.fontFamily,
+      fontSize: def.fontSizePt,
+      fill: "#64748b",
+      anchor: "middle",
+      baseline: "middle",
+    });
   const drawn = draw(def, scene.widthPt, scene.heightPt);
   scene.primitives.push(...drawn.primitives);
   scene.objects.push(...drawn.objects);
   return scene;
+}
+
+/** Reference lines of a graph: those of its result, then those added by hand. */
+export const guidesOf = (data: GraphDataPayload, def: GraphDefinition) => [
+  ...(def.showGuides === false ? [] : (data.guides ?? [])),
+  ...(def.guides ?? []),
+];
+
+/** Axes that can carry a reference line. None on graphs without a value axis. */
+export function guideAxes(data: GraphDataPayload, def: GraphDefinition): ("x" | "y")[] {
+  const numeric = ["xy", "multipleVariables", "result"].includes(data.schemaKind);
+  if (["pie", "donut", "heatMap"].includes(def.plotType) || data.schemaKind === "survival") return [];
+  if (def.plotType === "forest") return [data.schemaKind === "result" ? "x" : "y"];
+  return numeric ? ["y", "x"] : ["y"];
 }
 
 function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
@@ -659,17 +711,25 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
       yAxis: { ...def.yAxis, scale: "linear", min: 0, max: 1, breaks: [] },
     };
   }
-  const isXyNumeric = data.schemaKind === "xy" || data.schemaKind === "multipleVariables" || survival;
+  const isXyNumeric = data.schemaKind === "xy" || data.schemaKind === "multipleVariables" || data.schemaKind === "result" || survival;
   const isDateX = isXyNumeric && data.xScaleKind === "date";
   const hasLegend =
     def.showLegend &&
     (data.series.length > 1 || def.plotType === "pie" || def.plotType === "donut");
   const hasBrackets = (data.resolvedBrackets?.length ?? 0) > 0;
 
+  // Long names widen the legend, up to a third of the figure.
+  const letter = Math.max(8.5, fontSize - 1) * 0.56;
+  const longest = Math.max(0, ...data.series.map((s) => s.title.length));
+  const legendRoom = Math.max(116, Math.min(widthPt / 3, longest * letter + 42));
+  const legendLetters = Math.max(14, Math.floor((legendRoom - 34) / letter));
   const marginTop = (def.title.trim() ? 36 : 18) + (hasBrackets ? 36 : 0);
   const marginBottom = def.xAxis.title.trim() ? 54 : 38;
   const marginLeft = def.yAxis.title.trim() ? 66 : 52;
-  const marginRight = hasLegend ? 116 : 22;
+  const onRight = new Set(rightSeries(data, def).map((s) => s.id));
+  const rightSpec: AxisSpec = { ...plainAxis, ...def.rightAxis };
+  const rightRoom = onRight.size ? (rightSpec.title.trim() ? 56 : 44) : 0;
+  const marginRight = (hasLegend ? legendRoom : 22) + (rightRoom && (hasLegend ? rightRoom : rightRoom - 8));
 
   const plotRect: BBox = {
     x: marginLeft,
@@ -920,120 +980,105 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
 
   // Compute data domains
   let xVals: number[] = [];
-  let yVals: number[] = [];
   let nonPositiveXSkipped = 0;
   let nonPositiveYSkipped = 0;
-  const stackedTotals: Record<number, number> = {};
-
-  for (const s of data.series) {
+  for (const s of data.series)
     for (const pt of s.points) {
-      if (survival && pt.excluded) continue;
-      if (isXyNumeric) {
-        if (def.xAxis.scale !== "linear" && pt.x <= 0) nonPositiveXSkipped++;
-        else xVals.push(pt.x);
-      }
-      if (def.yAxis.scale !== "linear" && pt.y <= 0) nonPositiveYSkipped++;
-      else yVals.push(pt.y);
+      if (!isXyNumeric || (survival && pt.excluded)) continue;
+      if (def.xAxis.scale !== "linear" && pt.x <= 0) nonPositiveXSkipped++;
+      else xVals.push(pt.x);
     }
-    for (const g of s.groups) {
-      if (!g.summary) continue;
-      if (def.plotType === "stackedBar") {
-        stackedTotals[g.categoryIndex] =
-          (stackedTotals[g.categoryIndex] ?? 0) + Math.max(0, g.summary.mean);
+  if (data.schemaKind === "result")
+    for (const s of data.series)
+      for (const g of s.groups) {
+        const half = (data.binWidth ?? 0) / 2;
+        xVals.push(g.x - half, g.x + half);
       }
-      const err = errorDelta(g.summary, def.errorBars);
-      const candidates = [g.summary.mean, g.summary.min, g.summary.max];
-      if (err) candidates.push(err[0], err[1]);
-      for (const v of candidates) {
-        if (Number.isFinite(v)) {
-          if (def.yAxis.scale === "linear" || v > 0) yVals.push(v);
-        }
-      }
-      if (def.plotType === "violin" && g.summary.kde.length > 0) {
-        for (const [ky] of g.summary.kde) {
-          if (def.yAxis.scale === "linear" || ky > 0) yVals.push(ky);
-        }
-      }
-    }
-  }
-  if (def.plotType === "stackedBar") {
-    for (const tot of Object.values(stackedTotals)) {
-      if (def.yAxis.scale === "linear" || tot > 0) yVals.push(tot);
-    }
-  }
-  if (def.showCurve && isXyNumeric) {
-    for (const c of data.curves) {
-      for (const pt of c.points) {
-        if (def.xAxis.scale === "linear" || pt.x > 0) xVals.push(pt.x);
-        if (def.yAxis.scale === "linear" || pt.y > 0) yVals.push(pt.y);
-      }
-    }
-  }
-
+  const guides = survival ? [] : guidesOf(data, def);
+  for (const g of guides)
+    if (g.axis === "x" && isXyNumeric && (def.xAxis.scale === "linear" || g.value > 0)) xVals.push(g.value);
+  if (def.showCurve && isXyNumeric)
+    for (const c of data.curves)
+      for (const pt of c.points) if (def.xAxis.scale === "linear" || pt.x > 0) xVals.push(pt.x);
   if (nonPositiveXSkipped > 0) {
     warnings.push(
       `${nonPositiveXSkipped} point(s) with X ≤ 0 omitted on ${def.xAxis.scale} X axis.`,
     );
   }
-  if (nonPositiveYSkipped > 0) {
-    warnings.push(
-      `${nonPositiveYSkipped} point(s) with Y ≤ 0 omitted on ${def.yAxis.scale} Y axis.`,
-    );
-  }
 
-  // Y Domain
-  const zeroBased = ["bar", "stackedBar", "area"].includes(def.plotType);
-  let yMin =
-    yVals.length > 0
-      ? yVals.reduce((a, b) => Math.min(a, b))
-      : def.yAxis.scale === "linear"
-        ? 0
-        : 1;
-  let yMax =
-    yVals.length > 0
-      ? yVals.reduce((a, b) => Math.max(a, b))
-      : def.yAxis.scale === "linear"
-        ? 10
-        : 100;
+  /** Range and pixels of one Y axis, from the data sets that use it. */
+  const yMapper = (spec: AxisSpec, right: boolean): AxisMapper => {
+    const linear = spec.scale === "linear";
+    const shown = data.series.filter((s) => onRight.has(s.id) === right);
+    const vals: number[] = [];
+    const add = (v: number) => {
+      if (Number.isFinite(v) && (linear || v > 0)) vals.push(v);
+    };
+    const stackedTotals: Record<number, number> = {};
+    let skipped = 0;
+    for (const s of shown) {
+      for (const pt of s.points) {
+        if (survival && pt.excluded) continue;
+        if (!linear && pt.y <= 0) skipped++;
+        else vals.push(pt.y);
+      }
+      for (const g of s.groups) {
+        if (!g.summary) continue;
+        if (def.plotType === "stackedBar")
+          stackedTotals[g.categoryIndex] =
+            (stackedTotals[g.categoryIndex] ?? 0) + Math.max(0, g.summary.mean);
+        [g.summary.mean, g.summary.min, g.summary.max, ...(errorDelta(g.summary, def.errorBars) ?? [])].forEach(add);
+        if (def.plotType === "violin") g.summary.kde.forEach(([ky]) => add(ky));
+      }
+    }
+    Object.values(stackedTotals).forEach(add);
+    if (!right) for (const g of guides) if (g.axis === "y") add(g.value);
+    if (def.showCurve && isXyNumeric) {
+      const titles = new Set(data.series.filter((s) => onRight.has(s.id)).map((s) => s.title));
+      for (const c of data.curves) if (titles.has(c.seriesTitle) === right) c.points.forEach((pt) => add(pt.y));
+    }
+    if (skipped > 0) warnings.push(`${skipped} point(s) with Y ≤ 0 omitted on ${spec.scale} Y axis.`);
 
-  if (
-    zeroBased &&
-    def.yAxis.scale === "linear"
-  ) {
-    yMin = Math.min(0, yMin);
-    yMax = Math.max(0, yMax);
-  }
-  if (def.yAxis.scale === "linear") {
-    const pad = (yMax - yMin || Math.abs(yMax) || 1) * 0.1;
-    if (
-      zeroBased &&
-      yMin === 0
-    ) {
+    const zeroBased = ["bar", "stackedBar", "area"].includes(def.plotType);
+    let yMin = vals.length > 0 ? vals.reduce((a, b) => Math.min(a, b)) : linear ? 0 : 1;
+    let yMax = vals.length > 0 ? vals.reduce((a, b) => Math.max(a, b)) : linear ? 10 : 100;
+    if (linear) {
+      if (zeroBased) {
+        yMin = Math.min(0, yMin);
+        yMax = Math.max(0, yMax);
+      }
+      const pad = (yMax - yMin || Math.abs(yMax) || 1) * 0.1;
+      if (!(zeroBased && yMin === 0)) yMin -= pad;
       yMax += pad;
     } else {
-      yMin -= pad;
-      yMax += pad;
+      yMin = Math.max(1e-9, yMin * 0.75);
+      yMax = Math.max(yMin * 2, yMax * 1.35);
     }
-  } else {
-    yMin = Math.max(1e-9, yMin * 0.75);
-    yMax = Math.max(yMin * 2, yMax * 1.35);
-  }
-  // Leave room above the data for a stack of brackets.
-  const lift = bracketLift(data.resolvedBrackets ?? []) - 26;
-  if (lift > 0 && def.yAxis.scale === "linear")
-    yMax = yMin + (yMax - yMin) / (1 - Math.min(0.6, lift / plotRect.h));
-  if (def.yAxis.min != null && Number.isFinite(def.yAxis.min)) yMin = def.yAxis.min;
-  if (def.yAxis.max != null && Number.isFinite(def.yAxis.max)) yMax = def.yAxis.max;
-  if (yMax <= yMin) yMax = def.yAxis.scale === "linear" ? yMin + 1 : yMin * 10;
-
-  const yAxis = createAxisMapper(
-    yMin,
-    yMax,
-    plotRect.y + plotRect.h,
-    plotRect.y,
-    def.yAxis,
-    false,
-  );
+    // Leave room above the data for a stack of brackets.
+    const lift = bracketLift(data) - 26;
+    if (lift > 0 && linear) yMax = yMin + (yMax - yMin) / (1 - Math.min(0.6, lift / plotRect.h));
+    if (spec.min != null && Number.isFinite(spec.min)) yMin = spec.min;
+    if (spec.max != null && Number.isFinite(spec.max)) yMax = spec.max;
+    if (yMax <= yMin) yMax = linear ? yMin + 1 : yMin * 10;
+    return createAxisMapper(yMin, yMax, plotRect.y + plotRect.h, plotRect.y, spec, false);
+  };
+  const leftAxis = yMapper(def.yAxis, false);
+  const rightAxis = onRight.size ? yMapper(rightSpec, true) : null;
+  // The axis of the data set being drawn.
+  let yAxis = leftAxis;
+  let ySpec = def.yAxis;
+  const useAxisOf = (seriesId?: string) => {
+    const right = rightAxis && seriesId !== undefined && onRight.has(seriesId);
+    yAxis = right ? rightAxis : leftAxis;
+    ySpec = right ? rightSpec : def.yAxis;
+    const base =
+      ySpec.scale === "linear"
+        ? Math.max(yAxis.domainMin, Math.min(yAxis.domainMax, 0))
+        : yAxis.domainMin;
+    baselinePy = yAxis.map(base) ?? plotRect.y + plotRect.h;
+  };
+  let baselinePy = plotRect.y + plotRect.h;
+  useAxisOf();
 
   // X Domain
   const catCount = Math.max(1, data.categories.length);
@@ -1143,12 +1188,9 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
     }
   }
 
-  // Track peak Y (smallest pixel Y) per category index for stacking significance brackets
-  const categoryPeakY = new Map<number, number>();
-  const bumpPeak = (catIdx: number, py: number) => {
-    const cur = categoryPeakY.get(catIdx);
-    if (cur === undefined || py < cur) categoryPeakY.set(catIdx, py);
-  };
+  // Tops of everything drawn, so brackets can stand above what they span
+  const peaks: { x: number; y: number }[] = [];
+  const bumpPeak = (x: number, y: number) => void peaks.push({ x, y });
 
   // Compute max bubble metric for bubble scaling
   let maxBubbleMetric = 1;
@@ -1175,12 +1217,11 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
     summary: GroupSummary,
     color: string,
     objectId: string,
-    catIdxForPeak?: number,
   ) => {
     const bounds = errorDelta(summary, def.errorBars);
     if (!bounds) return;
     let [loVal, hiVal] = bounds;
-    if (def.yAxis.scale !== "linear") {
+    if (ySpec.scale !== "linear") {
       if (hiVal <= 0) return;
       loVal = Math.max(yAxis.domainMin, loVal);
     }
@@ -1245,7 +1286,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
           clip: true,
         });
       }
-      if (catIdxForPeak !== undefined) bumpPeak(catIdxForPeak, Math.min(yLo, yHi));
+      bumpPeak(cx, Math.min(yLo, yHi));
     } else if (yHi !== null && yMean !== null) {
       primitives.push(
         {
@@ -1273,7 +1314,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
           clip: true,
         },
       );
-      if (catIdxForPeak !== undefined) bumpPeak(catIdxForPeak, yHi);
+      bumpPeak(cx, yHi);
     }
   };
 
@@ -1298,11 +1339,6 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
     };
   };
 
-  const baselineVal =
-    def.yAxis.scale === "linear"
-      ? Math.max(yAxis.domainMin, Math.min(yAxis.domainMax, 0))
-      : yAxis.domainMin;
-  const baselinePy = yAxis.map(baselineVal) ?? plotRect.y + plotRect.h;
   const stackedAccum: Record<number, number> = {};
 
   if (def.plotType === "beforeAfter" && !isXyNumeric) {
@@ -1310,6 +1346,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
     const subjects = new Map<string, [number, number][]>();
     data.series.forEach((s, sIdx) => {
       for (const p of s.points) {
+        useAxisOf(s.id);
         const y = p.excluded ? null : yAxis.map(p.y);
         const key =
           data.schemaKind === "column" ? `${p.row}` : `${p.categoryIndex}:${p.replicateIndex}`;
@@ -1336,6 +1373,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
 
   for (let sIdx = 0; sIdx < data.series.length; sIdx++) {
     const s = data.series[sIdx];
+    useAxisOf(s.id);
     const style = seriesStyleFor(def, s.id, sIdx);
     const seriesObjId = `series:${s.id}`;
     let minBx = Infinity,
@@ -1412,16 +1450,18 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
     } else if (isXyNumeric && xAxis) {
       // XY plots: Scatter, Bubble, Bar (binned/sticks), Box/Violin fallback on replicate X
       if (def.plotType === "bar") {
-        const barW = Math.max(
-          4,
-          Math.min(18, plotRect.w / Math.max(6, s.groups.length * seriesCount * 1.8)),
-        );
+        // Bars of a histogram touch. Others leave room between X values.
+        const bin = data.binWidth && def.xAxis.scale === "linear" ? data.binWidth : null;
+        const gap = bin ? 0 : 1.5;
+        const barW = bin
+          ? Math.max(0.5, (bin / (xAxis.domainMax - xAxis.domainMin)) * plotRect.w / seriesCount)
+          : Math.max(4, Math.min(18, plotRect.w / Math.max(6, s.groups.length * seriesCount * 1.8)));
         for (const g of s.groups) {
           if (!g.summary) continue;
           const cx = xAxis.map(g.x);
           const py = yAxis.map(g.summary.mean);
           if (cx === null || py === null) continue;
-          const offset = (sIdx - (seriesCount - 1) / 2) * (barW + 1.5);
+          const offset = (sIdx - (seriesCount - 1) / 2) * (barW + gap);
           const bx = cx + offset - barW / 2;
           const top = Math.min(py, baselinePy);
           const h = Math.max(1, Math.abs(baselinePy - py));
@@ -1433,8 +1473,8 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
             h,
             fill: style.color,
             fillOpacity: style.fillOpacity,
-            stroke: style.color,
-            strokeWidth: 1,
+            stroke: bin ? "#ffffff" : style.color,
+            strokeWidth: bin ? 0.7 : 1,
             objectId: seriesObjId,
             objectKind: "series",
             clip: true,
@@ -1596,7 +1636,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
           objects.push({
             id: ptId,
             kind: "point",
-            label: `${data.schemaKind === "multipleVariables" ? pt.label : s.title} · Row ${pt.row + 1} (${rowRef.xLabel}, ${pt.y})${pt.excluded ? " [Excluded]" : ""}`,
+            label: `${data.schemaKind === "multipleVariables" || data.schemaKind === "result" ? pt.label : s.title} · Row ${pt.row + 1} (${rowRef.xLabel}, ${Number(pt.y.toPrecision(5))})${pt.excluded ? " [Excluded]" : ""}`,
             bbox: {
               x: cx - style.sizePt - 2,
               y: cy - style.sizePt - 2,
@@ -1654,7 +1694,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
                 rowRef,
                 clip: true,
               });
-              bumpPeak(g.categoryIndex, top);
+              bumpPeak(cx, top);
               trackSeriesBox(cx, top, slotW / 2);
             }
           } else if (def.plotType === "bar") {
@@ -1677,10 +1717,10 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
                 objectKind: "series",
                 clip: true,
               });
-              bumpPeak(g.categoryIndex, top);
+              bumpPeak(cx, top);
               trackSeriesBox(cx, top, slotW / 2);
             }
-            drawErrorBar(cx, summary, "#1e293b", seriesObjId, g.categoryIndex);
+            drawErrorBar(cx, summary, "#1e293b", seriesObjId);
           } else if (def.plotType === "box") {
             const yQ25 = yAxis.map(summary.q25);
             const yQ75 = yAxis.map(summary.q75);
@@ -1746,7 +1786,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
                   clip: true,
                 },
               );
-              bumpPeak(g.categoryIndex, yWHi);
+              bumpPeak(cx, yWHi);
             }
             if (yQ25 !== null && yQ75 !== null) {
               const top = Math.min(yQ25, yQ75);
@@ -1766,7 +1806,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
                 objectKind: "series",
                 clip: true,
               });
-              bumpPeak(g.categoryIndex, top);
+              bumpPeak(cx, top);
               trackSeriesBox(cx, top, boxW / 2);
             }
             if (yMed !== null) {
@@ -1822,7 +1862,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
               if (segIdx < 0 || py === null) continue;
               if (!segBuckets.has(segIdx)) segBuckets.set(segIdx, []);
               segBuckets.get(segIdx)!.push([py, dens]);
-              bumpPeak(g.categoryIndex, py);
+              bumpPeak(cx, py);
             }
             for (const bucket of segBuckets.values()) {
               if (bucket.length < 2) continue;
@@ -1901,10 +1941,10 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
                 objectKind: "series",
                 clip: true,
               });
-              bumpPeak(g.categoryIndex, cy - r);
+              bumpPeak(cx, cy - r);
               trackSeriesBox(cx, cy, r);
             }
-            drawErrorBar(cx, summary, "#1e293b", seriesObjId, g.categoryIndex);
+            drawErrorBar(cx, summary, "#1e293b", seriesObjId);
           } else {
             // Categorical Scatter: summary crossbar + error bar
             const py = yAxis.map(summary.mean);
@@ -1921,10 +1961,10 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
                 objectKind: "series",
                 clip: true,
               });
-              bumpPeak(g.categoryIndex, py);
+              bumpPeak(cx, py);
               trackSeriesBox(cx, py, slotW * 0.32);
             }
-            drawErrorBar(cx, summary, "#1e293b", seriesObjId, g.categoryIndex);
+            drawErrorBar(cx, summary, "#1e293b", seriesObjId);
           }
         }
 
@@ -1980,7 +2020,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
             ptId,
             rowRef,
           );
-          bumpPeak(g.categoryIndex, cy - style.sizePt);
+          bumpPeak(cx, cy - style.sizePt);
           objects.push({
             id: ptId,
             kind: "point",
@@ -2026,6 +2066,8 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
       const color = matchedSeries
         ? seriesStyleFor(def, matchedSeries.id, styleIdx).color
         : FALLBACK_PALETTE[styleIdx % FALLBACK_PALETTE.length];
+      const thick = matchedSeries ? seriesStyleFor(def, matchedSeries.id, styleIdx).lineWidthPt : 1.75;
+      useAxisOf(matchedSeries?.id);
       const curveObjId = `curve:${curve.resultNodeId}:${curve.seriesTitle}`;
 
       // 95% CI band polygon (segmented across breaks)
@@ -2085,8 +2127,8 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
           d: d.trim(),
           fill: "none",
           stroke: color,
-          strokeWidth: 2,
-          strokeDasharray: curve.stale ? "5,4" : undefined,
+          strokeWidth: thick,
+          strokeDasharray: curve.stale || curve.dashed ? "5,4" : undefined,
           objectId: curveObjId,
           objectKind: "curve",
           clip: true,
@@ -2094,7 +2136,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
         objects.push({
           id: curveObjId,
           kind: "curve",
-          label: `Fitted curve: ${curve.seriesTitle}${curve.stale ? " (stale)" : ""}`,
+          label: `Fitted curve: ${curve.seriesTitle}${curve.stale ? " (updating)" : ""}`,
           bbox: {
             x: cMinX - 4,
             y: cMinY - 4,
@@ -2106,34 +2148,68 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
     }
   }
 
+  useAxisOf();
+
+  // Names of the points that stand out most
+  if (def.pointLabels && isXyNumeric && !survival) nameSome(data, def, objects, primitives, plotRect);
+
+  // Reference lines
+  guides.forEach((g, i) => {
+    const across = g.axis === "y";
+    const at = across ? yAxis.map(g.value) : (xAxis?.map(g.value) ?? null);
+    if (at === null) return;
+    const own = "id" in g ? (g as { id: string }).id : null;
+    const tag = { objectId: `guide:${own ?? i}`, objectKind: "guide" as const };
+    const ends = across
+      ? { x1: plotRect.x, x2: plotRect.x + plotRect.w, y1: at, y2: at }
+      : { x1: at, x2: at, y1: plotRect.y, y2: plotRect.y + plotRect.h };
+    primitives.push({ kind: "line", ...ends, stroke: g.color, strokeWidth: 1.1, strokeDasharray: g.dashed ? "4,3" : undefined, ...tag });
+    if (g.label.trim())
+      primitives.push({
+        kind: "text",
+        x: across ? plotRect.x + plotRect.w - 4 : at + 4,
+        y: across ? at - 4 : plotRect.y + 9,
+        text: g.label,
+        fontFamily,
+        fontSize: Math.max(7, fontSize - 2),
+        fill: g.color,
+        anchor: across ? "end" : "start",
+        baseline: "alphabetic",
+        ...tag,
+      });
+    objects.push({
+      id: tag.objectId,
+      kind: "guide",
+      guideId: own ?? undefined,
+      label: `Reference line${g.label ? " " + g.label : ""} at ${Number(g.value.toPrecision(5))}`,
+      bbox: across ? { x: ends.x1, y: at - 4, w: plotRect.w, h: 8 } : { x: at - 4, y: ends.y1, w: 8, h: plotRect.h },
+    });
+  });
+
   // Significance brackets
   const placedBrackets: { from: number; to: number; y: number }[] = [];
   for (const br of data.resolvedBrackets ?? []) {
-    const xA = isXyNumeric && xAxis
-      ? plotRect.x + plotRect.w * 0.25
-      : categoryCenter(Math.min(catCount - 1, Math.max(0, br.groupA)));
-    const xB = isXyNumeric && xAxis
-      ? plotRect.x + plotRect.w * 0.75
-      : categoryCenter(Math.min(catCount - 1, Math.max(0, br.groupB)));
+    const end = (group: number, seriesId?: string | null) => {
+      if (isXyNumeric) return plotRect.x + plotRect.w * (group === br.groupA ? 0.25 : 0.75);
+      const cat = Math.min(catCount - 1, Math.max(0, group));
+      const at = data.series.findIndex((s) => s.id === seriesId);
+      return at >= 0 ? groupedOffset(cat, at).cx : categoryCenter(cat);
+    };
+    const [xA, xB] = [end(br.groupA, br.seriesA), end(br.groupB, br.seriesB)];
     const leftX = Math.min(xA, xB);
     const rightX = Math.max(xA, xB);
-    const loIdx = Math.min(br.groupA, br.groupB);
-    const hiIdx = Math.max(br.groupA, br.groupB);
-    let topPeak = plotRect.y + plotRect.h * 0.35;
-    let foundPeak = false;
-    for (let i = loIdx; i <= hiIdx; i++) {
-      const p = categoryPeakY.get(i);
-      if (p !== undefined) {
-        topPeak = foundPeak ? Math.min(topPeak, p) : p;
-        foundPeak = true;
-      }
-    }
+    // A bracket between whole rows covers every data set in them.
+    const reach = br.seriesA || isXyNumeric ? 1 : categorySlotWidth * 0.45;
+    const under = peaks.filter((p) => p.x >= leftX - reach && p.x <= rightX + reach).map((p) => p.y);
+    const topPeak = under.length ? Math.min(...under) : plotRect.y + plotRect.h * 0.35;
     // Overlapping brackets never cross: each goes above the ones already placed.
     let above = topPeak - br.yOffsetPt;
-    const rivals = placedBrackets.filter((p) => loIdx < p.to && hiIdx > p.from).sort((p, q) => q.y - p.y);
+    const rivals = placedBrackets
+      .filter((p) => leftX < p.to - 1 && rightX > p.from + 1)
+      .sort((p, q) => q.y - p.y);
     for (const p of rivals) if (above > p.y - BRACKET_ROW && above < p.y + BRACKET_ROW) above = p.y - BRACKET_ROW;
     const yBar = Math.max(18, above);
-    placedBrackets.push({ from: loIdx, to: hiIdx, y: yBar });
+    placedBrackets.push({ from: leftX, to: rightX, y: yBar });
     const legH = 7;
     const stroke =
       br.status === "failed" || br.status === "blocked"
@@ -2263,88 +2339,72 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
     });
   }
 
-  // Y Axis Spine (segmented at breaks) + double-slash break glyphs + ticks + title
-  const yAxisObjId = "axis:y";
-  for (const seg of yAxis.segments) {
-    primitives.push({
-      kind: "line",
-      x1: plotRect.x,
-      y1: seg.pixelStart,
-      x2: plotRect.x,
-      y2: seg.pixelEnd,
-      stroke: "#1e293b",
-      strokeWidth: 1.35,
-      objectId: yAxisObjId,
-      objectKind: "yAxis",
-    });
-  }
-  for (const gap of yAxis.breakGaps) {
-    for (const py of [gap.posA, gap.posB]) {
+  // Y axes: spine with breaks, ticks and title
+  const drawYAxis = (axis: AxisMapper, spec: AxisSpec, right: boolean) => {
+    const tag = right
+      ? { objectId: "axis:right", objectKind: "rightAxis" as const }
+      : { objectId: "axis:y", objectKind: "yAxis" as const };
+    const x = right ? plotRect.x + plotRect.w : plotRect.x;
+    const out = right ? 1 : -1;
+    // One data set on this side lends the axis its color.
+    const only = right && onRight.size === 1 ? [...onRight][0] : null;
+    const ink = only ? seriesStyleFor(def, only, data.series.findIndex((s) => s.id === only)).color : null;
+    for (const seg of axis.segments)
+      primitives.push({ kind: "line", x1: x, y1: seg.pixelStart, x2: x, y2: seg.pixelEnd, stroke: ink ?? "#1e293b", strokeWidth: 1.35, ...tag });
+    for (const gap of axis.breakGaps)
+      for (const py of [gap.posA, gap.posB])
+        primitives.push({ kind: "line", x1: x - 5, y1: py + 3, x2: x + 5, y2: py - 3, stroke: "#0f766e", strokeWidth: 1.4, ...tag });
+    for (const tick of axis.ticks) {
       primitives.push({
         kind: "line",
-        x1: plotRect.x - 5,
-        y1: py + 3,
-        x2: plotRect.x + 5,
-        y2: py - 3,
-        stroke: "#0f766e",
-        strokeWidth: 1.4,
-        objectId: yAxisObjId,
-        objectKind: "yAxis",
+        x1: x + out * (tick.minor ? 3 : 5.5),
+        y1: tick.pos,
+        x2: x,
+        y2: tick.pos,
+        stroke: ink ?? "#1e293b",
+        strokeWidth: tick.minor ? 0.8 : 1.15,
+        ...tag,
       });
+      if (!tick.minor && tick.label)
+        primitives.push({
+          kind: "text",
+          x: x + out * 8,
+          y: tick.pos,
+          text: tick.label,
+          fontFamily,
+          fontSize: Math.max(8, fontSize - 1),
+          fill: ink ?? "#334155",
+          anchor: right ? "start" : "end",
+          baseline: "middle",
+          ...tag,
+        });
     }
-  }
-  for (const tick of yAxis.ticks) {
-    const tickLen = tick.minor ? 3 : 5.5;
-    primitives.push({
-      kind: "line",
-      x1: plotRect.x - tickLen,
-      y1: tick.pos,
-      x2: plotRect.x,
-      y2: tick.pos,
-      stroke: "#1e293b",
-      strokeWidth: tick.minor ? 0.8 : 1.15,
-      objectId: yAxisObjId,
-      objectKind: "yAxis",
-    });
-    if (!tick.minor && tick.label) {
+    if (spec.title.trim())
       primitives.push({
         kind: "text",
-        x: plotRect.x - 8,
-        y: tick.pos,
-        text: tick.label,
+        x: right ? x + rightRoom - 8 : 16,
+        y: plotRect.y + plotRect.h / 2,
+        text: spec.title,
         fontFamily,
-        fontSize: Math.max(8, fontSize - 1),
-        fill: "#334155",
-        anchor: "end",
+        fontSize,
+        fontWeight: 600,
+        fill: ink ?? "#0f172a",
+        anchor: "middle",
         baseline: "middle",
-        objectId: yAxisObjId,
-        objectKind: "yAxis",
+        rotateDeg: right ? 90 : -90,
+        ...tag,
       });
-    }
-  }
-  if (def.yAxis.title.trim()) {
-    primitives.push({
-      kind: "text",
-      x: 16,
-      y: plotRect.y + plotRect.h / 2,
-      text: def.yAxis.title,
-      fontFamily,
-      fontSize,
-      fontWeight: 600,
-      fill: "#0f172a",
-      anchor: "middle",
-      baseline: "middle",
-      rotateDeg: -90,
-      objectId: yAxisObjId,
-      objectKind: "yAxis",
+    objects.push({
+      id: tag.objectId,
+      kind: tag.objectKind,
+      label: `${right ? "Right Y" : "Y"} axis (${spec.scale}${axis.breakGaps.length ? `, ${axis.breakGaps.length} break` : ""})`,
+      bbox: right
+        ? { x, y: plotRect.y, w: rightRoom, h: plotRect.h }
+        : { x: 4, y: plotRect.y, w: plotRect.x - 2, h: plotRect.h },
     });
-  }
-  objects.push({
-    id: yAxisObjId,
-    kind: "yAxis",
-    label: `Y Axis (${def.yAxis.scale}${yAxis.breakGaps.length ? `, ${yAxis.breakGaps.length} break` : ""})`,
-    bbox: { x: 4, y: plotRect.y, w: plotRect.x - 2, h: plotRect.h },
-  });
+  };
+  drawYAxis(leftAxis, def.yAxis, false);
+  if (rightAxis) drawYAxis(rightAxis, rightSpec, true);
 
   // X Axis Spine + breaks + ticks + title
   const xAxisObjId = "axis:x";
@@ -2509,7 +2569,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
 
   // Legend
   if (hasLegend) {
-    const legX = plotRect.x + plotRect.w + 14;
+    const legX = plotRect.x + plotRect.w + rightRoom + 14;
     const legY = plotRect.y + 4;
     const rowH = 18;
     const legH = data.series.length * rowH + 8;
@@ -2536,7 +2596,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
           kind: "text",
           x: legX + 15,
           y,
-          text: s.title.length > 14 ? s.title.slice(0, 13) + "…" : s.title,
+          text: s.title.length > legendLetters ? s.title.slice(0, legendLetters - 1) + "…" : s.title,
           fontFamily,
           fontSize: Math.max(8.5, fontSize - 1),
           fill: "#1e293b",
@@ -2551,7 +2611,7 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
       id: "legend",
       kind: "legend",
       label: "Legend",
-      bbox: { x: legX - 4, y: legY, w: marginRight - 16, h: legH },
+      bbox: { x: legX - 4, y: legY, w: marginRight - rightRoom - 16, h: legH },
     });
   }
 
@@ -2565,6 +2625,54 @@ function plotScene(data: GraphDataPayload, def: GraphDefinition): VectorScene {
     yAxisSegments: yAxis.segments,
     warnings,
   };
+}
+
+/** Names the points farthest from the middle, each where it covers nothing. */
+function nameSome(
+  data: GraphDataPayload,
+  def: GraphDefinition,
+  objects: SelectableObject[],
+  primitives: VectorPrimitive[],
+  plot: BBox,
+) {
+  const size = Math.max(7, def.fontSizePt - 2);
+  const volcano = data.figure === "Volcano plot";
+  const names = new Map(data.series.flatMap((s) => s.points.map((p) => [`${s.id}:${p.row}`, p.label] as const)));
+  const marks = objects.filter((o) => o.kind === "point" && o.rowRef && !(volcano && o.seriesId === "none"));
+  const center = (o: SelectableObject) => [o.bbox.x + o.bbox.w / 2, o.bbox.y + o.bbox.h / 2];
+  const mean = [0, 1].map((i) => marks.reduce((sum, o) => sum + center(o)[i], 0) / Math.max(1, marks.length));
+  // The top of a volcano holds the smallest P values.
+  const rank = (o: SelectableObject) =>
+    volcano ? -center(o)[1] : Math.hypot((center(o)[0] - mean[0]) / plot.w, (center(o)[1] - mean[1]) / plot.h);
+  const taken: BBox[] = [];
+  const clashes = (b: BBox, t: BBox, slack = 0) =>
+    b.x < t.x + t.w - slack && t.x + slack < b.x + b.w && b.y < t.y + t.h - slack && t.y + slack < b.y + b.h;
+  const clash = (b: BBox) => taken.some((t) => clashes(b, t));
+  const few = marks.length <= 300;
+  // The variables of a principal component plot come before its cases.
+  const first = (o: SelectableObject) => (o.seriesId === "variables" ? 1 : 0);
+  for (const o of [...marks].sort((a, b) => first(b) - first(a) || rank(b) - rank(a)).slice(0, def.pointLabels)) {
+    const full = names.get(`${o.seriesId}:${o.rowRef!.row}`) ?? "";
+    const text = full.length > 24 ? full.slice(0, 23) + "…" : full;
+    if (!text) continue;
+    const [cx, cy] = center(o);
+    const [w, h, off] = [text.length * size * 0.56, size + 1, o.bbox.w / 2 + 1];
+    const spots: { x: number; y: number; anchor: "start" | "middle" | "end" }[] = [
+      { x: cx + off, y: cy, anchor: "start" },
+      { x: cx - off, y: cy, anchor: "end" },
+      { x: cx, y: cy - off - h / 2, anchor: "middle" },
+      { x: cx, y: cy + off + h / 2, anchor: "middle" },
+    ];
+    // First where no point lies below the name, then anywhere that is free.
+    for (const s of few ? [...spots, ...spots.map((x) => ({ ...x, loose: true }))] : spots) {
+      const box = { x: s.x - (s.anchor === "end" ? w : s.anchor === "middle" ? w / 2 : 0), y: s.y - h / 2, w, h };
+      if (box.x < plot.x || box.x + w > plot.x + plot.w || box.y < plot.y || box.y + h > plot.y + plot.h || clash(box)) continue;
+      if (few && !("loose" in s) && marks.some((m) => m !== o && clashes(box, m.bbox, 2))) continue;
+      taken.push(box);
+      primitives.push({ kind: "text", x: s.x, y: s.y, anchor: s.anchor, text, fontFamily: def.fontFamily, fontSize: size, fill: "#1e293b", baseline: "middle", objectId: o.id, objectKind: "point" });
+      break;
+    }
+  }
 }
 
 function escXml(s: string): string {

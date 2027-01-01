@@ -6,7 +6,7 @@ import type {
   GraphDataPayload,
   GraphDefinition,
   Input,
-  Kind,
+  GraphKind,
   PlotType,
   SignificanceBracketSpec,
 } from "../model";
@@ -24,19 +24,22 @@ export const PLOTS: Record<PlotType, { title: string; hint: string }> = {
   heatMap: { title: "Heat map", hint: "Color shows the value" },
   pie: { title: "Pie", hint: "Share of the total" },
   donut: { title: "Donut", hint: "Share of the total" },
+  forest: { title: "Forest", hint: "Estimates with their intervals, one row each" },
 };
-const suited: Record<Kind, PlotType[]> = {
+const suited: Record<GraphKind, PlotType[]> = {
   xy: ["scatter", "area", "bar", "bubble"],
-  column: ["scatter", "bar", "box", "violin", "beforeAfter", "bubble", "heatMap"],
+  column: ["scatter", "bar", "box", "violin", "beforeAfter", "bubble", "heatMap", "forest"],
   nested: ["scatter", "bar", "box", "violin", "bubble", "heatMap"],
-  grouped: ["bar", "stackedBar", "scatter", "box", "violin", "beforeAfter", "bubble", "heatMap"],
+  grouped: ["bar", "stackedBar", "scatter", "box", "violin", "beforeAfter", "bubble", "heatMap", "forest"],
   contingency: ["stackedBar", "bar", "heatMap"],
   partsOfWhole: ["pie", "donut", "bar"],
   survival: ["scatter"],
   multipleVariables: ["scatter"],
+  // A result knows its own shape.
+  result: [],
 };
 /** A graph made with an earlier version keeps its type in the list. */
-export function plotsFor(kind: Kind, current?: PlotType): PlotType[] {
+export function plotsFor(kind: GraphKind, current?: PlotType): PlotType[] {
   const list = suited[kind];
   return !current || list.includes(current) ? list : [current, ...list];
 }
@@ -76,30 +79,49 @@ export function pValues(data: GraphDataPayload): Bracketed | string {
   const def = data.definition;
   if (data.categories.length < 2 || ["pie", "donut", "heatMap", "stackedBar"].includes(def.plotType))
     return "P values need a graph with two or more groups side by side.";
-  if (data.schemaKind !== "column" && data.schemaKind !== "nested")
-    return "P values are placed by themselves on Column and Nested graphs. Here, draw a Bracket and type the P value.";
+  const width = Math.max(1, data.series.length);
+  const rows = data.categoryRows ?? [];
+  type Placed = AvailableResultEntry["comparisons"][number] & {
+    a: number;
+    b: number;
+    catA: number;
+    catB: number;
+    seriesA?: string;
+    seriesB?: string;
+  };
   const usable = (r: AvailableResultEntry) =>
-    r.comparisons
-      .map((c) => ({ ...c, a: placeOf(data, c.groupA), b: placeOf(data, c.groupB) }))
-      .filter((c) => c.a >= 0 && c.b >= 0 && c.a !== c.b);
+    r.comparisons.flatMap((c): Placed[] => {
+      if (data.schemaKind !== "grouped") {
+        const [a, b] = [placeOf(data, c.groupA), placeOf(data, c.groupB)];
+        return a >= 0 && b >= 0 && a !== b ? [{ ...c, a, b, catA: a, catB: b }] : [];
+      }
+      // Each row holds its data sets side by side. Comparisons of overall means have no place.
+      const [catA, catB] = [rows.indexOf(c.rowA ?? -1), rows.indexOf(c.rowB ?? -1)];
+      const [setA, setB] = [c.dataSetA, c.dataSetB].map((id) => data.series.findIndex((s) => s.id === id));
+      const [a, b] = [catA * width + setA, catB * width + setB];
+      return Math.min(catA, catB, setA, setB) >= 0 && a !== b
+        ? [{ ...c, a, b, catA, catB, seriesA: c.dataSetA!, seriesB: c.dataSetB! }]
+        : [];
+    });
   const result = [...data.availableResults]
     .reverse()
     .find((r) => r.sourceId === data.sourceId && !r.stale && usable(r).length);
   if (!result)
-    return "Run a t test or an ANOVA with multiple comparisons on this table first. Its P values can then be added here.";
+    return data.schemaKind === "grouped"
+      ? "Run Multiple t tests, or a two-way ANOVA that compares columns within each row. Its P values can then be added here."
+      : "Run a t test or an ANOVA with multiple comparisons on this table first. Its P values can then be added here.";
   const all = usable(result);
   const significant = all.filter((c) => c.stars !== "ns");
   const chosen = (significant.length ? significant : all)
     .sort((x, y) => Math.abs(x.a - x.b) - Math.abs(y.a - y.b) || Math.min(x.a, x.b) - Math.min(y.a, y.b))
-    .slice(0, 12);
+    .slice(0, data.schemaKind === "grouped" ? 30 : 12);
   const kept = def.brackets.filter((b) => !b.resultSlot);
   const slots = new Set(def.brackets.map((b) => b.resultSlot));
   const inputs = data.inputs.filter((i) => !slots.has(i.slot));
   const brackets: SignificanceBracketSpec[] = chosen.map((c, i) => {
-    const [from, to] = [Math.min(c.a, c.b), Math.max(c.a, c.b)];
     const id = "p" + Date.now().toString(36) + i;
     inputs.push({ slot: "bracket_" + id, source: result.id, output: ["scalars"] });
-    return { id, groupA: from, groupB: to, label: c.stars, yOffsetPt: 14, resultSlot: "bracket_" + id, comparisonKey: c.key };
+    return { id, groupA: c.catA, groupB: c.catB, seriesA: c.seriesA, seriesB: c.seriesB, label: c.stars, yOffsetPt: 14, resultSlot: "bracket_" + id, comparisonKey: c.key };
   });
   return { definition: { ...def, brackets: [...kept, ...brackets] }, inputs, count: brackets.length };
 }

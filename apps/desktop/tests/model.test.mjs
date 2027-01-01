@@ -495,3 +495,57 @@ test("changing one setting keeps the rest consistent", () => {
   assert.equal(o.comparisons, undefined);
   assert.deepEqual(settings.problemsIn("column.one_way_anova", o, table), {});
 });
+
+test("a data set on the right axis is scaled by its own values", () => {
+  const point = (x, y, row) => ({ row, col: 1, rowId: "r" + row, x, y, excluded: false, categoryIndex: 0, replicateIndex: 0, label: "" });
+  const set = (id, ys) => ({ id, title: id, points: ys.map((y, i) => point(i, y, i)), groups: [] });
+  const axis = { title: "", scale: "linear", min: null, max: null, breaks: [], showGrid: false };
+  const style = { color: "#112233", shape: "circle", sizePt: 4, lineWidthPt: 1, fillOpacity: 1, showLine: false };
+  const definition = { plotType: "scatter", errorBars: "none", showPoints: true, showCurve: false, widthPt: 500, heightPt: 300, title: "", showLegend: true, fontFamily: "Arial", fontSizePt: 11, xAxis: axis, yAxis: axis, seriesStyles: { a: style, b: style }, scalarHooks: [], brackets: [] };
+  const data = { sourceId: "t", schemaKind: "xy", categories: [], series: [set("a", [0, 1]), set("b", [0, 1000])], curves: [], resolvedHooks: [], resolvedBrackets: [], availableResults: [], definition };
+  const dots = (def) => buildVectorScene(data, def).primitives.filter((p) => p.kind === "circle").map((p) => p.cy);
+  const shared = dots(definition);
+  assert.ok(shared[0] - shared[1] < 1, "one axis flattens the small data set");
+  const split = { ...definition, seriesStyles: { a: style, b: { ...style, rightAxis: true } } };
+  const own = dots(split);
+  assert.ok(Math.abs(own[1] - own[3]) < 0.01 && own[0] - own[1] > 100);
+  const axes = buildVectorScene(data, split).objects.map((o) => o.id);
+  assert.ok(axes.includes("axis:right"));
+  const both = { ...split, seriesStyles: { a: { ...style, rightAxis: true }, b: { ...style, rightAxis: true } } };
+  assert.ok(!buildVectorScene(data, both).objects.some((o) => o.id === "axis:right"), "one data set stays on the left");
+});
+
+test("a forest plot puts each interval where its numbers are, on linear and ratio scales", () => {
+  const rows = [["A", 2, 1, 4], ["B", 0.5, 0.25, 1]];
+  const axis = { title: "", scale: "log10", min: 0.1, max: 10, breaks: [], showGrid: false };
+  const definition = { plotType: "forest", errorBars: "ci95", showPoints: true, showCurve: false, widthPt: 500, heightPt: 300, title: "", showLegend: false, fontFamily: "Arial", fontSizePt: 11, xAxis: axis, yAxis: { ...axis, scale: "linear", min: null, max: null }, seriesStyles: {}, scalarHooks: [], brackets: [], guides: [{ id: "mine", axis: "x", value: 3, label: "limit", color: "#123456", dashed: false }] };
+  const groups = rows.map(([label, mean, low, high], i) => ({ categoryIndex: i, x: mean, label, summary: { n: 1, mean, sd: 0, sem: 0, ci95: 0, errorLow: mean - low, errorHigh: high - mean } }));
+  const data = { sourceId: "r", schemaKind: "result", figure: "Forest plot", categories: ["A", "B"], guides: [{ axis: "x", value: 1, label: "", color: "#64748b", dashed: true }], series: [{ id: "estimate", title: "Estimate", points: [], groups }], curves: [], resolvedHooks: [], resolvedBrackets: [], availableResults: [], definition };
+  const scene = buildVectorScene(data);
+  const at = (v) => scene.plotRect.x + (scene.plotRect.w * (Math.log10(v) + 1)) / 2;
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 0.01, `${a} is not ${b}`);
+  const dots = scene.primitives.filter((p) => p.kind === "circle");
+  rows.forEach(([, mean], i) => near(dots[i].cx, at(mean)));
+  const spans = scene.primitives.filter((p) => p.kind === "line" && p.objectId === "series:estimate" && p.y1 === p.y2);
+  rows.forEach(([, , low, high], i) => (near(spans[i].x1, at(low)), near(spans[i].x2, at(high))));
+  const lines = scene.primitives.filter((p) => p.kind === "line" && p.objectKind === "guide").map((p) => p.x1);
+  near(lines[0], at(1));
+  near(lines[1], at(3));
+  const hidden = buildVectorScene(data, { ...definition, showGuides: false });
+  assert.equal(hidden.primitives.filter((p) => p.kind === "line" && p.objectKind === "guide").length, 1, "own lines stay");
+});
+
+test("bars of a histogram cover their bins", () => {
+  const axis = { title: "", scale: "linear", min: 0, max: 10, breaks: [], showGrid: false };
+  const definition = { plotType: "bar", errorBars: "none", showPoints: false, showCurve: false, widthPt: 500, heightPt: 300, title: "", showLegend: false, fontFamily: "Arial", fontSizePt: 11, xAxis: axis, yAxis: { ...axis, max: null }, seriesStyles: {}, scalarHooks: [], brackets: [] };
+  const groups = [1, 3, 5].map((x, i) => ({ categoryIndex: i, x, label: "", summary: { n: 1, mean: i + 1, sd: 0, sem: 0, ci95: 0, min: i, max: i + 1 } }));
+  const data = { sourceId: "r", schemaKind: "result", binWidth: 2, categories: [], series: [{ id: "a", title: "A", points: [], groups }], curves: [], resolvedHooks: [], resolvedBrackets: [], availableResults: [], definition };
+  const scene = buildVectorScene(data);
+  const bars = scene.primitives.filter((p) => p.kind === "rect" && p.objectId === "series:a");
+  assert.equal(bars.length, 3);
+  const unit = scene.plotRect.w / 10;
+  bars.forEach((b, i) => {
+    assert.ok(Math.abs(b.x - (scene.plotRect.x + 2 * i * unit)) < 0.01);
+    assert.ok(Math.abs(b.w - 2 * unit) < 0.01);
+  });
+});

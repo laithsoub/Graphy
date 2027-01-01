@@ -18,6 +18,8 @@ pub enum PlotType {
     Area,
     BeforeAfter,
     HeatMap,
+    /// Estimates with their intervals side by side, one row each.
+    Forest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +113,9 @@ pub struct SeriesStyle {
     pub fill_opacity: f64,
     #[serde(default)]
     pub show_line: bool,
+    /// Plotted against the axis on the right.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub right_axis: bool,
 }
 
 fn default_marker_shape() -> MarkerShape {
@@ -165,6 +170,11 @@ pub struct SignificanceBracketSpec {
     pub result_slot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison_key: Option<String>,
+    /// Data sets the bracket joins, where each row holds several side by side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_a: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_b: Option<String>,
 }
 
 fn default_bracket_offset() -> f64 {
@@ -222,14 +232,13 @@ fn default_text_size() -> f64 {
 
 impl Drawing {
     fn validate(&self) -> Fallible<()> {
-        let hex = |c: &str| c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit());
         if self.id.trim().is_empty() {
             return Err("A drawing has no ID.".into());
         }
         if [self.x1, self.y1, self.x2, self.y2].iter().any(|v| !(-0.05..=1.05).contains(v)) {
             return Err("Keep drawings inside the figure.".into());
         }
-        if !hex(&self.color) || self.fill.as_deref().is_some_and(|f| !hex(f)) {
+        if !is_hex(&self.color) || self.fill.as_deref().is_some_and(|f| !is_hex(f)) {
             return Err("Choose a color for the drawing.".into());
         }
         if !(0.25..=12.0).contains(&self.width_pt) || !(5.0..=96.0).contains(&self.size_pt) {
@@ -237,6 +246,50 @@ impl Drawing {
         }
         if self.text.chars().count() > 500 {
             return Err("Text on a graph can hold up to 500 characters.".into());
+        }
+        Ok(())
+    }
+}
+
+/// A straight line across the plot at one value of an axis.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Guide {
+    pub id: String,
+    pub axis: GuideAxis,
+    pub value: f64,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default = "default_guide_ink")]
+    pub color: String,
+    #[serde(default = "default_true")]
+    pub dashed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GuideAxis {
+    X,
+    Y,
+}
+
+fn default_guide_ink() -> String {
+    "#64748b".into()
+}
+fn is_hex(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit())
+}
+
+impl Guide {
+    fn validate(&self) -> Fallible<()> {
+        if self.id.trim().is_empty() || !self.value.is_finite() {
+            return Err("A reference line needs a number.".into());
+        }
+        if !is_hex(&self.color) {
+            return Err("Choose a color for the reference line.".into());
+        }
+        if self.label.chars().count() > 100 {
+            return Err("The label of a reference line can hold up to 100 characters.".into());
         }
         Ok(())
     }
@@ -273,6 +326,9 @@ pub struct GraphDefinition {
     pub x_axis: AxisSpec,
     #[serde(default)]
     pub y_axis: AxisSpec,
+    /// The axis on the right. It shows once a data set uses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_axis: Option<AxisSpec>,
     #[serde(default)]
     pub series_styles: BTreeMap<String, SeriesStyle>,
     #[serde(default)]
@@ -284,6 +340,21 @@ pub struct GraphDefinition {
     pub p_value_labels: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drawings: Vec<Drawing>,
+    /// Reference lines added by hand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<Guide>,
+    /// Shows the reference lines that come with a graph of a result.
+    #[serde(default = "default_true", skip_serializing_if = "Clone::clone")]
+    pub show_guides: bool,
+    /// How many points carry their name, the most extreme first.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub point_labels: u32,
+    /// Which view of a result is drawn. Absent for the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_view: Option<String>,
+}
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn default_config_ver() -> u64 {
@@ -386,6 +457,7 @@ impl GraphDefinition {
                     size_pt: 4.5,
                     line_width_pt: 1.75,
                     fill_opacity: 0.78,
+                    right_axis: false,
                     show_line: matches!(chosen_type, PlotType::Scatter)
                         && matches!(
                             schema,
@@ -429,6 +501,7 @@ impl GraphDefinition {
                     TableSchema::Xy { .. } | TableSchema::Survival { .. }
                 ),
             },
+            right_axis: None,
             y_axis: AxisSpec {
                 title: y_title,
                 scale: AxisScale::Linear,
@@ -442,6 +515,10 @@ impl GraphDefinition {
             brackets: vec![],
             p_value_labels: false,
             drawings: vec![],
+            guides: vec![],
+            show_guides: true,
+            point_labels: 0,
+            result_view: None,
         }
     }
 
@@ -482,6 +559,9 @@ impl GraphDefinition {
         }
         validate_axis(&self.x_axis, "X")?;
         validate_axis(&self.y_axis, "Y")?;
+        if let Some(axis) = &self.right_axis {
+            validate_axis(axis, "Right Y")?;
+        }
         for hook in &self.scalar_hooks {
             if hook.id.trim().is_empty() || hook.slot.trim().is_empty() {
                 return Err("Scalar hook ID and input slot must be non-empty.".into());
@@ -495,7 +575,8 @@ impl GraphDefinition {
             }
         }
         for br in &self.brackets {
-            if br.id.trim().is_empty() || br.group_a == br.group_b {
+            // Two bars of one row count as distinct: they belong to different data sets.
+            if br.id.trim().is_empty() || (br.group_a == br.group_b && br.series_a == br.series_b) {
                 return Err("Significance brackets must connect two distinct groups.".into());
             }
             if !br.y_offset_pt.is_finite() || !(4.0..=400.0).contains(&br.y_offset_pt) {
@@ -505,6 +586,13 @@ impl GraphDefinition {
         if self.drawings.len() > 200 {
             return Err("A graph holds up to 200 drawings.".into());
         }
+        if self.guides.len() > 50 {
+            return Err("A graph holds up to 50 reference lines.".into());
+        }
+        if self.point_labels > 200 {
+            return Err("Name up to 200 points.".into());
+        }
+        self.guides.iter().try_for_each(Guide::validate)?;
         self.drawings.iter().try_for_each(Drawing::validate)
     }
 }

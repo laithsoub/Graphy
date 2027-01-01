@@ -5,7 +5,7 @@ import numpy as np
 from scipy import stats, special
 from .explore import F, I, S, B, columns, two_columns, output, require, adjust
 from . import exact
-from .common import sample
+from .common import sample, significance_stars
 
 
 def ratio(inputs, opts, ctx):
@@ -275,7 +275,7 @@ def screen(inputs, opts, ctx):
         )
         for i, g in enumerate(groups)
     ]
-    rows, effects, skipped = [], [], []
+    rows, effects, skipped, places = [], [], [], []
     for i, (a, b) in enumerate(zip(*arrays)):
         if i % 64 == 0:
             ctx.check_cancelled()
@@ -341,6 +341,7 @@ def screen(inputs, opts, ctx):
         )
         effects.append([standardized, standardized * correction if None not in (standardized, correction) else None])
         rows.append([label, na, nb, x, y, y - x, logfc, stat, df, p])
+        places.append(i)
     require(rows, "No row could be tested. Check that each has enough values that are not all equal.")
     if skipped:
         shown = ", ".join(skipped[:5]) + ("…" if len(skipped) > 5 else "")
@@ -362,12 +363,10 @@ def screen(inputs, opts, ctx):
             SCREENS[method],
             [
                 ("row", "Row", S),
-                ("n1", "N A", I),
-                ("n2", "N B", I),
-                ("a", "Mean A", F),
-                ("b", "Mean B", F),
-                ("effect", "B − A", F),
-                ("fold", "Log₂ B/A", F),
+                *[(key, f"N {g['title']}", I) for key, g in zip(("n1", "n2"), groups)],
+                *[(key, f"Mean {g['title']}", F) for key, g in zip("ab", groups)],
+                ("effect", f"{groups[1]['title']} − {groups[0]['title']}", F),
+                ("fold", "Log₂ fold change", F),
                 ("stat", {"mannWhitney": "U", "wilcoxon": "W"}.get(method, "t"), F),
                 ("df", "df", F),
                 ("p", "P value", F),
@@ -380,6 +379,21 @@ def screen(inputs, opts, ctx):
             n=len(rows),
             rejected=int((q <= alpha).sum()),
             alpha=alpha,
+            # Long screens belong on a volcano plot, not on brackets.
+            comparisons={
+                f"row{i}": {
+                    "label": f"{row[0]}: {groups[0]['title']} vs. {groups[1]['title']}",
+                    "rowA": i,
+                    "rowB": i,
+                    "dataSetA": groups[0]["id"],
+                    "dataSetB": groups[1]["id"],
+                    "adjustedP": float(p),
+                    "stars": significance_stars(float(p)) if p <= alpha else "ns",
+                }
+                for i, row, p in zip(places, rows, q)
+            }
+            if len(rows) <= 60
+            else {},
         )
     ]
 

@@ -1222,8 +1222,8 @@ function App() {
               session={session}
               onSelectNode={(id) => setActive(id)}
               onConfigure={openConfigure}
-              onCreateGraph={(sourceId, resultId) =>
-                void change({ op: "createGraph", source: sourceId, resultId })
+              onCreateGraph={(source, options) =>
+                void change({ op: "createGraph", source, ...options })
               }
               onRerun={(aid) => void change({ op: "rerunAnalysis", id: aid })}
               notify={notify}

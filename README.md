@@ -1,21 +1,23 @@
 # Graphy
 
-Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.9.0 includes 47 offline analysis operations, 48 curve equations, 11 graph types, drawing tools, a toolbar for each kind of sheet and graphs in PowerPoint and Word that open Graphy on a double-click.
+Graphy is an offline scientific workspace for Windows x64 built with Tauri 2, React 19, TypeScript, Tailwind CSS, Rust and a bundled Python 3.12 statistical worker. Version 0.10.0 includes 47 offline analysis operations, 56 curve equations, 12 graph types, graphs of results such as volcano and forest plots, drawing tools, a toolbar for each kind of sheet and graphs in PowerPoint and Word that open Graphy on a double-click.
 
 ## Fit your first curve
 
-Open [Misra1a.graphy](examples/Misra1a.graphy) and select **Association curve**. Under **Results**, open **Association · Residuals** to compare observed and fitted responses. Switch the horizontal axis between X and fitted Y, then choose **SVG** to export the plot.
+Open [Misra1a.graphy](examples/Misra1a.graphy) and select **Association curve**. Under **Results**, open **Association · Residuals** to compare observed and fitted responses. Switch the horizontal axis between X and fitted Y, then choose **Make this a graph** to format, arrange or export it.
 
-On your own XY sheet, choose **Nonlinear regression** from the toolbar. Pick an equation and expand **Starting values and constraints** to specify fixed values or bounds. For two or more Y series, use **Global fit** to share one or more fitted parameters across curves. If the data contain outliers, set **Fitting method** to **Robust (Lorentzian)**. Try the [two-curve example](docs/architecture/phase8.md#fit-multiple-curves-together). The [curve-fitting guide](docs/architecture/phase8.md) covers the 11 equations, weighting, shared-parameter comparisons and limits.
+On your own XY sheet, choose **Nonlinear regression** from the toolbar. Pick an equation and expand **Starting values and constraints** to specify fixed values or bounds. For two or more Y series, use **Global fit** to share one or more fitted parameters across curves. If the data contain outliers, set **Fitting method** to **Robust (Lorentzian)**. Try the [two-curve example](docs/architecture/phase8.md#fit-multiple-curves-together). The [curve-fitting guide](docs/architecture/phase8.md) covers the equations, weighting, shared-parameter comparisons and limits.
 
 ## Explore the new tools
 
 Open the [synthetic sensor study](examples/Graphy-Sensor-Study.graphy) in Graphy. It contains four source tables with eight analyses and nine result sheets. It uses generated measurements only.
 
-- Choose **Version B vs A** under Results to inspect 32 row-wise Welch tests. The volcano plot shows the log₂ ratio of group means and the negative log₁₀ of the adjusted P value. Red points meet the selected threshold. Choose **Configure** to change the adjustment, then run the analysis again.
-- Choose **Sensor agreement** to see paired differences, or **Response over time** to switch between the moving mean, derivative and cumulative integral. Use **SVG** to save the current plot and **Copy TSV** for the full numerical table.
+- Choose **Version B vs A** under Results to inspect 32 row-wise Welch tests. The volcano plot shows the log₂ ratio of group means and the negative log₁₀ of the adjusted P value. Colored points meet the selected threshold. Choose **Change settings** to change the adjustment. **Make this a graph** adds the plot as a sheet.
+- Choose **Sensor agreement** to see paired differences, or **Response over time** to switch between the smoothed curve, derivative and integral. **Copy** takes the full table.
 - Choose **Paired readings → Analyze**. Search for **Sample size and power** or pick it from **All methods** on the toolbar. For a paired study with a standardized difference of 0.5, two-sided α of 0.05 and target power of 0.8, the required sample is 34 pairs.
 - Under **Unit characteristics**, try **PCA parallel analysis**, **Hierarchical clustering** or **K-means clustering**. To run **Three-way and multifactor ANOVA** on a new Multiple Variables sheet, define a continuous response and categorical factors. Include observations in every combination of factor levels.
+
+- Open [the synthetic inhibition study](examples/Graphy-Enzyme-Inhibition.graphy) to see one competitive inhibition model fitted to four curves. It was made with Vmax 100, Km 5 and Ki 4.
 
 See the [method guide](docs/architecture/phase7.md) for assumptions, grouping, missing data and simulation limits.
 
@@ -37,7 +39,7 @@ The first launch opens a synthetic inhibition study. Switch between **Dose respo
 - Use the **Prepare** tools on any Data Table (or **Simulate data** in the sidebar) to apply pure-Rust deterministic mathematical transforms (`log10`, `ln`, `log2`, `10^Y`, `exp`, `sqrt`, `1/Y`, `logit`, `probit`, `0–100%`, `Z-score`, baseline subtract, `% of baseline`, or custom expression with live Info `{{Constant}}` hooks), live processing that follows its source (**Transform concentrations**, **Normalize** with Info constant anchors, **Prune rows**, **Transpose X & Y**, **Fraction of total**, **Row statistics** including `Mean, SD, N` / `Mean, SEM, N` summary output), live multi-rule row filtering (`AND`/`OR`), Wide↔Long table reshaping, or seeded Monte Carlo simulation with full Undo/Redo.
 - Switch the Navigator to **Families** to inspect each Data Table alongside its linked Green-Grid tables, Results, Graphs and Layouts, click **Duplicate family** to clone an entire analysis/graph pipeline as a blank template for new measurements, or choose **File → Open as template…** to open any saved `.graphy` project with cleared raw cells and intact pipelines.
 - Try [the synthetic energy study](examples/Graphy-Calculated-Columns.graphy). Change the first distance from 5 to 2 km. Energy use changes from 8 to 20 Wh/km, the normalized values and budget flags update, and the scatter plot and correlation follow. Press **Ctrl+Z** to restore the original data.
-- On Multiple Variables tables, choose **New graph** and pick the X and Y variables in the inspector. Double-click a point to return to the Y cell. PCA and ROC figures appear directly on their result tabs with standalone SVG export.
+- On Multiple Variables tables, choose **New graph** and pick the X and Y variables in the inspector. Double-click a point to return to the Y cell. **Names on points** labels the cases that stand out.
 - Click **New graph** on any Data Table or Result sheet to open the custom vector graph scene (no off-the-shelf chart libraries). Switch between **Bar**, **Stacked bar**, **Pie**, **Box & whisker**, **Violin (KDE)**, **Scatter / XY** and **Bubble** plots; configure Linear, Log10 or Log2 scales, multi-segment axis breaks, SD/SEM/95% CI/Range and asymmetrical `+Error / −Error` error bars, series styling, values linked to results and significance brackets; double-click any data point or slice (or click **Jump to cell**) to jump straight to its exact row and column in the source Data Table; and export standalone vector `.svg`.
 - Open **Settings & updates** to configure the GitHub repository/channel (GitHub Actions Windows CI builds or Releases) and store your fine-grained PAT encrypted locally with Windows DPAPI (never written into `.graphy` files) to check, download, SHA-256 verify, and launch the latest Windows installer.
 - Double-click a column header to rename it. Edit a cell by typing, double-clicking or pressing F2. Use **Ctrl+Z** and **Ctrl+Y** for undo and redo.
@@ -45,13 +47,15 @@ The first launch opens a synthetic inhibition study. Switch between **Dose respo
 
 - The strip below the toolbar shows the way from **Data** to **Results**, **Graph**, **Layout** and **Office**. The outlined step is the usual next one.
 - Insert or delete rows and data sets from the toolbar or the right-click menu. **Ctrl+F** finds and replaces. A replacement that does not fit a column changes nothing.
-- **Interpolate unknowns** reads X from a standard curve for every row that has Y and a blank X. **Deming regression**, **Correlation**, **LOWESS and spline curves**, **Simple logistic regression** and **McNemar's test** are new in 0.9.0.
+- **Interpolate unknowns** reads X from a standard curve for every row that has Y and a blank X. **Deming regression**, **Correlation**, **LOWESS and spline curves**, **Simple logistic regression** and **McNemar's test** are under **Analyze** too.
 - **Plot a function** draws y = f(x) without data.
 
 ## Figures and data exchange
 
 - **Draw** text, lines, arrows, boxes, ellipses and brackets on a graph. Drag to move them, use the handles to resize, press **Delete** to remove.
-- **P values** adds brackets from the newest comparison of the groups on a Column or Nested graph. They follow the result. **As numbers** shows P instead of stars.
+- **P values** adds brackets from the newest comparison on a Column, Nested or Grouped graph. They follow the result. **As numbers** shows P instead of stars.
+- Results draw themselves where a picture helps: volcano, forest, ROC, residual, Q–Q, Bland–Altman, histogram, scree, loading and score plots. **Make this a graph** turns one into a sheet that follows the result and can go to a layout or Office.
+- **Right axis** gives a data set its own scale. **Line at…** adds a reference line. **Forest** lays the groups of a Column or Grouped table on their side.
 
 - Click **Import data** to read Excel (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xls`) or text (`.csv`, `.tsv`, `.txt`, `.dat`, `.asc`, `.prn`). A preview shows the detected separator, decimal mark, titles, table type and replicates before anything is created.
 - Click **Export…** on a table to save Excel, CSV, text or Prism `.pzfx` / `.xml`. Prism export can include every table in the project.

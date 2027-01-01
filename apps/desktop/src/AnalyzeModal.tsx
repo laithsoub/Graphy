@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Calculator, Check, X } from "lucide-react";
 import {
+  ConstantFields,
   CustomSettings,
+  constantsProblem,
   EquationOptions,
   FitSettings,
   customProblem,
@@ -9,6 +11,8 @@ import {
   modelId,
   parametersIn,
   readConstraints,
+  valuesFromTitles,
+  type ConstantDraft,
   type ConstraintDraft,
   type CustomParameter,
 } from "./EquationPicker";
@@ -101,6 +105,10 @@ export function AnalyzeModal({ source, preset, editing, onClose, onSubmit }: Pro
   const equation = nonlinear && model && model !== "custom" ? equationFor(model, String(options.xScale)) : null;
   const fit = readConstraints(equation, (options.constraints ?? {}) as ConstraintDraft);
   const shared = (options.sharedParameters ?? []) as string[];
+  const kept = options.dataSets as string[] | undefined;
+  const sets = schema.kind === "xy" ? schema.y.filter((s) => !kept?.length || kept.includes(s.id)) : [];
+  const setValues = (options.setValues ?? {}) as ConstantDraft;
+  const constants = (options.constants ?? {}) as ConstantDraft;
   const curve = (options.modelOptions ?? {}) as ModelOptions;
   const curveEquation = comparing && curve.model ? equationFor(curve.model, curve.xScale ?? "linear") : null;
   const logX =
@@ -112,6 +120,8 @@ export function AnalyzeModal({ source, preset, editing, onClose, onSubmit }: Pro
     const problem = customProblem(String(options.equation ?? ""), (options.parameters ?? []) as CustomParameter[]);
     if (problem) problems.equation = problem;
   }
+  const missing = constantsProblem(equation, sets, setValues, constants);
+  if (missing) problems.setValues = missing;
   if (nonlinear && fit.error) problems.constraints = fit.error;
   if (comparing && options.mode === "twoModels") {
     const [a, b] = [options.modelA, options.modelB] as ModelOptions[];
@@ -122,11 +132,15 @@ export function AnalyzeModal({ source, preset, editing, onClose, onSubmit }: Pro
   const blocked = Object.values(problems)[0];
 
   function chooseEquation(id: string) {
-    const log = id !== "custom" && equationFor(id, "log")?.logFormula;
+    const next = equationFor(id, "linear");
+    const log = next?.logFormula;
     set({
       model: id,
       constraints: {},
-      sharedParameters: [],
+      constants: {},
+      // With a constant per data set, one answer for all curves is the point of the fit.
+      sharedParameters: next?.perSet ? [...next.names] : [],
+      setValues: next?.perSet ? valuesFromTitles(sets) : {},
       ...(log ? {} : { xScale: "linear" }),
       ...(id === "custom" ? { parameters: parametersIn(String(options.equation ?? ""), []) } : {}),
     });
@@ -150,7 +164,7 @@ export function AnalyzeModal({ source, preset, editing, onClose, onSubmit }: Pro
           Equation
           <select value={model} onChange={(e) => chooseEquation(e.target.value)}>
             {!model && <option value="">Choose…</option>}
-            <EquationOptions custom />
+            <EquationOptions custom constants={!reading} />
           </select>
         </label>
       );
@@ -161,7 +175,13 @@ export function AnalyzeModal({ source, preset, editing, onClose, onSubmit }: Pro
           field={field}
           options={options}
           source={source}
-          change={(xScale) => set({ xScale, constraints: {}, sharedParameters: [] })}
+          change={(xScale) =>
+            set({
+              xScale,
+              constraints: {},
+              sharedParameters: equation?.perSet ? [...equationFor(model, String(xScale))!.names] : [],
+            })
+          }
         />
       );
     if (nonlinear && field.key === "equation")
@@ -274,6 +294,12 @@ export function AnalyzeModal({ source, preset, editing, onClose, onSubmit }: Pro
         delete out.sharedParameters;
       } else {
         out.constraints = fit.constraints;
+        const numbers = (draft: ConstantDraft, keys: string[]) =>
+          Object.fromEntries(keys.map((k) => [k, Number(draft[k])]));
+        if (equation?.perSet) out.setValues = numbers(setValues, sets.map((s) => s.id));
+        else delete out.setValues;
+        if (equation?.needs) out.constants = numbers(constants, equation.needs.map((n) => n.name));
+        else delete out.constants;
         if (!reading) out.sharedParameters = shared;
       }
     }
@@ -389,6 +415,9 @@ export function AnalyzeModal({ source, preset, editing, onClose, onSubmit }: Pro
             return drawn && <div key={operation + f.key}>{drawn}</div>;
           })}
           {equation && (
+            <ConstantFields item={equation} sets={sets} each={setValues} all={constants} change={set} />
+          )}
+          {equation && (
             <FitSettings
               item={equation}
               draft={(options.constraints ?? {}) as ConstraintDraft}
@@ -414,7 +443,7 @@ export function AnalyzeModal({ source, preset, editing, onClose, onSubmit }: Pro
                       <input
                         type="checkbox"
                         aria-label={"Share " + name}
-                        disabled={locked}
+                        disabled={locked || (!!equation.perSet && shared.length === 1 && shared.includes(name))}
                         checked={shared.includes(name)}
                         onChange={(e) =>
                           set({
